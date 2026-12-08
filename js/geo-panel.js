@@ -9,10 +9,11 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
+  for (const k of ['base', 'elev', 'cover']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
@@ -24,7 +25,7 @@
     if (!api) return;
     const { el, row } = api, doc = api.doc(), box = document.querySelector('#geoForm');
     box.innerHTML = '';
-    elevStatus = null;
+    for (const k in DATA) state[k].statusEl = null;
     const g = located() ? doc.geo : null;
     if (g) {
       const [lat, lon] = Geo.centre(doc), [gw, gh] = Geo.groundSize(doc);
@@ -109,19 +110,26 @@
     for (const [k, b] of Object.entries(MM.Sources.baseMaps)) bm.append(el('option', { value: k, textContent: b.label, selected: k === layers.base.style }));
     box.append(row('Map', bm));
     box.append(el('p', { className: 'help', textContent: 'Base map tiles © ' + MM.Sources.baseMaps[layers.base.style].credit + '.' }));
-    layerRows(box, 'elev', 'Elevation', () => { if (!layers.elev.on) stopElev(); ensureElev(); build(); });
-    if (layers.elev.on) {
-      elevStatus = el('p', { className: 'help' + (elev.err ? ' warn' : '') });
-      box.append(elevStatus);
-      updateElevStatus();
-      if (elev.err) {
+    for (const name in DATA) dataLayerRows(box, name);
+  }
+
+  // a fetched data layer's rows: Show, Opacity, its status, Try again after an error, its legend, its credit
+  function dataLayerRows(box, name) {
+    const { el } = api, D = DATA[name], st = state[name];
+    layerRows(box, name, D.label, () => { if (!layers[name].on) stop(name); ensure(name); build(); });
+    if (layers[name].on) {
+      st.statusEl = el('p', { className: 'help' + (st.err ? ' warn' : '') });
+      box.append(st.statusEl);
+      updateStatus(name);
+      if (st.err) {
         const br = el('div', { className: 'btnrow' });
-        br.append(el('button', { type: 'button', textContent: 'Try again' }, { click: () => { elev.key = null; ensureElev(); build(); } }));
+        br.append(el('button', { type: 'button', textContent: 'Try again' }, { click: () => { st.key = null; ensure(name); build(); } }));
         box.append(br);
       }
+      if (st.grid && D.legend && st.key === dataKey(api.doc())) box.append(D.legend(st.grid));
     }
-    box.append(el('p', { className: 'help', textContent: 'Elevation: AWS Terrain Tiles (Mapzen Terrarium: SRTM, GMTED2010, ETOPO1, EU-DEM and others).' }));
-    ensureElev();
+    box.append(el('p', { className: 'help', textContent: D.credit }));
+    ensure(name);
   }
 
   // Show + opacity rows for one check layer; toggled() after the Show box changes
@@ -150,36 +158,85 @@
     api.drawView();
   }
 
-  /* ---------- elevation: fetched while the layer is on, again whenever the location or the map area changes ---------- */
-  const elev = { key: null, grid: null, img: null, loading: null, err: '' };
-  let elevStatus = null;
-  const elevKey = (doc) => JSON.stringify([doc.geo, doc.width, doc.height, doc.hexSize]);
-  function ensureElev() {
-    const doc = api.doc();
-    if (!layers.elev.on || !located()) return;
-    const key = elevKey(doc);
-    if (elev.key === key) return;
-    stopElev();
+  /* ---------- data layers: fetched while the layer is on, again whenever the location or the map area changes ---------- */
+  const DATA = {
+    elev: {
+      label: 'Elevation', what: 'elevation',
+      fetch: (doc, o) => MM.Sources.elevation(doc, o),
+      image: (g) => shade(g),
+      status: (g) => `${Math.round(g.min)}–${Math.round(g.max)} m on the map. Zoom ${g.z}, ${g.tiles} tiles, a sample every ${g.mPerSample.toFixed(1)} m. Point at the map to read the height.`,
+      hover: (g, x, y) => { const h = Geo.heightAt(g, x, y); return h === h ? `${h.toFixed(h < 100 ? 1 : 0)} m` : ''; },
+      credit: 'Elevation: AWS Terrain Tiles (Mapzen Terrarium: SRTM, GMTED2010, ETOPO1, EU-DEM and others).',
+    },
+    cover: {
+      label: 'Land cover', what: 'land cover', crisp: true,
+      fetch: (doc, o) => MM.Coverage.landCover(doc, o),
+      image: (g) => coverImage(g),
+      status: (g) => `ESA WorldCover 2021, ${g.level ? `overview level ${g.level}, ` : ''}${g.mPerPx.toFixed(0)} m pixels, ${g.tiles} tile${g.tiles === 1 ? '' : 's'}. Point at the map to read the class.`,
+      hover: (g, x, y) => { const c = MM.Coverage.CLASSES[MM.Coverage.classAt(g, x, y)]; return c ? c[0] : ''; },
+      legend: (g) => coverLegend(g),
+      credit: 'Land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium (CC-BY 4.0), via Microsoft Planetary Computer.',
+    },
+  };
+  const state = Object.fromEntries(Object.keys(DATA).map((k) => [k, { key: null, grid: null, img: null, loading: null, err: '', statusEl: null }]));
+  const dataKey = (doc) => JSON.stringify([doc.geo, doc.width, doc.height, doc.hexSize]);
+  const ready = (name) => layers[name].on && state[name].grid && state[name].key === dataKey(api.doc());
+  function ensure(name) {
+    const doc = api.doc(), st = state[name], D = DATA[name];
+    if (!layers[name].on || !located()) return;
+    const key = dataKey(doc);
+    if (st.key === key) return;
+    stop(name);
     const ac = new AbortController(), job = { done: 0, total: 0, ac };
-    Object.assign(elev, { key, grid: null, img: null, err: '', loading: job });
-    MM.Sources.elevation(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateElevStatus(); } })
-      .then((grid) => { if (elev.loading === job) { elev.grid = grid; elev.img = shade(grid); } })
-      .catch((e) => { if (elev.loading === job) elev.err = 'Could not fetch elevation: ' + e.message; })
-      .finally(() => { if (elev.loading === job) { elev.loading = null; build(); api.drawView(); } });
+    Object.assign(st, { key, grid: null, img: null, err: '', loading: job });
+    D.fetch(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateStatus(name); } })
+      .then((grid) => { if (st.loading === job) { st.grid = grid; st.img = D.image(grid); } })
+      .catch((e) => { if (st.loading === job) { console.error(e); st.err = `Could not fetch ${D.what}: ${e.message}`; } })
+      .finally(() => { if (st.loading === job) { st.loading = null; build(); api.drawView(); } });
   }
   // cancel a fetch in progress (a finished grid is kept, so switching the layer back on shows it at once)
-  function stopElev() {
-    if (!elev.loading) return;
-    elev.loading.ac.abort();
-    Object.assign(elev, { key: null, loading: null });
+  function stop(name) {
+    const st = state[name];
+    if (!st.loading) return;
+    st.loading.ac.abort();
+    Object.assign(st, { key: null, loading: null });
   }
-  function updateElevStatus() {
-    if (!elevStatus) return;
-    const g = elev.grid, j = elev.loading;
-    elevStatus.textContent = j ? `Fetching elevation… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
-      : elev.err ? elev.err
-      : g ? `${Math.round(g.min)}–${Math.round(g.max)} m on the map. Zoom ${g.z}, ${g.tiles} tiles, a sample every ${g.mPerSample.toFixed(1)} m. Point at the map to read the height.`
+  function updateStatus(name) {
+    const st = state[name];
+    if (!st.statusEl) return;
+    const g = st.grid, j = st.loading;
+    st.statusEl.textContent = j ? `Fetching ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
+      : st.err ? st.err
+      : g ? DATA[name].status(g)
       : '';
+  }
+
+  // ESA's class colours; no data is see-through
+  function coverImage(g) {
+    const c = document.createElement('canvas');
+    c.width = g.w; c.height = g.h;
+    const cx = c.getContext('2d'), im = cx.createImageData(g.w, g.h), px = im.data, rgb = {};
+    for (const k in MM.Coverage.CLASSES) rgb[k] = MM.hexToRgb(MM.Coverage.CLASSES[k][1]).map((v) => Math.round(v * 255));
+    for (let i = 0; i < g.data.length; i++) {
+      const v = rgb[g.data[i]];
+      if (!v) continue;
+      px[i * 4] = v[0]; px[i * 4 + 1] = v[1]; px[i * 4 + 2] = v[2]; px[i * 4 + 3] = 255;
+    }
+    cx.putImageData(im, 0, 0);
+    return c;
+  }
+  // the classes on the map, largest share first
+  function coverLegend(g) {
+    const { el } = api, box = el('div', { className: 'geoLegend' });
+    const rows = Object.entries(g.share).sort((a, b) => b[1] - a[1]);
+    for (const [code, f] of rows) {
+      const c = MM.Coverage.CLASSES[code], pct = f * 100;
+      const r = el('div');
+      r.append(el('span', { className: 'sw', style: `background:${c ? c[1] : 'transparent'}` }), el('span', { textContent: c ? c[0] : 'No data' }),
+        el('span', { className: 'pct', textContent: pct < 0.1 ? '<0.1%' : pct.toFixed(1) + '%' }));
+      box.append(r);
+    }
+    return box;
   }
 
   /* Greyscale from the map's lowest (dark) to highest (light) point, times a hillshade lit from the north-west.
@@ -217,27 +274,27 @@
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, doc.width, doc.height); ctx.clip();
     if (layers.base.on) drawBase(ctx, doc, v, [x0, y0, x1, y1]);
-    const gr = elev.grid;
-    if (layers.elev.on && gr && elev.key === elevKey(doc)) {
-      ctx.globalAlpha = layers.elev.opacity;
-      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(elev.img, gr.x0, gr.y0, gr.w * gr.step, gr.h * gr.step);
+    for (const name in DATA) {
+      if (!ready(name)) continue;
+      const gr = state[name].grid;
+      ctx.globalAlpha = layers[name].opacity;
+      ctx.imageSmoothingEnabled = !DATA[name].crisp; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(state[name].img, gr.x0, gr.y0, gr.w * gr.step, gr.h * gr.step);
       ctx.globalAlpha = 1;
     }
     ctx.restore();
-    // the height under the cursor
-    if (layers.elev.on && gr && elev.key === elevKey(doc) && v.hover) {
-      const [mx, my] = v.hover, hm = Geo.heightAt(gr, mx, my);
-      if (hm === hm && mx >= 0 && my >= 0 && mx <= doc.width && my <= doc.height) {
-        const px = 1 / v.z, text = `${hm.toFixed(hm < 100 ? 1 : 0)} m`;
-        ctx.font = `600 ${12 * px}px system-ui`;
-        const tw = ctx.measureText(text).width, bx = mx + 14 * px, by = my + 10 * px;
-        ctx.fillStyle = 'rgba(28,22,14,.82)';
-        ctx.fillRect(bx - 5 * px, by - 2 * px, tw + 10 * px, 18 * px);
-        ctx.fillStyle = '#f3ecd8'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-        ctx.fillText(text, bx, by + 1.5 * px);
-      }
-    }
+    // what each layer says under the cursor, one line per layer
+    const [mx, my] = v.hover || [-1, -1];
+    if (!v.hover || mx < 0 || my < 0 || mx > doc.width || my > doc.height) return;
+    const lines = Object.keys(DATA).filter(ready).map((n) => DATA[n].hover(state[n].grid, mx, my)).filter(Boolean);
+    if (!lines.length) return;
+    const px = 1 / v.z, lh = 17 * px, bx = mx + 14 * px, by = my + 10 * px;
+    ctx.font = `600 ${12 * px}px system-ui`;
+    const tw = Math.max(...lines.map((t) => ctx.measureText(t).width));
+    ctx.fillStyle = 'rgba(28,22,14,.82)';
+    ctx.fillRect(bx - 5 * px, by - 2 * px, tw + 10 * px, lines.length * lh + 2 * px);
+    ctx.fillStyle = '#f3ecd8'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    lines.forEach((t, i) => ctx.fillText(t, bx, by + 1.5 * px + i * lh));
   }
 
   /* Base map: Esri tiles (see MM.Sources.baseMaps) at the zoom whose pixels best match the screen. A tile is a Mercator square, drawn

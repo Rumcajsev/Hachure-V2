@@ -144,3 +144,7 @@ dialog#geoPickDialog h2 { margin: 0 0 4px; font: 700 17px "Zilla Slab", Georgia,
 #geoPickDialog .btnrow { align-items: center; }
 #geoPickDialog .btnrow .spacer { flex: 1; }
 .geoPickMph { display: flex; align-items: center; gap: 6px; color: #c7c1b2; }
+.geoLegend { display: grid; gap: 2px; margin: 4px 0 2px; font-size: 12px; }
+.geoLegend > div { display: flex; align-items: center; gap: 7px; }
+.geoLegend .sw { width: 12px; height: 12px; border-radius: 2px; border: 1px solid rgba(0,0,0,.35); flex: 0 0 auto; }
+.geoLegend .pct { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }

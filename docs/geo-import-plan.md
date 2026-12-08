@@ -57,7 +57,9 @@ resampled through it, so every layer shares the same ground.
 should lie on the map's Brussels–Charleroi and Nivelles chaussées. The elevation layer should show the
 Mont-Saint-Jean ridge along the Ohain road and the La Belle Alliance ridge, with the valley between them.
 
-## Step 2: land cover (ESA WorldCover 2021 v200)
+## Step 2: land cover (ESA WorldCover 2021 v200): done
+Implemented in `js/coverage.js` as planned. The files turned out to be classic little-endian TIFFs, with every level's tile table in the first 28 KB, and with the top-left corner and pixel size in the GeoTIFF tags (ModelTiepoint / ModelPixelScale), which the reader uses. Waterloo needs 2 tiles at the full 10 m. A 21 km map on the corner of four files reads 35 tiles in about 7 s, with no seams. The panel's elevation code became a general "data layer" (fetch, progress, error / try again, legend, cursor readout), which steps 3 and 4 will reuse.
+
 * An anonymous SAS token from Planetary Computer (cached until it expires). The 3° tile name is computed from lat/lon, and a map that crosses a tile edge reads several tiles.
 * COG reader in `js/coverage.js`: Range-read the header (IFD, tile offsets and byte counts), pick the overview level closest to the needed resolution (full 10 m for small maps), Range-read only the 1024² tiles it touches, inflate with `DecompressionStream('deflate')`, predictor 1 → raw uint8 class codes.
 * Resample by nearest neighbour into a class grid over the map. Check layer: ESA class colours, plus a legend with the % of the map each class covers.
