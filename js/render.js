@@ -256,15 +256,17 @@
     // jittered triangle mesh in map units: rows `rh` apart, odd rows shifted half a step
     const a = G.facet * doc.hexSize, rh = (a * Math.sqrt(3)) / 2, jit = 0.22 * a, seed = (doc.seed | 0) * 13 + 7;
     const ox = win ? win.ox : 0, oy = win ? win.oy : 0;
-    const j0 = Math.floor(oy / k / rh) - 2, j1 = Math.ceil((oy + H) / k / rh) + 2;
-    const i0 = Math.floor(ox / k / a) - 2, i1 = Math.ceil((ox + W) / k / a) + 2;
+    // the mesh is laid out at (position - texShift), so a map that grew left or up keeps its facets
+    const ts = MM.Hex.texShift(doc), tx = ts.x, ty = ts.y;
+    const j0 = Math.floor((oy / k - ty) / rh) - 2, j1 = Math.ceil(((oy + H) / k - ty) / rh) + 2;
+    const i0 = Math.floor((ox / k - tx) / a) - 2, i1 = Math.ceil(((ox + W) / k - tx) / a) + 2;
     const cols = i1 - i0 + 1, rows = j1 - j0 + 1;
     const vx = new Float32Array(cols * rows), vy = new Float32Array(cols * rows), vv = new Float32Array(cols * rows);
     for (let j = j0; j <= j1; j++)
       for (let i = i0; i <= i1; i++) {
         const n = (j - j0) * cols + (i - i0);
-        vx[n] = ((i + (j & 1) * 0.5) * a + (hashU(i, j, seed) * 2 - 1) * jit) * k - ox;
-        vy[n] = (j * rh + (hashU(i, j, seed + 1) * 2 - 1) * jit) * k - oy;
+        vx[n] = ((i + (j & 1) * 0.5) * a + (hashU(i, j, seed) * 2 - 1) * jit + tx) * k - ox;
+        vy[n] = (j * rh + (hashU(i, j, seed + 1) * 2 - 1) * jit + ty) * k - oy;
         vv[n] = MM.bilinear(D, W, H, vx[n], vy[n]);
       }
     const L = new Float32Array(N);
