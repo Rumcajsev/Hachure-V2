@@ -40,28 +40,83 @@
     return out;
   }
 
+  /* Fine paper tooth, fixed to the map rather than to the pixels, so the editor preview and every export dpi show
+     the same paper. The tooth is white noise on a grid of cells the size of a 200 dpi export pixel, box-blurred
+     over 3×3 cells. Each output pixel takes the average of the cells it covers. When pixels are smaller than cells
+     (exports above 200 dpi), the cells are interpolated. Unit variance at 200 dpi, as the tooth always had there. */
+  // REF_K: the render scale of a 200 dpi export. Effects sized in pixels are tuned at this scale and scale with k.
+  const REF_K = 200 / 25.4 / MM.PXMM, TOOTH_SD = Math.sqrt(1 / 12 / 9);
+  function cellNoise(i, j, seed) {
+    let h = Math.imul(i, 0x27d4eb2d) ^ Math.imul(j, 0x165667b1) ^ Math.imul(seed, 0x9e3779b1);
+    h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296 - 0.5;
+  }
+  // per output index n: the cells its footprint covers (from first[n]) and their weights (3×3 blur folded in)
+  function toothTaps(n, s) {
+    const hw = Math.max(s, 1) / 2, first = new Int32Array(n), len = new Int32Array(n), wts = [];
+    for (let x = 0; x < n; x++) {
+      const c = (x + 0.5) * s, a = c - hw, b = c + hw, i0 = Math.floor(a), i1 = Math.ceil(b), w = new Float64Array(i1 - i0 + 2);
+      for (let i = i0; i < i1; i++) {
+        const ov = (Math.min(b, i + 1) - Math.max(a, i)) / (b - a);
+        if (ov > 0) for (let d = -1; d <= 1; d++) w[i - i0 + d + 1] += ov / 3;
+      }
+      first[x] = i0 - 1; len[x] = w.length; wts.push(w);
+    }
+    return { first, len, wts };
+  }
+  function toothField(W, H, k, seed, out) {
+    const s = REF_K / k, tx = toothTaps(W, s), ty = toothTaps(H, s);
+    const c0 = tx.first[0], c1 = tx.first[W - 1] + tx.len[W - 1];
+    const rows = new Map(), row = new Float32Array(c1 - c0), sd = 1 / TOOTH_SD;
+    const getRow = (j) => { // one row of cells, averaged over each pixel's footprint across
+      let r = rows.get(j);
+      if (r) return r;
+      for (let i = c0; i < c1; i++) row[i - c0] = cellNoise(i, j, seed);
+      r = new Float32Array(W);
+      for (let x = 0; x < W; x++) {
+        const w = tx.wts[x], o = tx.first[x] - c0;
+        let v = 0;
+        for (let t = 0; t < w.length; t++) v += w[t] * row[o + t];
+        r[x] = v;
+      }
+      rows.set(j, r);
+      return r;
+    };
+    for (let y = 0; y < H; y++) {
+      const w = ty.wts[y], j0 = ty.first[y];
+      for (const j of rows.keys()) if (j < j0) rows.delete(j);
+      const o = y * W;
+      for (let x = 0; x < W; x++) out[o + x] = 0;
+      for (let t = 0; t < w.length; t++) {
+        if (!w[t]) continue;
+        const r = getRow(j0 + t), f = w[t] * sd;
+        for (let x = 0; x < W; x++) out[o + x] += r[x] * f;
+      }
+    }
+    return out;
+  }
+
   // paper grain: unit-variance-ish noise (fine tooth + medium mottling)
   function getGrain(W, H, k, seed) {
     const key = W + 'x' + H + ':' + seed;
     if (grainCache.has(key)) return grainCache.get(key);
-    const N = W * H, rnd = MM.rng(seed * 7 + 99), g = new Float32Array(N);
-    for (let i = 0; i < N; i++) g[i] = rnd() - 0.5;
-    if (k >= 0.9) MM.blur(g, W, H, 1, 1);
-    let v = 0;
-    for (let i = 0; i < N; i += 7) v += g[i] * g[i];
-    const sd = Math.sqrt(v / (N / 7)) || 1;
+    const N = W * H, g = toothField(W, H, k, seed * 7 + 99, new Float32Array(N));
     const P = new MM.Perlin(seed + 5), f = 1 / (16 * k), P2 = new MM.Perlin(seed + 6), f2 = 1 / (55 * k);
     const mott = upsample(lowField(W, H, Math.max(2, Math.round(4 * k)), (x, y) => P.fbm(x * f, y * f, 3) * 1.6 + P2.fbm(x * f2, y * f2, 2) * 1.2), W, H);
-    for (let i = 0; i < N; i++) g[i] = (g[i] / sd) * 0.6 + mott[i] * 1.1;
+    for (let i = 0; i < N; i++) g[i] = g[i] * 0.6 + mott[i] * 1.1;
     if (grainCache.size > 4) grainCache.clear();
     grainCache.set(key, g);
     return g;
   }
 
   // stipple texture: jittered dots, each with a random threshold & tone
+  // Each dot carries the ink of its true area (πr²), however few pixels it covers, so a small preview shows the same
+  // tone as a large export. Dots closer than 1.3 px are spaced out to 1.3 px and grown to keep the ink per area.
   function getDots(W, H, spacing, radius, seed) {
-    spacing = Math.max(1.3, spacing);
-    radius = Math.max(0.55, radius);
+    const sp = Math.max(1.3, spacing);
+    radius = Math.max(0.2, (radius * sp) / spacing);
+    spacing = sp;
     const key = [W, H, spacing.toFixed(2), radius.toFixed(2), seed].join(':');
     if (dotCache.has(key)) return dotCache.get(key);
     const N = W * H, thr = new Float32Array(N).fill(2), cov = new Float32Array(N), tone = new Float32Array(N);
@@ -72,11 +127,13 @@
         const cx = gx * spacing + (gy & 1 ? spacing / 2 : 0) + (rnd() - 0.5) * spacing * 0.55;
         const cy = gy * rowH + (rnd() - 0.5) * spacing * 0.55;
         const t = rnd(), tn = rnd(), rr = radius * (0.7 + rnd() * 0.6);
+        // the 1 px soft edge below spreads π(r² + 1/12) of ink (π(r + ½)³/3 when r < ½): scale it back to πr²
+        const norm = (rr * rr) / (rr >= 0.5 ? rr * rr + 1 / 12 : (rr + 0.5) ** 3 / 3);
         const x0 = Math.max(0, Math.floor(cx - rr - 1)), x1 = Math.min(W - 1, Math.ceil(cx + rr + 1));
         const y0 = Math.max(0, Math.floor(cy - rr - 1)), y1 = Math.min(H - 1, Math.ceil(cy + rr + 1));
         for (let y = y0; y <= y1; y++)
           for (let x = x0; x <= x1; x++) {
-            const c = clamp01(rr + 0.5 - Math.hypot(x + 0.5 - cx, y + 0.5 - cy));
+            const c = clamp01(rr + 0.5 - Math.hypot(x + 0.5 - cx, y + 0.5 - cy)) * norm;
             const i = y * W + x;
             if (c > 0 && c > cov[i]) { cov[i] = c; thr[i] = t; tone[i] = tn; dcx[i] = cx; dcy[i] = cy; }
           }
@@ -330,11 +387,14 @@
     }
 
     const clr = (st.roadClearance ?? 0.06) * S, fR = st.forestDotSize * S;
-    const verge = (i) => (roadD ? smooth(clr * 0.35, clr * 1.1 + 0.5, roadD[i]) : 1);
-    const treeOk = (i) => { // whole trees: judged at the dot's centre, canopy included
+    const hp = (0.5 * k) / REF_K; // half a pixel of a 200 dpi export, at this scale
+    const verge = (i) => (roadD ? smooth(clr * 0.35, clr * 1.1 + hp, roadD[i]) : 1);
+    const treeOk = (i) => { // whole trees: judged at the dot's centre (interpolated, not rounded to a pixel), canopy included
       if (!roadD) return 1;
-      const x = Math.min(w - 1, Math.max(0, Math.round(fDots.cx[i] - ox))), y = Math.min(h - 1, Math.max(0, Math.round(fDots.cy[i] - oy)));
-      return smooth(clr + fR * 0.6, clr + fR * 1.5 + 0.5, roadD[y * w + x]);
+      const fx = Math.min(w - 1.001, Math.max(0, fDots.cx[i] - ox - 0.5)), fy = Math.min(h - 1.001, Math.max(0, fDots.cy[i] - oy - 0.5));
+      const x = fx | 0, y = fy | 0, tx = fx - x, ty = fy - y, j = y * w + x;
+      const d = (roadD[j] * (1 - tx) + roadD[j + 1] * tx) * (1 - ty) + (roadD[j + w] * (1 - tx) + roadD[j + w + 1] * tx) * ty;
+      return smooth(clr + fR * 0.6, clr + fR * 1.5 + hp, d);
     };
     const dots = (d, c) => ({ thr: crop(d.thr, W, ox, oy, w, h), cov: crop(d.cov, W, ox, oy, w, h), tone: crop(d.tone, W, ox, oy, w, h),
       cx: c ? crop(d.cx, W, ox, oy, w, h) : null, cy: c ? crop(d.cy, W, ox, oy, w, h) : null });
@@ -1145,7 +1205,9 @@
       ctx.filter = `blur(${Math.max(0.6, edgeB * k)}px)`;
       ctx.drawImage(layer, 0, 0);
       ctx.globalCompositeOperation = 'source-over';
-      ctx.filter = k >= 0.7 ? `blur(${inkB}px)` : inkB > 0.5 ? 'blur(0.6px)' : 'none';
+      // ink blur is tuned at 200 dpi and kept the same on the map at every scale
+      const ib = (inkB * k) / REF_K;
+      ctx.filter = ib >= 0.25 ? `blur(${ib.toFixed(2)}px)` : 'none';
       ctx.globalAlpha = st.roadAlpha * inkA;
       ctx.drawImage(layer, 0, 0);
       ctx.restore();
