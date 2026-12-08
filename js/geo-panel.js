@@ -9,11 +9,12 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, source: 'ofm' } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, source: 'ofm', kinds: null } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
   if (layers.osm.source !== 'overpass') layers.osm.source = 'ofm';
+  if (!Array.isArray(layers.osm.kinds)) layers.osm.kinds = null; // null: chosen by the scale
   for (const k of ['base', 'elev', 'cover', 'osm', 'places']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
@@ -181,21 +182,14 @@
     },
     osm: {
       label: 'Rivers & roads', what: 'rivers and roads',
-      extra: () => layers.osm.source,
-      fetch: (doc, o) => (layers.osm.source === 'overpass' ? MM.Osm.riversRoads(doc, o) : MM.Osm.riversRoadsOfm(doc, o)),
-      controls: (box) => {
-        const { el, row } = api, sel = el('select', {}, { change: (e) => { layers.osm.source = e.target.value; saveLayers(); ensure('osm'); build(); api.drawView(); } });
-        for (const [v, t] of [['ofm', 'OpenFreeMap (fast)'], ['overpass', 'Overpass (full detail, slow)']]) sel.append(el('option', { value: v, textContent: t, selected: v === layers.osm.source }));
-        box.append(row('Source', sel));
-        box.lastChild.title = 'OpenFreeMap: ready-made OpenStreetMap tiles, a second or so, a few weeks old; village streets and country lanes are one class.\nOverpass: live OpenStreetMap with every detail, but often slow or busy.';
-      },
+      extra: () => layers.osm.source + '|' + JSON.stringify(layers.osm.kinds),
+      fetch: (doc, o) => { o.kinds = layers.osm.kinds; return layers.osm.source === 'overpass' ? MM.Osm.riversRoads(doc, o) : MM.Osm.riversRoadsOfm(doc, o); },
+      controls: (box) => osmControls(box),
       draw: (ctx, g, v) => drawOsm(ctx, g, v),
       status: (g) => {
-        const kinds = [...g.filter.waterway, ...g.filter.highway].map((t) => MM.Osm.TYPES[t].label.toLowerCase()).join(', ');
         const from = g.source === 'ofm' ? `OpenFreeMap (OpenStreetMap data of ${g.version}, zoom ${g.zoom}, ${g.tiles} tiles)` : `${g.mirror}${g.cached ? ' (an earlier answer kept by this browser)' : ''}`;
-        let minor = g.source === 'ofm' && g.filter.highway.includes('unclassified') ? ' Minor roads include village streets here: switch to Overpass to leave them out.' : '';
-        if (g.source === 'ofm' && g.zoom < 12) minor += ' On a map this big the tiles leave canals out: switch to Overpass for them.';
-        return `${g.ways.length} lines from ${from}. At this scale: ${kinds}.${minor} Point at a line for its name.`;
+        const minor = g.source === 'ofm' && g.plan.kinds.includes('unclassified') ? ' Minor roads include village streets here: switch to Overpass to leave them out.' : '';
+        return `${g.ways.length} lines from ${from}.${minor} Point at a line for its name.`;
       },
       hover: (g, x, y, v) => osmHover(g, x, y, v),
       legend: (g) => osmLegend(g),
@@ -324,6 +318,36 @@
     }
     ctx.setLineDash([]); ctx.globalAlpha = a;
   }
+  /* Source, and which kinds to fetch: Auto follows the scale; clicking a kind switches to your own choice. Kinds the
+     map is too big for (they would need more tiles than the budget) are greyed out, with the reason as a tooltip. */
+  function osmControls(box) {
+    const { el, row } = api, L = layers.osm, O = MM.Osm, doc = api.doc();
+    const refetch = () => { saveLayers(); ensure('osm'); build(); api.drawView(); };
+    const sel = el('select', {}, { change: (e) => { L.source = e.target.value; refetch(); } });
+    for (const [v, t] of [['ofm', 'OpenFreeMap (fast)'], ['overpass', 'Overpass (full detail, slow)']]) sel.append(el('option', { value: v, textContent: t, selected: v === L.source }));
+    box.append(row('Source', sel));
+    box.lastChild.title = 'OpenFreeMap: ready-made OpenStreetMap tiles, a second or so, a few weeks old; village streets and country lanes are one class.\nOverpass: live OpenStreetMap with every detail, but often slow or busy.';
+    const pl = O.plan(doc, L.kinds), on = new Set(L.kinds || O.autoKinds(Geo.metresPerHex(doc)));
+    const head = el('div', { className: 'row' });
+    head.append(el('span', { textContent: 'Kinds' }), el('button', { type: 'button', className: 'small' + (L.kinds ? '' : ' active'), textContent: 'Auto (by scale)', title: 'Fetch the kinds that suit this many metres per hex' }, {
+      click: () => { if (L.kinds) { L.kinds = null; refetch(); } },
+    }));
+    box.append(head);
+    for (const group of ['water', 'road']) {
+      const chips = el('div', { className: 'chips osmKinds' });
+      for (const k of O.KINDS.filter((t) => O.TYPES[t].kind === group)) {
+        const T = O.TYPES[k], tooBig = T.minZ > pl.zMax;
+        const b = el('button', { type: 'button', className: on.has(k) && !tooBig ? 'active' : '', disabled: tooBig,
+          title: tooBig ? `This map is too big for ${T.label.toLowerCase()}s: they need zoom ${T.minZ} tiles, and this map allows up to zoom ${pl.zMax}. Cover less ground (fewer metres per hex, or a smaller sheet) to get them.` : (O.HINT[k] || T.label) },
+          { click: () => { const cur = new Set(L.kinds || O.autoKinds(Geo.metresPerHex(doc))); cur.has(k) ? cur.delete(k) : cur.add(k); L.kinds = O.KINDS.filter((t) => cur.has(t)); refetch(); } });
+        b.append(el('span', { className: 'sw line', style: `background:${T.color}` }), document.createTextNode(k === 'ditch' ? 'Ditch & drain' : T.label));
+        chips.append(b);
+      }
+      box.append(chips);
+    }
+    if (pl.unavailable.length) box.append(el('p', { className: 'help warn', textContent: `Left out, as the map is too big for them: ${pl.unavailable.map((k) => O.TYPES[k].label.toLowerCase()).join(', ')}.` }));
+  }
+
   // the way nearest the cursor, within a few pixels
   function osmHover(g, x, y, v) {
     let best = null, bd = 7 / v.z;

@@ -81,6 +81,11 @@ Implemented in `js/osm.js`, with these findings:
 * Zoom: 14 while the map needs at most 200 tiles, so a 60 km map runs at zoom 12. At zoom 11 and below the tiles leave canals out.
 * Overpass stays as the *full detail* source.
 
+**Kinds menu and tile budget.** Each kind has the lowest OpenFreeMap zoom that carries it, probed: motorway and river z4, trunk z6, primary z7, secondary z9, tertiary z11, minor, track, path and canal z12, service, stream, ditch and drain z13. `plan()` finds the most detailed zoom with at most 250 tiles over the map (zMax). Kinds above it are unavailable, and the read zoom is max(scale zoom, the chosen kinds' minZ), capped at zMax. Overpass uses the same availability, and refuses maps whose zMax is below 8.
+* Service = `highway=service` with no `service=*` subtag (no driveways or parking aisles).
+* Path = path, footway and bridleway.
+* overpass-api.de answered this machine on 2026-12-08 with HTTP 200 `{"error": "You are permanently banned…"}`. An answer without an `elements` list now counts as a failure.
+
 * One `out geom` query over the bbox, trying `overpass-api.de`, then `overpass.kumi.systems`, then `overpass.private.coffee`.
 * The filters depend on the scale: at about 450 m/hex, all waterways (river, stream, canal, ditch?) and highways down to track. At large scales (km per hex), only rivers and canals, and motorway/trunk/primary/secondary roads.
 * Check layer: the raw ways, coloured by type, with a legend.

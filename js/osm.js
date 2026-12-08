@@ -4,8 +4,9 @@
      and road names come in a separate layer (names[]).
    * the Overpass API (riversRoads): live OSM with every tag, but a shared service that can take a minute or fail.
      One query with `out geom`, trying the mirrors in turn; answers are kept in the browser (IndexedDB).
-   Which kinds of road and waterway are kept depends on the scale, so a big map does not pull in every farm track.
-   No other DOM. */
+   Which kinds are fetched is chosen per kind (KINDS), or by the scale (autoKinds). The map's size sets a tile budget
+   (plan): a kind that only exists in more detailed tiles than the budget allows is not available on that map, so a
+   map of half a continent cannot pull in every footpath. No other DOM. */
 (function () {
   const MM = window.MM;
   const Geo = MM.Geo;
@@ -18,33 +19,78 @@
     if (signal) signal.addEventListener('abort', () => { clearTimeout(t); rej(new DOMException('aborted', 'AbortError')); }, { once: true });
   });
 
-  // OSM highway / waterway values: label, colour, line width (screen px), dash
+  // the kinds drawn, by our own type name: label, colour, line width (screen px), dash, and minZ, the lowest
+  // OpenFreeMap tile zoom that carries the kind (probed over Brussels, Waterloo and Cologne)
   const TYPES = {
-    motorway: { kind: 'road', label: 'Motorway', color: '#c0392b', w: 3.2 },
-    trunk: { kind: 'road', label: 'Trunk road', color: '#d35400', w: 2.8 },
-    primary: { kind: 'road', label: 'Primary road', color: '#e08e0b', w: 2.5 },
-    secondary: { kind: 'road', label: 'Secondary road', color: '#c9a227', w: 2.1 },
-    tertiary: { kind: 'road', label: 'Tertiary road', color: '#8c7f3a', w: 1.7 },
-    unclassified: { kind: 'road', label: 'Minor road', color: '#6b6457', w: 1.4 },
-    track: { kind: 'road', label: 'Track', color: '#8b5a2b', w: 1.3, dash: [5, 3] },
-    river: { kind: 'water', label: 'River', color: '#1f5fd1', w: 3.2 },
-    canal: { kind: 'water', label: 'Canal', color: '#2b8fd0', w: 2.6 },
-    stream: { kind: 'water', label: 'Stream', color: '#3f9be0', w: 1.7 },
-    ditch: { kind: 'water', label: 'Ditch', color: '#78b6e4', w: 1.1, dash: [3, 2] },
-    drain: { kind: 'water', label: 'Drain', color: '#78b6e4', w: 1.1, dash: [3, 2] },
+    motorway: { kind: 'road', label: 'Motorway', color: '#c0392b', w: 3.2, minZ: 4 },
+    trunk: { kind: 'road', label: 'Trunk road', color: '#d35400', w: 2.8, minZ: 6 },
+    primary: { kind: 'road', label: 'Primary road', color: '#e08e0b', w: 2.5, minZ: 7 },
+    secondary: { kind: 'road', label: 'Secondary road', color: '#c9a227', w: 2.1, minZ: 9 },
+    tertiary: { kind: 'road', label: 'Tertiary road', color: '#8c7f3a', w: 1.7, minZ: 11 },
+    unclassified: { kind: 'road', label: 'Minor road', color: '#6b6457', w: 1.4, minZ: 12 },
+    track: { kind: 'road', label: 'Track', color: '#8b5a2b', w: 1.3, dash: [5, 3], minZ: 12 },
+    service: { kind: 'road', label: 'Service lane', color: '#988c7c', w: 1.1, minZ: 13 },
+    path: { kind: 'road', label: 'Path', color: '#7a5230', w: 1.1, dash: [1.5, 2.5], minZ: 12 },
+    river: { kind: 'water', label: 'River', color: '#1f5fd1', w: 3.2, minZ: 4 },
+    canal: { kind: 'water', label: 'Canal', color: '#2b8fd0', w: 2.6, minZ: 12 },
+    stream: { kind: 'water', label: 'Stream', color: '#3f9be0', w: 1.7, minZ: 13 },
+    ditch: { kind: 'water', label: 'Ditch', color: '#78b6e4', w: 1.1, dash: [3, 2], minZ: 13 },
+    drain: { kind: 'water', label: 'Drain', color: '#78b6e4', w: 1.1, dash: [3, 2], minZ: 13 },
   };
+  /* What can be chosen, in menu order. Service lanes are access roads with no further kind (farm and estate lanes):
+     never driveways, parking aisles or alleys. Paths are footpaths, bridleways and paths: not cycleways along roads,
+     steps or pedestrian squares. Ditch also brings drains. */
+  const KINDS = ['river', 'canal', 'stream', 'ditch', 'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'track', 'service', 'path'];
+  const HINT = {
+    unclassified: 'Country lanes (with OpenFreeMap also village streets)', track: 'Farm and forest tracks', service: 'Access lanes to farms and estates (not driveways or car parks)',
+    path: 'Footpaths and bridleways (often old cart roads)', ditch: 'Ditches and drains',
+  };
+  const expand = (kinds) => { const k = new Set(kinds); if (k.has('ditch')) k.add('drain'); return k; };
 
-  // what to ask for at a scale (metres per hex)
-  function filters(mph) {
-    if (mph <= 600) return { highway: ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'track'], waterway: ['river', 'canal', 'stream', 'ditch', 'drain'] };
-    if (mph <= 2000) return { highway: ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'], waterway: ['river', 'canal', 'stream'] };
-    if (mph <= 6000) return { highway: ['motorway', 'trunk', 'primary', 'secondary'], waterway: ['river', 'canal'] };
-    return { highway: ['motorway', 'trunk', 'primary'], waterway: ['river', 'canal'] };
+  // the kinds fetched when none are chosen, by scale (metres per hex)
+  function autoKinds(mph) {
+    if (mph <= 600) return ['river', 'canal', 'stream', 'ditch', 'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'track'];
+    if (mph <= 2000) return ['river', 'canal', 'stream', 'motorway', 'trunk', 'primary', 'secondary', 'tertiary'];
+    if (mph <= 6000) return ['river', 'canal', 'motorway', 'trunk', 'primary', 'secondary'];
+    return ['river', 'canal', 'motorway', 'trunk', 'primary'];
   }
-  const query = (b, f) => {
-    const box = `(${b.s.toFixed(5)},${b.w.toFixed(5)},${b.n.toFixed(5)},${b.e.toFixed(5)})`;
-    return `[out:json][timeout:120];(way["highway"~"^(${f.highway.join('|')})$"]${box};way["waterway"~"^(${f.waterway.join('|')})$"]${box};);out geom;`;
-  };
+
+  /* The tile budget: the most detailed zoom whose tiles over the map number at most MAX_TILES; kinds needing more
+     detail than that are not available here. zFetch is the zoom actually read: detailed enough for the chosen kinds
+     and for the scale (a tile about two hexes across), never above zMax. chosen: kinds list, or null for automatic.
+     Returns { kinds (available chosen kinds), auto, unavailable: [kinds dropped for the map's size], zMax, zFetch, bbox } */
+  const MAX_TILES = 250;
+  function plan(doc, chosen) {
+    const m = doc.hexSize * Math.sqrt(3), bbox = Geo.bbox(doc, m), mph = Geo.metresPerHex(doc);
+    let zMax = 14;
+    while (zMax > 4 && Geo.merc.tiles(bbox, zMax).length > MAX_TILES) zMax--;
+    const want = chosen || autoKinds(mph);
+    const kinds = want.filter((k) => TYPES[k].minZ <= zMax), unavailable = want.filter((k) => TYPES[k].minZ > zMax);
+    const zScale = Math.floor(Math.log2((Geo.merc.res(doc.geo.lat, 0) * 256) / (2 * mph)));
+    const zFetch = Math.max(4, Math.min(zMax, Math.max(zScale, ...kinds.map((k) => TYPES[k].minZ), 4)));
+    return { kinds, auto: !chosen, unavailable, zMax, zFetch, bbox };
+  }
+
+  // the Overpass query for a set of kinds
+  function query(b, kinds) {
+    const box = `(${b.s.toFixed(5)},${b.w.toFixed(5)},${b.n.toFixed(5)},${b.e.toFixed(5)})`, k = expand(kinds), parts = [];
+    const roads = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'track'].filter((t) => k.has(t));
+    if (roads.length) parts.push(`way["highway"~"^(${roads.join('|')})$"]${box};`);
+    if (k.has('service')) parts.push(`way["highway"="service"][!"service"]${box};`);
+    if (k.has('path')) parts.push(`way["highway"~"^(path|footway|bridleway)$"]${box};`);
+    const water = ['river', 'canal', 'stream', 'ditch', 'drain'].filter((t) => k.has(t));
+    if (water.length) parts.push(`way["waterway"~"^(${water.join('|')})$"]${box};`);
+    return `[out:json][timeout:120];(${parts.join('')});out geom;`;
+  }
+  // an OSM way's tags -> our type (or null)
+  function osmType(t) {
+    const h = t.highway;
+    if (h === 'service') return t.service ? null : 'service';
+    if (h === 'path' || h === 'footway' || h === 'bridleway') return 'path';
+    if (h && TYPES[h] && TYPES[h].kind === 'road') return h;
+    if (t.waterway && TYPES[t.waterway] && TYPES[t.waterway].kind === 'water') return t.waterway;
+    return null;
+  }
 
   /* ---------- browser cache of answers (IndexedDB), keyed by the query text ---------- */
   const idb = typeof indexedDB !== 'undefined';
@@ -99,6 +145,8 @@
         let json;
         try { json = JSON.parse(text); } catch (e) { throw new Error('not JSON (' + (text.match(/Error<\/strong>: ([^<]{0,80})/) || [, 'server error'])[1] + ')'); }
         if (json.remark && /runtime error|timed out/i.test(json.remark)) throw new Error(json.remark.slice(0, 100));
+        // a refusal also comes as JSON with status 200, e.g. {"error": "You are permanently banned from …"}
+        if (!Array.isArray(json.elements)) throw new Error(String(json.error || 'no data in the answer').slice(0, 120));
         await cachePut(q, json);
         return { json, mirror: new URL(url).host, cached: false };
       } catch (e) {
@@ -109,21 +157,23 @@
     throw new Error('every Overpass server failed: ' + errs.join('; '));
   }
 
-  /* The rivers and roads over the map plus one hex on every side, in map units.
+  /* The rivers and roads over the map plus one hex on every side, in map units, from Overpass.
      Returns { ways: [{ id, kind, type, name, ref, bridge, tunnel, intermittent, pts }], stats: {type: {n, km}} for the
-     map area itself, filter, mirror, cached }. opt: { signal, onMirror(host) } */
+     map area itself, plan, mirror, cached }. opt: { kinds (null: by scale), signal, onMirror(host) } */
   async function riversRoads(doc, opt = {}) {
-    const m = doc.hexSize * Math.sqrt(3), f = filters(Geo.metresPerHex(doc));
-    const { json, mirror, cached } = await overpass(query(Geo.bbox(doc, m), f), opt);
-    const ways = [];
+    const pl = plan(doc, opt.kinds || null);
+    if (pl.zMax < 8) throw new Error('this map is too big to ask Overpass for. Use OpenFreeMap.');
+    if (!pl.kinds.length) return Object.assign(finish(doc, []), { plan: pl, mirror: 'nothing to fetch', cached: false, source: 'overpass' });
+    const { json, mirror, cached } = await overpass(query(pl.bbox, pl.kinds), opt);
+    const k = expand(pl.kinds), ways = [];
     for (const e of json.elements || []) {
       if (e.type !== 'way' || !e.geometry || e.geometry.length < 2) continue;
-      const t = e.tags || {}, type = TYPES[t.highway] ? t.highway : TYPES[t.waterway] ? t.waterway : null;
-      if (!type) continue;
+      const t = e.tags || {}, type = osmType(t);
+      if (!type || !k.has(type)) continue;
       const pts = e.geometry.map((g) => Geo.toMap(doc.geo, g.lat, g.lon));
       ways.push({ id: e.id, kind: TYPES[type].kind, type, name: t.name || '', ref: t.ref || '', bridge: !!t.bridge && t.bridge !== 'no', tunnel: !!t.tunnel && t.tunnel !== 'no', intermittent: t.intermittent === 'yes', pts });
     }
-    return Object.assign(finish(doc, ways), { filter: f, mirror, cached, source: 'overpass' });
+    return Object.assign(finish(doc, ways), { plan: pl, mirror, cached, source: 'overpass' });
   }
 
   // km of each kind inside the map (a segment counts when its middle is on the map), and the drawing order:
@@ -145,6 +195,8 @@
   const OFM = 'https://tiles.openfreemap.org/planet';
   // OpenMapTiles transportation classes -> our types ("minor" holds unclassified lanes and residential streets alike)
   const OFM_ROAD = { motorway: 'motorway', trunk: 'trunk', primary: 'primary', secondary: 'secondary', tertiary: 'tertiary', minor: 'unclassified', track: 'track' };
+  const ofmType = (tg) => (tg.class === 'service' ? (tg.service ? null : 'service')
+    : tg.class === 'path' ? (['path', 'footway', 'bridleway'].includes(tg.subclass) ? 'path' : null) : OFM_ROAD[tg.class] || null);
   let tilejson = null;
   async function ofmTileUrl(signal) {
     if (!tilejson) tilejson = fetch(OFM, { signal }).then((r) => { if (!r.ok) throw new Error(`OpenFreeMap: HTTP ${r.status}`); return r.json(); })
@@ -173,14 +225,11 @@
     }
     return out.filter((l) => l.length > 1);
   }
-  /* The same result as riversRoads, from OpenFreeMap's tiles: zoom 14 (full detail), or lower on a big map so it
-     needs at most about 200 tiles (a 60 km map stays at zoom 12; below that the tiles drop canals). Adds names: [{ type, name, ref, pts }] (the road-name lines), version (OSM data
-     date), zoom and tiles. opt: { signal, onProgress(done, total) } */
+  /* The same result as riversRoads, from OpenFreeMap's tiles at plan().zFetch. Adds names: [{ type, name, ref, pts }]
+     (the road-name lines), version (OSM data date), zoom and tiles. opt: { kinds (null: by scale), signal, onProgress } */
   async function riversRoadsOfm(doc, opt = {}) {
-    const m = doc.hexSize * Math.sqrt(3), f = filters(Geo.metresPerHex(doc)), want = new Set([...f.highway, ...f.waterway]);
-    const b = Geo.bbox(doc, m);
-    let z = 14, tiles = Geo.merc.tiles(b, z);
-    while (tiles.length > 200 && z > 6) tiles = Geo.merc.tiles(b, --z);
+    const pl = plan(doc, opt.kinds || null), want = expand(pl.kinds), z = pl.zFetch;
+    const tiles = pl.kinds.length ? Geo.merc.tiles(pl.bbox, z) : [];
     const { url, version } = await ofmTileUrl(opt.signal);
     const got = await MM.Sources.fetchTiles(tiles, (z, x, y) => url.replace('{z}', z).replace('{x}', x).replace('{y}', y),
       async (blob) => MM.Mvt.decode(new Uint8Array(await blob.arrayBuffer()), ['transportation', 'transportation_name', 'waterway']), opt);
@@ -195,7 +244,7 @@
         return out;
       };
       for (const ft of d.transportation || []) {
-        const tg = ft.tags, type = OFM_ROAD[tg.class];
+        const tg = ft.tags, type = ofmType(tg);
         if (!type || !want.has(type) || tg.ramp) continue;
         for (const pts of lines(Object.assign(ft, { extent: d.transportation.extent })))
           ways.push({ kind: 'road', type, name: '', ref: '', bridge: tg.brunnel === 'bridge', tunnel: tg.brunnel === 'tunnel', intermittent: false, pts });
@@ -207,13 +256,13 @@
           ways.push({ kind: 'water', type, name: tg.name || '', ref: '', bridge: tg.brunnel === 'bridge', tunnel: tg.brunnel === 'tunnel', intermittent: !!tg.intermittent, pts });
       }
       for (const ft of d.transportation_name || []) {
-        const tg = ft.tags, type = OFM_ROAD[tg.class];
+        const tg = ft.tags, type = tg.class === 'service' || tg.class === 'path' ? tg.class : OFM_ROAD[tg.class];
         if (!type || !(tg.name || tg.ref)) continue;
         for (const pts of lines(Object.assign(ft, { extent: d.transportation_name.extent }))) names.push({ type, name: tg.name || '', ref: tg.ref || '', pts });
       }
     }
-    return Object.assign(finish(doc, ways), { names, filter: f, mirror: 'OpenFreeMap', source: 'ofm', version, zoom: z, tiles: tiles.length, cached: false });
+    return Object.assign(finish(doc, ways), { names, plan: pl, mirror: 'OpenFreeMap', source: 'ofm', version, zoom: z, tiles: tiles.length, cached: false });
   }
 
-  MM.Osm = { TYPES, MIRRORS, filters, query, riversRoads, riversRoadsOfm };
+  MM.Osm = { TYPES, KINDS, HINT, MIRRORS, autoKinds, plan, query, riversRoads, riversRoadsOfm };
 })();
