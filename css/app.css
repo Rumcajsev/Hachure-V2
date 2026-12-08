@@ -133,3 +133,14 @@ dialog#extendDialog { width: 420px; }
 #geoForm .row input[type=text] { width: 128px; }
 .geoResults { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 6px; }
 .geoResults button { text-align: left; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+dialog#geoPickDialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; width: min(1100px, 94vw); height: min(820px, 90vh); box-shadow: 0 12px 40px rgba(0,0,0,.6); }
+dialog#geoPickDialog[open] { display: flex; flex-direction: column; gap: 6px; }
+dialog#geoPickDialog::backdrop { background: rgba(0,0,0,.55); }
+dialog#geoPickDialog h2 { margin: 0 0 4px; font: 700 17px "Zilla Slab", Georgia, serif; color: var(--accent); }
+.geoPickBar { display: flex; gap: 6px; }
+.geoPickBar input { flex: 1; }
+#geoPickCanvas { flex: 1; min-height: 0; width: 100%; border-radius: 4px; cursor: grab; touch-action: none; }
+#geoPickResults:empty { display: none; }
+#geoPickDialog .btnrow { align-items: center; }
+#geoPickDialog .btnrow .spacer { flex: 1; }
+.geoPickMph { display: flex; align-items: center; gap: 6px; color: #c7c1b2; }

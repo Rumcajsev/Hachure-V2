@@ -88,6 +88,24 @@
   <p class="help">Everything you have drawn is kept and looks the same. You can undo this.</p>
 </dialog>
 
+<dialog id="geoPickDialog">
+  <h2>Pick the area</h2>
+  <div class="geoPickBar">
+    <input type="text" id="geoPickQ" placeholder="Place, or coordinates like 50.67375, 4.4126">
+    <button type="button" id="geoPickFind">Find</button>
+  </div>
+  <div class="geoResults" id="geoPickResults"></div>
+  <canvas id="geoPickCanvas"></canvas>
+  <p class="help" id="geoPickInfo"></p>
+  <div class="btnrow end">
+    <label class="geoPickMph">Metres per hex <input type="number" id="geoPickMph" min="5" step="10"></label>
+    <span class="spacer"></span>
+    <button type="button" id="geoPickCancel">Cancel</button>
+    <button type="button" id="geoPickUse" class="primary">Use this area</button>
+  </div>
+  <p class="help">Drag to move the world under the frame, scroll to zoom. The zoom sets how much ground one hex covers. You can undo this.</p>
+</dialog>
+
 <dialog id="exportDialog">
   <h2>Export</h2>
   <div class="row"><span>Format</span><div class="ctl"><select id="exportFormat">
@@ -112,6 +130,7 @@
 <script src="js/trace.js"></script>
 <script src="js/generator.js"></script>
 <script src="js/geo-panel.js"></script>
+<script src="js/geo-picker.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

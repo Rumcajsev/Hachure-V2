@@ -40,7 +40,14 @@ Load a scan or screenshot of a real or historical map under *Trace image* on the
 * The placement is saved with the map and can be undone. The image file is kept in the browser. **Save** asks whether to include the image in the `.json`. If you leave it out and open the map in another browser, the panel asks you to pick the file again and keeps its placement.
 
 ## Real world
-*Real world* on the *Map* tab places the map on real ground, north up. Search for a place (**Find** asks OpenStreetMap's Nominatim, one search per click) or paste coordinates (`50.67375, 4.4126`, degrees-minutes-seconds, or a Google Maps / OpenStreetMap link). Then set *Metres per hex* (ground across one hex, flat to flat). The panel shows the centre and how many km the map covers.
+*Real world* on the *Map* tab places the map on real ground, north up. The easiest way is **Pick on world map…**:
+* A world map opens with your map's frame in the middle: the paper's shape with its hex grid.
+* Drag to move the world under the frame, and scroll to zoom.
+* Zooming sets the scale. The frame label and the line below the map show how much ground one hex covers (*1 hex = 450 m*), how many km the whole map covers, and the centre.
+* You can also type an exact *Metres per hex*, or search for a place or paste coordinates in the box at the top.
+* A dashed box shows where the map is placed now. **Use this area** applies the frame's ground (it can be undone).
+
+Or, without the world map, search for a place (**Find** asks OpenStreetMap's Nominatim, one search per click) or paste coordinates (`50.67375, 4.4126`, degrees-minutes-seconds, or a Google Maps / OpenStreetMap link). Then set *Metres per hex* (ground across one hex, flat to flat). The panel shows the centre and how many km the map covers.
 * The location is saved with the map and can be undone. Extend map and paper changes keep the ground under the drawing. Changing the hex size keeps the ground scale, so only the metres per hex change.
 * **Check layers** draw real-world data raw over the map, so you can see it before anything is turned into hexes. They are only shown while editing, never exported. Whether each one is on is remembered by the browser, not saved with the map.
   * *Base map*: OpenStreetMap tiles (© OpenStreetMap contributors), to check the location and scale.

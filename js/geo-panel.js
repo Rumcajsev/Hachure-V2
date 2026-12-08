@@ -30,8 +30,20 @@
       const km = (m) => (m >= 10000 ? (m / 1000).toFixed(1) : (m / 1000).toFixed(2));
       box.append(el('p', { className: 'help geoInfo', textContent: `Centre ${Geo.fmtLatLon(lat, lon)}. The map covers ${km(gw)} × ${km(gh)} km, north up.` }));
     } else {
-      box.append(el('p', { className: 'help', textContent: 'Place the map on real ground: search for a place or paste coordinates. The map is centred there, north up.' }));
+      box.append(el('p', { className: 'help', textContent: 'Place the map on real ground: pick the area on a world map, or search for a place or paste coordinates. North is up.' }));
     }
+    const pick = el('div', { className: 'btnrow' });
+    pick.append(el('button', { type: 'button', textContent: 'Pick on world map…', className: g ? '' : 'primary', title: 'Move the map\'s frame over the world; zooming sets the metres per hex' }, {
+      click: () => MM.GeoPicker.open(doc, (lat, lon, mph) => {
+        const first = !located();
+        api.snapshot();
+        doc.geo = Geo.locate(doc, lat, lon, mph);
+        mphNew = mph;
+        if (first) { layers.base.on = true; saveLayers(); }
+        geoChanged();
+      }),
+    }));
+    box.append(pick);
 
     // place search: one request per click (Nominatim's usage policy)
     const q = el('input', { type: 'text', placeholder: 'Town, village, battlefield…', value: build.q || '' }, {
@@ -227,9 +239,10 @@
   /* Base map: OpenStreetMap tiles at the zoom whose pixels best match the screen. A tile is a Mercator square, drawn
      as the rectangle between its projected corners (on a tile, Mercator and the local projection differ by far less
      than a pixel). While a tile loads, the nearest loaded ancestor stands in for it. */
-  const tiles = new Map(); // 'z/x/y' -> { img, ok }
+  const tiles = new Map(); // 'z/x/y' -> { img, ok }; shared with the world-map picker
+  const tileWatchers = new Set([() => api.drawView()]);
   let redrawQueued = false;
-  const redrawSoon = () => { if (!redrawQueued) { redrawQueued = true; requestAnimationFrame(() => { redrawQueued = false; api.drawView(); }); } };
+  const redrawSoon = () => { if (!redrawQueued) { redrawQueued = true; requestAnimationFrame(() => { redrawQueued = false; for (const f of tileWatchers) f(); }); } };
   function tile(z, x, y, load) {
     const k = z + '/' + x + '/' + y;
     let t = tiles.get(k);
@@ -269,5 +282,5 @@
     ctx.globalAlpha = 1;
   }
 
-  MM.GeoPanel = { init(a) { api = a; }, build, draw };
+  MM.GeoPanel = { init(a) { api = a; }, build, draw, tile, onTile: (f) => tileWatchers.add(f) };
 })();
