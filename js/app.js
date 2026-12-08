@@ -239,14 +239,16 @@
   }
   // dragging a road / river / works node: a full map render takes far longer than a mouse move, so while the
   // drag lasts only the view redraws (with a live preview of the path) and the map catches up when the mouse rests
-  // villages and labels likewise: the view draws a quick stand-in (buildings, name) at the new place
+  // villages and labels likewise: the view draws a quick stand-in (buildings, name) at the new place.
+  // A village never re-renders mid-drag, even when the mouse rests: it can be moved aside, looked at and moved
+  // on, and the map is drawn once, on drop (the old place stays on the map underneath until then).
   let liveTimer = null;
   function liveChanged(obj, kind = 'path') {
     if (!S.live || S.live.obj !== obj) S.live = { kind, obj, dense: kind === 'town' ? MM.densePaths(doc) : null };
     drawView();
     saveSoon();
     clearTimeout(liveTimer);
-    liveTimer = setTimeout(requestRender, 180);
+    if (kind !== 'town') liveTimer = setTimeout(requestRender, 180);
   }
   function liveDone() {
     clearTimeout(liveTimer);
@@ -366,7 +368,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ctx.strokeStyle = t.locked ? 'rgba(255,255,255,.5)' : '#ffd36a';
       ctx.lineWidth = 1.5 * px;
       ctx.setLineDash([6 * px, 4 * px]);
-      ctx.beginPath(); c.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.stroke();
+      ctx.beginPath(); c.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); guideStroke(ctx, px);
       ctx.setLineDash([]);
       if (!t.locked) for (const p of c) { ctx.fillStyle = '#fff'; ctx.strokeStyle = '#222'; ctx.lineWidth = px; ctx.fillRect(p[0] - 5 * px, p[1] - 5 * px, 10 * px, 10 * px); ctx.strokeRect(p[0] - 5 * px, p[1] - 5 * px, 10 * px, 10 * px); }
     }
@@ -382,10 +384,34 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       S.align.map.forEach((p, i) => {
         const [ix, iy] = MM.Trace.toMap(t, S.align.img[i][0], S.align.img[i][1]);
         ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 1.2 * px; ctx.setLineDash([4 * px, 3 * px]);
-        ctx.beginPath(); ctx.moveTo(ix, iy); ctx.lineTo(p[0], p[1]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(ix, iy); ctx.lineTo(p[0], p[1]); guideStroke(ctx, px); ctx.setLineDash([]);
         pin(p[0], p[1], 'AB'[i], '#ffd36a');
       });
     }
+  }
+
+  // Editor guides are drawn twice: a soft dark casing under the current path, then the path in its own colour and
+  // dash on top, so they read on pale paper as well as on dark woods and water. casing: the casing's opacity.
+  function guideStroke(ctx, px, casing = 0.55) {
+    const dash = ctx.getLineDash(), col = ctx.strokeStyle, w = ctx.lineWidth;
+    ctx.setLineDash([]); ctx.strokeStyle = `rgba(28,22,14,${casing})`; ctx.lineWidth = w + 2.5 * px; ctx.stroke();
+    ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke();
+  }
+  // a selected village's ring: round the village point, out to its furthest building corner (so it follows the
+  // spread, count and building size), remembered until the village or the roads change
+  let townRingMemo = { key: null, r: 0 };
+  function townRing(o, dense) {
+    const key = JSON.stringify([o.x, o.y, o.count, o.spread, o.bsize, o.seed, doc.hexSize, doc.style.roadWidth, doc.style.buildingScale, doc.roads]);
+    if (townRingMemo.key === key) return townRingMemo.r;
+    let r = 0;
+    for (const b of MM.townBuildings(o, doc, dense || MM.densePaths(doc)).buildings) {
+      const c = Math.cos(b.ang), s = Math.sin(b.ang), rects = [[-b.w / 2, -b.h / 2, b.w, b.h]];
+      if (b.L) rects.push([b.L.dx - b.L.w / 2, b.L.dy - b.L.h / 2 - b.h * 0.1, b.L.w, b.L.h]);
+      for (const [x0, y0, w, h] of rects) for (const [u, v] of [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]])
+        r = Math.max(r, Math.hypot(b.x + u * c - v * s - o.x, b.y + u * s + v * c - o.y));
+    }
+    townRingMemo = { key, r: r || doc.hexSize * 0.5 };
+    return townRingMemo.r;
   }
 
   function hexPath(ctx, q, r, scale = 1) {
@@ -428,29 +454,29 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const [q, r] = MM.Hex.fromPixel(S.hover[0], S.hover[1], doc);
       ctx.strokeStyle = 'rgba(255,255,255,.9)';
       ctx.lineWidth = 2 * px;
-      for (const [a, b] of MM.Hex.range(q, r, S.brush)) { hexPath(ctx, a, b); ctx.stroke(); }
+      for (const [a, b] of MM.Hex.range(q, r, S.brush)) { hexPath(ctx, a, b); guideStroke(ctx, px, 0.4); }
     }
     if (S.tool === 'marker' && S.hover) {
       const [q, r] = MM.Hex.fromPixel(S.hover[0], S.hover[1], doc);
       hexPath(ctx, q, r, 0.21);
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5 * px; ctx.stroke();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5 * px; guideStroke(ctx, px);
     }
     // paths: thin guides when path tools active or selected
     const showPaths = S.tool === 'road' || S.tool === 'river' || S.tool === 'works' || S.tool === 'select';
     const drawHandles = (pts, color, selected) => {
       ctx.strokeStyle = color;
-      ctx.lineWidth = (selected ? 1.5 : 1) * px;
+      ctx.lineWidth = (selected ? 2 : 1.5) * px;
       ctx.setLineDash([4 * px, 4 * px]);
       ctx.beginPath();
       pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
-      ctx.stroke();
+      guideStroke(ctx, px, selected ? 0.6 : 0.35);
       ctx.setLineDash([]);
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
-        ctx.beginPath(); ctx.arc(p[0], p[1], (selected ? 5 : 3) * px, 0, Math.PI * 2);
+        ctx.beginPath(); ctx.arc(p[0], p[1], (selected ? 5 : 3.5) * px, 0, Math.PI * 2);
         ctx.fillStyle = selected && S.sel.vi === i ? '#ffd36a' : selected ? '#fff' : color;
         ctx.fill();
-        if (selected) { ctx.strokeStyle = '#222'; ctx.lineWidth = 1 * px; ctx.stroke(); }
+        ctx.strokeStyle = selected ? '#222' : 'rgba(28,22,14,.55)'; ctx.lineWidth = 1 * px; ctx.stroke();
       }
     };
     // live preview of a path being dragged: its smoothed line, as the map will draw it once re-rendered
@@ -470,33 +496,33 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (showPaths) {
       const selObj = S.sel && isPath(S.sel.type) ? S.sel.obj : null;
       if (S.tool !== 'select') {
-        for (const r of doc.roads) if (r !== selObj) drawHandles(r.pts, 'rgba(255,240,200,.35)', false);
-        for (const r of doc.rivers) if (r !== selObj) drawHandles(r.pts, 'rgba(140,200,255,.45)', false);
-        for (const r of doc.works) if (r !== selObj) drawHandles(r.pts, 'rgba(230,190,140,.5)', false);
+        for (const r of doc.roads) if (r !== selObj) drawHandles(r.pts, 'rgba(255,240,200,.85)', false);
+        for (const r of doc.rivers) if (r !== selObj) drawHandles(r.pts, 'rgba(140,200,255,.85)', false);
+        for (const r of doc.works) if (r !== selObj) drawHandles(r.pts, 'rgba(230,190,140,.85)', false);
       }
       if (selObj) drawHandles(selObj.pts, '#ffd36a', true);
     }
     // fields are subtle on the map, so show their outlines while drawing or selecting them
     if (isPoly(S.tool) || S.tool === 'select') {
       const selF = S.sel && isPoly(S.sel.type) ? S.sel.obj : null;
-      const outline = (pts) => { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.stroke(); };
+      const outline = (pts, casing) => { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); guideStroke(ctx, px, casing); };
       if (isPoly(S.tool)) {
-        ctx.strokeStyle = 'rgba(255,255,255,.45)';
-        ctx.lineWidth = 1 * px;
+        ctx.strokeStyle = 'rgba(255,255,255,.8)';
+        ctx.lineWidth = 1.5 * px;
         ctx.setLineDash([3 * px, 4 * px]);
-        for (const f of POLY_LIST[S.tool]()) if (f !== selF) outline(f.pts);
+        for (const f of POLY_LIST[S.tool]()) if (f !== selF) outline(f.pts, 0.35);
         ctx.setLineDash([]);
       }
       if (selF) {
         ctx.strokeStyle = '#ffd36a';
-        ctx.lineWidth = 1.5 * px;
+        ctx.lineWidth = 2 * px;
         ctx.setLineDash([5 * px, 3 * px]);
         outline(selF.pts);
         if (selF.flow && selF.flow.length >= 2 && !selF.island) {
           // the path a big river was drawn from: its main current
-          ctx.strokeStyle = 'rgba(160,215,255,.8)';
+          ctx.strokeStyle = 'rgba(160,215,255,.9)';
           ctx.setLineDash([2 * px, 5 * px]);
-          ctx.beginPath(); MM.smoothPath(selF.flow, doc.hexSize * 0.1).forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
+          ctx.beginPath(); MM.smoothPath(selF.flow, doc.hexSize * 0.1).forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); guideStroke(ctx, px, 0.4);
         }
         ctx.setLineDash([]);
         selF.pts.forEach((p, i) => {
@@ -521,28 +547,29 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if (closesOnFirst(S.drawing.type) && pts.length >= 3) {
         // closing edge back to the first corner, and a ring round that corner
         const a = pts[pts.length - 1], f = pts[0];
-        ctx.strokeStyle = col; ctx.lineWidth = 1 * px; ctx.globalAlpha = 0.5;
+        ctx.strokeStyle = col; ctx.lineWidth = 1.5 * px; ctx.globalAlpha = 0.7;
         ctx.setLineDash([2 * px, 4 * px]);
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(f[0], f[1]); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(f[0], f[1]); guideStroke(ctx, px, 0.35);
         ctx.setLineDash([]); ctx.globalAlpha = 1;
-        ctx.beginPath(); ctx.arc(f[0], f[1], 7 * px, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(f[0], f[1], 7 * px, 0, Math.PI * 2); guideStroke(ctx, px);
       }
     }
     // selection outline
     if (S.sel) {
       ctx.strokeStyle = '#ffd36a';
-      ctx.lineWidth = 1.5 * px;
+      ctx.lineWidth = 2 * px;
       ctx.setLineDash([5 * px, 3 * px]);
       const o = S.sel.obj;
       if (S.sel.type === 'town') {
-        ctx.beginPath(); ctx.arc(o.x, o.y, doc.hexSize * 0.5, 0, Math.PI * 2); ctx.stroke();
+        const live = S.live && S.live.obj === o ? S.live.dense : null;
+        ctx.beginPath(); ctx.arc(o.x, o.y, townRing(o, live) + 6 * px, 0, Math.PI * 2); guideStroke(ctx, px);
         const l = MM.townLabel(o, doc);
         if (l.text) outlineLabel(ctx, l);
-      } else if (S.sel.type === 'house') { const g = MM.housePlace(o, doc, MM.densePaths(doc)); ctx.beginPath(); ctx.arc(g.x, g.y, g.r + 4 * px, 0, Math.PI * 2); ctx.stroke(); }
-      else if (S.sel.type === 'crossing') { const dn = MM.densePaths(doc), g = MM.crossingPlace(o, doc, dn, MM.bridges(Object.assign({}, doc, { crossings: [] }), dn)); ctx.beginPath(); ctx.arc(g.x, g.y, doc.hexSize * 0.3, 0, Math.PI * 2); ctx.stroke(); }
-      else if (S.sel.type === 'fort') { ctx.beginPath(); ctx.arc(o.x, o.y, (o.size ?? 1) * doc.hexSize * 1.1, 0, Math.PI * 2); ctx.stroke(); }
+      } else if (S.sel.type === 'house') { const g = MM.housePlace(o, doc, MM.densePaths(doc)); ctx.beginPath(); ctx.arc(g.x, g.y, g.r + 4 * px, 0, Math.PI * 2); guideStroke(ctx, px); }
+      else if (S.sel.type === 'crossing') { const dn = MM.densePaths(doc), g = MM.crossingPlace(o, doc, dn, MM.bridges(Object.assign({}, doc, { crossings: [] }), dn)); ctx.beginPath(); ctx.arc(g.x, g.y, doc.hexSize * 0.3, 0, Math.PI * 2); guideStroke(ctx, px); }
+      else if (S.sel.type === 'fort') { ctx.beginPath(); ctx.arc(o.x, o.y, (o.size ?? 1) * doc.hexSize * 1.1, 0, Math.PI * 2); guideStroke(ctx, px); }
       else if (S.sel.type === 'label') outlineLabel(ctx, o);
-      else if (S.sel.type === 'marker') { const c = MM.Hex.corners(o.x, o.y, doc.hexSize * 0.3, doc.orient); ctx.beginPath(); c.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.stroke(); }
+      else if (S.sel.type === 'marker') { const c = MM.Hex.corners(o.x, o.y, doc.hexSize * 0.3, doc.orient); ctx.beginPath(); c.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); guideStroke(ctx, px); }
       ctx.setLineDash([]);
     }
     drawTraceGuides(ctx, px);
@@ -564,7 +591,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     ctx.save();
     ctx.translate(l.x, l.y);
     ctx.rotate((l.rot || 0) * RAD);
-    ctx.strokeRect(b.x0 - pad, b.y0 - pad, b.x1 - b.x0 + pad * 2, b.y1 - b.y0 + pad * 2);
+    ctx.beginPath(); ctx.rect(b.x0 - pad, b.y0 - pad, b.x1 - b.x0 + pad * 2, b.y1 - b.y0 + pad * 2);
+    guideStroke(ctx, 1 / S.view.z);
     ctx.restore();
   }
   function hitLabel(l, mx, my) {
