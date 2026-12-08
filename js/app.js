@@ -1621,6 +1621,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       dropSnapshotIfUnchanged();
       upd(); fitView(); buildMapForm(); updateExportOptions();
     }));
+    const ext = el('div', { className: 'btnrow' });
+    ext.append(el('button', { type: 'button', textContent: 'Extend map…', title: 'A bigger (or smaller) sheet, with your map kept on the side you pick' }, { click: extendMapDialog }));
+    box.append(ext, el('p', { className: 'help', textContent: 'Changing the paper above keeps the map in the top-left corner. To grow it on another side, or all round, use Extend map.' }));
     const hexMM = el('input', { type: 'number', step: 0.5, min: 3, value: hexFlatsMM(doc.hexSize) }, {
       change: (e) => { const v = +e.target.value; if (!(v > 0)) return; snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); },
     });
@@ -1671,6 +1674,102 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       })]),
       el('p', { className: 'help', textContent: `Map area ${+mapW.toFixed(1)} × ${+mapH.toFixed(1)} mm (${Math.round(mapW * MM.PXMM)} × ${Math.round(mapH * MM.PXMM)} px at 1×).` }),
     ];
+  }
+
+  /* ---------- extend map: a new sheet size, with the drawn map kept at the chosen side ---------- */
+  const SIDE_X = ['left', 'centre', 'right'], SIDE_Y = ['top', 'middle', 'bottom'];
+  function extendMapDialog() {
+    const dlg = $('#extendDialog'), form = $('#extendForm');
+    const p = Object.assign({}, doc.paper || MM.paperFromSize(doc));
+    const a = { x: 0, y: 0 }; // where the drawn map stays: 0 left / top, 0.5 centre, 1 right / bottom
+    // the new map area, and the whole-hex step that puts the drawn map at the anchor
+    const plan = () => {
+      const d = MM.applyPaper({}, p);
+      return { d, sh: MM.Hex.snapShift(doc, a.x * (d.width - doc.width), a.y * (d.height - doc.height)) };
+    };
+    const draw = () => {
+      form.innerHTML = '';
+      form.append(...paperControls(p, draw));
+      const grid = el('div', { className: 'anchor' });
+      [0, 0.5, 1].forEach((y, j) => [0, 0.5, 1].forEach((x, i) => grid.append(el('button', {
+        type: 'button', className: x === a.x && y === a.y ? 'active' : '',
+        title: x === 0.5 && y === 0.5 ? 'Centre: the map grows on every side' : `Keep the map at the ${j === 1 ? SIDE_X[i] : i === 1 ? SIDE_Y[j] : SIDE_Y[j] + ' ' + SIDE_X[i]}`,
+      }, { click: () => { a.x = x; a.y = y; draw(); } }))));
+      form.append(row('Keep the map at', grid));
+      const pl = plan(), cv = el('canvas', { className: 'extendPreview' });
+      form.append(cv, el('p', { className: 'help', textContent: extendSummary(pl) }));
+      const same = pl.d.width === doc.width && pl.d.height === doc.height && !pl.sh.q && !pl.sh.r && pl.d.paper.margin === (doc.paper || {}).margin;
+      $('#extendGo').disabled = same;
+      requestAnimationFrame(() => drawExtendPreview(cv, pl));
+    };
+    $('#extendCancel').onclick = () => dlg.close();
+    $('#extendGo').onclick = () => {
+      const { sh } = plan();
+      snapshot();
+      MM.applyPaper(doc, p);
+      MM.shiftContent(doc, sh);
+      dropSnapshotIfUnchanged();
+      dlg.close();
+      setDoc(doc);
+      saveSoon();
+    };
+    dlg.showModal();
+    draw();
+  }
+  // "Adds 87 mm on the left …": what each side gains (or loses) on the map area, and the new hex count
+  function extendSummary({ d, sh }) {
+    const mm = (v) => Math.round(v / MM.PXMM), parts = [], cut = [];
+    const sides = [['left', sh.x], ['right', d.width - doc.width - sh.x], ['top', sh.y], ['bottom', d.height - doc.height - sh.y]];
+    for (const [side, v] of sides) {
+      if (mm(v) > 0) parts.push(`${mm(v)} mm on the ${side}`);
+      else if (mm(v) < 0) cut.push(`${-mm(v)} mm off the ${side}`);
+    }
+    let t = parts.length ? `Adds ${parts.join(', ')}.` : '';
+    if (cut.length) t += `${t ? ' ' : ''}Hides ${cut.join(', ')} (it is not deleted, and comes back if you extend again).`;
+    const [c, r] = hexCount(d.width, d.height, doc.hexSize, doc.orient);
+    return `${t || 'The map area stays the same.'} About ${c} × ${r} hexes.`;
+  }
+  const hexCount = (W, H, r, orient) => orient === 'flat'
+    ? [Math.floor(W / (1.5 * r)), Math.floor(H / (SQ3 * r))] : [Math.floor(W / (SQ3 * r)), Math.floor(H / (1.5 * r))];
+  // the new sheet to scale: margins, the blank new ground, the current map where it will sit, and a dashed line round it
+  function drawExtendPreview(cv, { d, sh }) {
+    const dpr = window.devicePixelRatio || 1, cw = cv.clientWidth, ch = cv.clientHeight;
+    if (!cw) return;
+    cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+    const c = cv.getContext('2d'), np = d.paper, m = np.margin * MM.PXMM;
+    const sheetW = d.width + 2 * m, sheetH = d.height + 2 * m;
+    // fit the new sheet and the current map (which can reach past it when the sheet shrinks)
+    const x0 = Math.min(0, sh.x), y0 = Math.min(0, sh.y), x1 = Math.max(d.width, sh.x + doc.width), y1 = Math.max(d.height, sh.y + doc.height);
+    const bx0 = Math.min(-m, x0), by0 = Math.min(-m, y0), bw = Math.max(d.width + m, x1) - bx0, bh = Math.max(d.height + m, y1) - by0;
+    const z = Math.min((cw - 24) / bw, (ch - 24) / bh);
+    c.setTransform(dpr * z, 0, 0, dpr * z, dpr * ((cw - bw * z) / 2 - bx0 * z), dpr * ((ch - bh * z) / 2 - by0 * z));
+    c.shadowColor = 'rgba(0,0,0,.5)'; c.shadowBlur = 10 * dpr;
+    c.fillStyle = m ? np.marginColor || '#ffffff' : '#e9e2cc';
+    c.fillRect(-m, -m, sheetW, sheetH);
+    c.shadowBlur = 0;
+    // new ground: pale paper with faint diagonal hatching
+    c.fillStyle = '#e9e2cc'; c.fillRect(0, 0, d.width, d.height);
+    c.save();
+    c.beginPath(); c.rect(0, 0, d.width, d.height); c.clip();
+    c.strokeStyle = 'rgba(143,47,39,.28)'; c.lineWidth = 1 / z;
+    const stp = 9 / z;
+    c.beginPath();
+    for (let t = -d.height; t < d.width; t += stp) { c.moveTo(t, d.height); c.lineTo(t + d.height, 0); }
+    c.stroke();
+    // the current map, clipped to the new map area
+    c.fillStyle = '#c9bf8a'; c.fillRect(sh.x, sh.y, doc.width, doc.height);
+    if (S.rendered) { c.imageSmoothingQuality = 'high'; c.drawImage(S.rendered, sh.x, sh.y, doc.width, doc.height); }
+    c.restore();
+    // any part of the current map left off the new sheet, faded
+    if (x0 < 0 || y0 < 0 || x1 > d.width || y1 > d.height) {
+      c.save();
+      c.beginPath(); c.rect(sh.x, sh.y, doc.width, doc.height); c.rect(0, 0, d.width, d.height); c.clip('evenodd');
+      c.globalAlpha = 0.3;
+      if (S.rendered) c.drawImage(S.rendered, sh.x, sh.y, doc.width, doc.height);
+      c.restore();
+    }
+    c.setLineDash([5 / z, 4 / z]); c.lineWidth = 1.5 / z; c.strokeStyle = '#c9a75a';
+    c.strokeRect(sh.x, sh.y, doc.width, doc.height);
   }
 
   function newMapDialog() {
@@ -1942,6 +2041,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   const openMap = () => pickFile((txt) => { try { snapshot(); setDoc(loadDocText(txt)); } catch (e) { alert('Could not open file: ' + e.message); } });
   menuButton($('#btnFile'), [
     ['New map…', newMapDialog],
+    ['Extend map…', extendMapDialog],
     ['Random map', randomMap],
     '-',
     ['Open…', openMap],

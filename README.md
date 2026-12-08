@@ -41,8 +41,16 @@ Load a scan or screenshot of a real or historical map under *Trace image* on the
 
 ## Paper
 **File → New map…** opens a dialog where you pick the paper first: A0–A5 in portrait or landscape, or a custom size in mm. You also set a margin in mm and its colour, the hex size (mm across flats) and the hex orientation. You can turn on random terrain there too.
-The map fills the sheet minus the margins. You can change the paper later on the *Map* tab. What is already drawn stays where it is.
+The map fills the sheet minus the margins. You can change the paper later on the *Map* tab. What is already drawn stays where it is, in the top-left corner.
 Map units are 5 px per mm at 1×.
+
+### Extend map
+To make a map bigger without redrawing it (say an A4 map that should print on A2), use **Extend map…** on the *Map* tab or in the *File* menu. Pick the new paper, then click a square in the 3×3 grid to choose where your map stays. Top-left grows it to the right and down, right-middle grows it to the left, the centre grows it on every side. The preview shows the new sheet with the new ground hatched, and the text below it says how many mm each side gains.
+* Your map moves by whole hexes, so painted hexes stay lined up with roads, villages and labels. Because of this it can sit a few mm off the exact spot you picked.
+* The new ground starts as plain level-0 paper, ready to paint.
+* The washes, the outlines of woods, ridges, marsh and lakes, and the hand-drawn grid look the same as before. Only the finest scatter (individual stipple dots, ink hachure strokes and trees, paper grain) is drawn afresh in the same density.
+* A smaller sheet hides the part of the map that no longer fits. Nothing is deleted: extend again and it comes back.
+* One Ctrl+Z undoes the whole change.
 
 ## Files
 * **Save / Open**: saves the whole map as `.json`. The map is also saved automatically in the browser.

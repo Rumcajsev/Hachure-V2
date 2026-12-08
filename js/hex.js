@@ -81,6 +81,27 @@
     },
 
     neighbors: (q, r) => DIRS.map(([a, b]) => [q + a, r + b]),
+
+    /* Moving the map's content on the sheet (Extend map): the content slides by whole hexes, so painted hexes
+       stay lined up with roads, villages and labels. doc.texShift adds up every slide (map units and hexes), and
+       the renderers read their paper textures, outline wobble and per-hex randomness at (position - texShift),
+       so what was drawn before looks exactly the same after the slide. */
+    texShift: (doc) => doc.texShift || { x: 0, y: 0, q: 0, r: 0 },
+    // the key that seeds a hex's own randomness: the key it had before any slide
+    texKey(doc, q, r) {
+      const t = doc.texShift;
+      return t ? Hex.key(q - t.q, r - t.r) : Hex.key(q, r);
+    },
+    // the whole-hex step (dq, dr) nearest to moving the content by (dx, dy) map units, and its exact length
+    snapShift(doc, dx, dy) {
+      const s = doc.hexSize;
+      let q, r;
+      if (doc.orient === 'flat') { q = Math.round(dx / (1.5 * s)); r = Math.round(dy / (SQ3 * s) - q / 2); }
+      else { r = Math.round(dy / (1.5 * s)); q = Math.round(dx / (SQ3 * s) - r / 2); }
+      q += 0; r += 0; // no -0 in keys
+      const [x0, y0] = Hex.center(0, 0, doc), [x1, y1] = Hex.center(q, r, doc);
+      return { q, r, x: x1 - x0, y: y1 - y0 };
+    },
   };
   MM.Hex = Hex;
 })();

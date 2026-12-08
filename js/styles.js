@@ -140,6 +140,34 @@
   // maps saved before paper sizes existed: treat their pixel size as a custom sheet with no margin
   MM.paperFromSize = (doc) => ({ size: 'custom', w: +(doc.width / MM.PXMM).toFixed(1), h: +(doc.height / MM.PXMM).toFixed(1), margin: 0, marginColor: '#ffffff' });
 
+  /* Slide everything drawn on the map by the whole-hex step sh = Hex.snapShift(): painted hexes move to new keys,
+     every point and position moves by (sh.x, sh.y). Anything stored as a point pair ([x, y] in an array such as
+     pts or flow) or as x/y numbers is moved, so new kinds of map objects come along without changes here. */
+  const SHIFT_LISTS = ['parcels', 'roads', 'rivers', 'bigRivers', 'works', 'forts', 'towns', 'houses', 'crossings', 'labels', 'markers'];
+  const isPt = (p) => Array.isArray(p) && p.length >= 2 && typeof p[0] === 'number' && typeof p[1] === 'number';
+  function shiftObj(o, dx, dy) {
+    if (typeof o.x === 'number' && typeof o.y === 'number') { o.x += dx; o.y += dy; }
+    for (const k in o) {
+      const v = o[k];
+      if (Array.isArray(v) && v.length && v.every(isPt)) for (const p of v) { p[0] += dx; p[1] += dy; }
+      else if (Array.isArray(v) && v.length && v.every((a) => Array.isArray(a) && a.every(isPt))) for (const a of v) for (const p of a) { p[0] += dx; p[1] += dy; }
+    }
+  }
+  MM.shiftContent = function (doc, sh) {
+    if (!sh.q && !sh.r) return doc;
+    const hexes = {};
+    for (const key in doc.hexes) {
+      const [q, r] = MM.Hex.parse(key);
+      hexes[MM.Hex.key(q + sh.q, r + sh.r)] = doc.hexes[key];
+    }
+    doc.hexes = hexes;
+    for (const name of SHIFT_LISTS) for (const o of doc[name] || []) shiftObj(o, sh.x, sh.y);
+    if (doc.trace) { doc.trace.x += sh.x; doc.trace.y += sh.y; }
+    const t = MM.Hex.texShift(doc);
+    doc.texShift = { x: t.x + sh.x, y: t.y + sh.y, q: t.q + sh.q, r: t.r + sh.r };
+    return doc;
+  };
+
   MM.newDoc = function (paper) {
     const d = {
       version: 3,
