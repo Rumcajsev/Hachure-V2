@@ -128,3 +128,8 @@ dialog#extendDialog { width: 420px; }
 .anchor button.active { background: var(--accent); border-color: var(--accent); }
 .anchor button.active::after { content: ""; position: absolute; inset: 6px; background: #1d1c1a; border-radius: 1px; }
 .extendPreview { display: block; width: 100%; height: 190px; margin: 8px 0 2px; background: #151413; border: 1px solid var(--line); border-radius: 5px; }
+/* Real world (Map tab) */
+#panel h4 { margin: 12px 0 2px; font-size: 11px; color: #c7c1b2; font-weight: 600; }
+#geoForm .row input[type=text] { width: 128px; }
+.geoResults { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 6px; }
+.geoResults button { text-align: left; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

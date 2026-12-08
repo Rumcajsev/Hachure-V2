@@ -39,6 +39,14 @@ Load a scan or screenshot of a real or historical map under *Trace image* on the
 * *Lock in place* stops you moving the image by accident.
 * The placement is saved with the map and can be undone. The image file is kept in the browser. **Save** asks whether to include the image in the `.json`. If you leave it out and open the map in another browser, the panel asks you to pick the file again and keeps its placement.
 
+## Real world
+*Real world* on the *Map* tab places the map on real ground, north up. Search for a place (**Find** asks OpenStreetMap's Nominatim, one search per click) or paste coordinates (`50.67375, 4.4126`, degrees-minutes-seconds, or a Google Maps / OpenStreetMap link). Then set *Metres per hex* (ground across one hex, flat to flat). The panel shows the centre and how many km the map covers.
+* The location is saved with the map and can be undone. Extend map and paper changes keep the ground under the drawing. Changing the hex size keeps the ground scale, so only the metres per hex change.
+* **Check layers** draw real-world data raw over the map, so you can see it before anything is turned into hexes. They are only shown while editing, never exported. Whether each one is on is remembered by the browser, not saved with the map.
+  * *Base map*: OpenStreetMap tiles (© OpenStreetMap contributors), to check the location and scale.
+
+The plan for importing elevation, land cover, roads, rivers and settlements is in `docs/geo-import-plan.md`.
+
 ## Paper
 **File → New map…** opens a dialog where you pick the paper first: A0–A5 in portrait or landscape, or a custom size in mm. You also set a margin in mm and its colour, the hex size (mm across flats) and the hex orientation. You can turn on random terrain there too.
 The map fills the sheet minus the margins. You can change the paper later on the *Map* tab. What is already drawn stays where it is, in the top-left corner.

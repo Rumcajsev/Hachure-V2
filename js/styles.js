@@ -163,6 +163,7 @@
     doc.hexes = hexes;
     for (const name of SHIFT_LISTS) for (const o of doc[name] || []) shiftObj(o, sh.x, sh.y);
     if (doc.trace) { doc.trace.x += sh.x; doc.trace.y += sh.y; }
+    if (doc.geo) { doc.geo.x += sh.x; doc.geo.y += sh.y; } // the real-world ground stays under the drawing
     const t = MM.Hex.texShift(doc);
     doc.texShift = { x: t.x + sh.x, y: t.y + sh.y, q: t.q + sh.q, r: t.r + sh.r };
     return doc;

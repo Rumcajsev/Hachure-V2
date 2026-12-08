@@ -206,7 +206,8 @@
     if (traceOnly) { saveSoon(); drawView(); } else requestRender();
   }
   // true when two serialised docs differ only in their trace placement (no re-render needed)
-  const sansTrace = (json) => { const o = JSON.parse(json); delete o.trace; return JSON.stringify(o); };
+  // (the real-world location is view-only too: it only moves the check layers)
+  const sansTrace = (json) => { const o = JSON.parse(json); delete o.trace; delete o.geo; return JSON.stringify(o); };
   const onlyTraceDiffers = (a, b) => sansTrace(a) === sansTrace(b);
   function snapshot() {
     S.undo.push(JSON.stringify(doc));
@@ -329,6 +330,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       vctx.drawImage(S.rendered, 0, 0, doc.width, doc.height);
     }
     drawTrace(vctx, z);
+    MM.GeoPanel.draw(vctx, { x: S.view.x, y: S.view.y, z, w: canvas.width / dpr, h: canvas.height / dpr, dpr });
     drawOverlay(vctx, z);
   }
 
@@ -1625,7 +1627,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     ext.append(el('button', { type: 'button', textContent: 'Extend map…', title: 'A bigger (or smaller) sheet, with your map kept on the side you pick' }, { click: extendMapDialog }));
     box.append(ext, el('p', { className: 'help', textContent: 'Changing the paper above keeps the map in the top-left corner. To grow it on another side, or all round, use Extend map.' }));
     const hexMM = el('input', { type: 'number', step: 0.5, min: 3, value: hexFlatsMM(doc.hexSize) }, {
-      change: (e) => { const v = +e.target.value; if (!(v > 0)) return; snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); },
+      change: (e) => { const v = +e.target.value; if (!(v > 0)) return; snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); MM.GeoPanel.build(); },
     });
     box.append(row('Hex size (mm across flats)', hexMM));
     box.append(row('Orientation', control(doc, 'orient', { type: 'select', options: [['pointy', 'Pointy top'], ['flat', 'Flat top']] }, upd)));
@@ -1635,6 +1637,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     box.append(row('Grid offset Y', control(doc, 'gridOffset.y', { type: 'number', step: 1 }, upd)));
     box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
     box.lastChild.title = 'Drives the watercolour washes, grain and speckles. Change it for a different "sheet of paper".';
+    MM.GeoPanel.build();
   }
 
   /* ---------- paper ---------- */
@@ -2017,6 +2020,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     d.gridOffset = d.gridOffset || { x: 0, y: 0 };
     for (const r of d.rivers) MM.migrateRiver(r, d.style);
     MM.applyPaper(d, d.paper || MM.paperFromSize(d));
+    if (d.geo && !MM.Geo.valid(d.geo)) delete d.geo;
     if (d.trace) {
       if (!(d.trace.w > 0 && d.trace.h > 0 && d.trace.scale > 0)) delete d.trace;
       else {
@@ -2168,6 +2172,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   window.addEventListener('resize', resizeCanvas);
   buildToolbar();
   buildHelp();
+  MM.GeoPanel.init({ doc: () => doc, el, row, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView });
   let initial = null;
   try { const s = localStorage.getItem(STORE); if (s) initial = loadDocText(s); } catch (e) { initial = null; }
   if (!initial) initial = MM.generateMap(MM.newDoc(), 1797);

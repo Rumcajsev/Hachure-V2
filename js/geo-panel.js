@@ -1,0 +1,183 @@
+/* The Real world section of the Map tab: where the map lies on the ground (doc.geo, see js/geo.js), and the check
+   layers that draw fetched data raw over the map. Check layers are drawn on the view canvas only, like the trace
+   image: never rendered into the map, never exported.
+   app.js calls init() once with its helpers, build() whenever the doc changes, and draw() from drawView(). */
+(function () {
+  const MM = window.MM;
+  const Geo = MM.Geo;
+  const LAYER_KEY = 'hexmap-atelier-geo-layers';
+  let api = null;
+
+  // which check layers are on, per browser (not saved with the map, not undoable)
+  const layers = Object.assign({ base: { on: false, opacity: 0.6 } }, (() => {
+    try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
+  })());
+  const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
+
+  const located = () => Geo.valid(api.doc().geo);
+  let mphNew = 450; // metres per hex for a map that has no location yet
+  let results = null, searching = false, searchErr = '';
+
+  /* ---------- panel ---------- */
+  function build() {
+    if (!api) return;
+    const { el, row } = api, doc = api.doc(), box = document.querySelector('#geoForm');
+    box.innerHTML = '';
+    const g = located() ? doc.geo : null;
+    if (g) {
+      const [lat, lon] = Geo.centre(doc), [gw, gh] = Geo.groundSize(doc);
+      const km = (m) => (m >= 10000 ? (m / 1000).toFixed(1) : (m / 1000).toFixed(2));
+      box.append(el('p', { className: 'help geoInfo', textContent: `Centre ${Geo.fmtLatLon(lat, lon)}. The map covers ${km(gw)} × ${km(gh)} km, north up.` }));
+    } else {
+      box.append(el('p', { className: 'help', textContent: 'Place the map on real ground: search for a place or paste coordinates. The map is centred there, north up.' }));
+    }
+
+    // place search: one request per click (Nominatim's usage policy)
+    const q = el('input', { type: 'text', placeholder: 'Town, village, battlefield…', value: build.q || '' }, {
+      input: (e) => { build.q = e.target.value; },
+      keydown: (e) => { if (e.key === 'Enter') find(); },
+    });
+    const find = async () => {
+      const text = q.value.trim();
+      if (!text || searching) return;
+      searching = true; searchErr = ''; results = null; build();
+      try { results = await MM.Sources.searchPlace(text); } catch (e) { searchErr = 'Search failed: ' + e.message; }
+      searching = false; build();
+    };
+    box.append(row('Place', [q, el('button', { type: 'button', textContent: searching ? '…' : 'Find', disabled: searching }, { click: find })]));
+    if (searchErr) box.append(el('p', { className: 'help warn', textContent: searchErr }));
+    if (results) {
+      const list = el('div', { className: 'geoResults' });
+      if (!results.length) list.append(el('p', { className: 'help', textContent: 'Nothing found.' }));
+      for (const p of results) list.append(el('button', { type: 'button', textContent: p.name, title: `${p.name}\n${Geo.fmtLatLon(p.lat, p.lon)}` }, {
+        click: () => { results = null; place(p.lat, p.lon); },
+      }));
+      box.append(list);
+    }
+
+    // pasted coordinates
+    const c = el('input', { type: 'text', placeholder: '50.67375, 4.4126' }, { keydown: (e) => { if (e.key === 'Enter') setCoords(); } });
+    const cErr = el('p', { className: 'help warn', hidden: true, textContent: 'Could not read those coordinates. Try "50.67375, 4.4126" or a map link.' });
+    const setCoords = () => {
+      const ll = Geo.parseCoords(c.value);
+      if (!ll) { cErr.hidden = false; return; }
+      place(ll[0], ll[1]);
+    };
+    box.append(row('Coordinates', [c, el('button', { type: 'button', textContent: 'Set' }, { click: setCoords })]), cErr);
+
+    // scale
+    const mph = el('input', { type: 'number', min: 1, step: 10, value: g ? +Geo.metresPerHex(doc).toFixed(1) : mphNew }, {
+      change: (e) => {
+        const v = +e.target.value;
+        if (!(v > 0)) { e.target.value = g ? +Geo.metresPerHex(doc).toFixed(1) : mphNew; return; }
+        if (!g) { mphNew = v; return; }
+        api.snapshot();
+        doc.geo = Geo.recentre(doc);
+        doc.geo.mpu = v / (doc.hexSize * Math.sqrt(3));
+        geoChanged();
+      },
+    });
+    box.append(row('Metres per hex', mph));
+    box.lastChild.title = 'Ground distance across one hex, flat side to flat side. Changing it keeps the centre where it is.';
+
+    if (!g) return;
+    const br = el('div', { className: 'btnrow' });
+    br.append(el('button', { type: 'button', textContent: 'Remove location', className: 'danger' }, {
+      click: () => { api.snapshot(); delete doc.geo; geoChanged(); },
+    }));
+    box.append(br);
+
+    // check layers
+    box.append(el('h4', { textContent: 'Check layers' }));
+    box.append(el('p', { className: 'help', textContent: 'Raw data drawn over the map to check it. Only shown while editing, never exported.' }));
+    layerRows(box, 'base', 'Base map');
+    box.append(el('p', { className: 'help', textContent: 'Base map © OpenStreetMap contributors.' }));
+  }
+
+  // Show + opacity rows for one check layer
+  function layerRows(box, key, label) {
+    const { el, row } = api, L = layers[key];
+    box.append(row(label, el('input', { type: 'checkbox', checked: L.on }, { change: (e) => { L.on = e.target.checked; saveLayers(); api.drawView(); } })));
+    const out = el('span', { className: 'val', textContent: L.opacity.toFixed(2) });
+    box.append(row('Opacity', [el('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: L.opacity }, {
+      input: (e) => { L.opacity = +e.target.value; out.textContent = L.opacity.toFixed(2); api.drawView(); },
+      change: saveLayers,
+    }), out]));
+  }
+
+  // centre the map on (lat, lon); a map placed for the first time gets the base map switched on to check it
+  function place(lat, lon) {
+    const doc = api.doc(), first = !located();
+    api.snapshot();
+    doc.geo = first ? Geo.locate(doc, lat, lon, mphNew) : Object.assign(Geo.recentre(doc), { lat, lon });
+    if (first) { layers.base.on = true; saveLayers(); }
+    geoChanged();
+  }
+  function geoChanged() {
+    api.dropSnapshotIfUnchanged();
+    api.saveSoon();
+    build();
+    api.drawView();
+  }
+
+  /* ---------- check layers on the view ---------- */
+  // v: { x, y, z, w, h, dpr } — the view's top-left in map units, its zoom (screen px per map unit) and size in css px
+  function draw(ctx, v) {
+    if (!api || !located()) return;
+    const doc = api.doc();
+    // only the part of the map area on screen
+    const x0 = Math.max(0, v.x), y0 = Math.max(0, v.y), x1 = Math.min(doc.width, v.x + v.w / v.z), y1 = Math.min(doc.height, v.y + v.h / v.z);
+    if (x1 <= x0 || y1 <= y0) return;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, doc.width, doc.height); ctx.clip();
+    if (layers.base.on) drawBase(ctx, doc, v, [x0, y0, x1, y1]);
+    ctx.restore();
+  }
+
+  /* Base map: OpenStreetMap tiles at the zoom whose pixels best match the screen. A tile is a Mercator square, drawn
+     as the rectangle between its projected corners (on a tile, Mercator and the local projection differ by far less
+     than a pixel). While a tile loads, the nearest loaded ancestor stands in for it. */
+  const tiles = new Map(); // 'z/x/y' -> { img, ok }
+  let redrawQueued = false;
+  const redrawSoon = () => { if (!redrawQueued) { redrawQueued = true; requestAnimationFrame(() => { redrawQueued = false; api.drawView(); }); } };
+  function tile(z, x, y, load) {
+    const k = z + '/' + x + '/' + y;
+    let t = tiles.get(k);
+    if (!t && load) {
+      t = { img: new Image(), ok: false };
+      t.img.crossOrigin = 'anonymous';
+      t.img.onload = () => { t.ok = true; redrawSoon(); };
+      t.img.onerror = () => { t.failed = true; };
+      t.img.src = MM.Sources.osmTile(z, x, y);
+      tiles.set(k, t);
+      if (tiles.size > 600) for (const old of tiles.keys()) { tiles.delete(old); if (tiles.size <= 500) break; }
+    }
+    return t;
+  }
+  function drawBase(ctx, doc, v, [x0, y0, x1, y1]) {
+    const g = doc.geo, M = Geo.merc;
+    const [n, w] = Geo.toLatLon(g, x0, y0), [s, e] = Geo.toLatLon(g, x1, y1);
+    // ground metres per screen pixel; the zoom whose tile pixels are about that size
+    const want = g.mpu / (v.z * v.dpr);
+    let z = Math.max(1, Math.min(19, Math.round(Math.log2(M.res(g.lat, 0) / want))));
+    let list = M.tiles({ n, s, w, e }, z);
+    while (list.length > 80 && z > 1) list = M.tiles({ n, s, w, e }, --z);
+    ctx.globalAlpha = layers.base.opacity;
+    ctx.imageSmoothingEnabled = true;
+    const pad = 0.4 / v.z; // hides hairline seams between tiles
+    for (const t of list) {
+      // the tile itself, or the nearest loaded ancestor's matching part
+      let src = tile(z, t.x, t.y, true), sx = 0, sy = 0, sw = 256;
+      for (let up = 1; !(src && src.ok) && up <= 5 && z - up >= 0; up++) {
+        const k = 2 ** up, a = tile(z - up, t.x >> up, t.y >> up, false);
+        if (a && a.ok) { src = a; sw = 256 / k; sx = (t.x % k) * sw; sy = (t.y % k) * sw; }
+      }
+      if (!src || !src.ok) continue;
+      const [a, b] = Geo.toMap(g, M.lat(t.y, z), M.lon(t.tx, z)), [c, d] = Geo.toMap(g, M.lat(t.y + 1, z), M.lon(t.tx + 1, z));
+      ctx.drawImage(src.img, sx, sy, sw, sw, a - pad, b - pad, c - a + 2 * pad, d - b + 2 * pad);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  MM.GeoPanel = { init(a) { api = a; }, build, draw };
+})();

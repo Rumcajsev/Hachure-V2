@@ -1,0 +1,79 @@
+# Real-world import: plan
+
+Goal: build a map from real-world data inside the app, with no backend. Each source is added on its own:
+first fetch it and draw it **raw** as a check layer you can switch on and off. Turning the data into hexes, roads,
+rivers and villages comes later, as a separate stage.
+
+Check layers are drawn on the view canvas only, like the trace image. They are never rendered into the map and
+never exported.
+
+## Modules
+Plain JS that works in the browser and in Node, like `js/styles.js` does for `maps/kit.js`:
+
+| File | Contents |
+|---|---|
+| `js/geo.js` | Pure maths: local projection (lat/lon ⇄ map units), Web Mercator tile maths, bounding boxes, Terrarium decoding, grid resampling. No DOM. |
+| `js/sources.js` | Fetching: tile fetch queue (6 at a time, retry, progress, cancel), Nominatim search. Image decoding is passed in (a canvas in the browser, anything in Node). |
+| `js/geo-panel.js` | The *Real world* section on the Map tab and the check-layer drawing. `app.js` only gets a few hooks: build the panel, draw the layers in `drawView`, show the value under the cursor. |
+
+Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects), `maps/geonames.js` (the one-time GeoNames extract).
+
+## Step 0: map location
+**Stored in the doc** (saved, undoable):
+```
+doc.geo = { lat, lon, x, y, mpu }
+```
+`lat, lon` is the ground point at map position `x, y` (map units). It is set to the map centre when you place the
+map. `mpu` is metres per map unit. North is up. The centre and ground width are derived from these values:
+`metres = mpu × doc.width`.
+
+This form stores a ground point at a map position, not the centre itself, so nothing has to be projected again
+when the sheet changes:
+* *Extend map* slides the content. `MM.shiftContent` already moves every object that has `x, y`, so `geo` goes along with it and the ground stays under the drawing.
+* Changing the paper keeps the top-left corner and the scale, so `geo` stays as it is.
+* Changing the hex size keeps the ground scale. Only the metres per hex shown in the panel change.
+
+**Projection:** a local equirectangular projection around `(lat, lon)`, with metres per degree taken from the
+WGS84 ellipsoid at that latitude. On a 30 km map it is off by well under a metre. The Mercator sources are
+resampled through it, so every layer shares the same ground.
+
+**UI** (Map tab → new section *Real world*, below *Paper & grid*):
+* *Place*: a search box and a **Find** button (Nominatim, one request per click, never while typing). Up to 5 results appear. Click one to centre the map there.
+* *Coordinates*: paste `50.67375, 4.4126`, a Google or OSM map link, or degrees/minutes/seconds.
+* *Metres per hex* (across flats). The panel shows the result: "Map covers 3.15 × 3.15 km, centre 50.67375° N 4.41260° E".
+* *Remove location*.
+* Check layer **Base map**: OpenStreetMap tiles under the map at an adjustable opacity. This is the quickest way to check that the location and scale are right before any data is fetched.
+
+## Step 1: elevation (Terrarium)
+* **Source:** `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`. Metres = R×256 + G + B/256 − 32768. Decoded with `createImageBitmap(blob, {colorSpaceConversion:'none', premultiplyAlpha:'none'})`, so the colour bytes are not changed. Checked from a page: a Waterloo z14 tile gives 113–141 m.
+* **Zoom:** the smallest zoom that gives about 64 samples per hex across flats (Waterloo, 450 m/hex: about 7 m per sample → z14), capped at 15. If more than about 200 tiles would be needed, the zoom drops. Terrarium's real resolution in most of Europe is about 30 m, so zooms past 13 add smoothness but no detail.
+* **Area:** the map area plus one hex on every side. Tiles are fetched with a progress count and can be cancelled.
+* **Height grid:** a `Float32Array` over that area at about 64 samples per hex (capped at 2048 on the long side), bilinearly resampled from the Mercator tiles through the local projection. It is kept in memory only, not in the doc. After a reload, *Fetch* gets the tiles again from the browser cache.
+* **Check layer *Elevation*:** greyscale from the map's lowest to highest point, with a soft hillshade lit from the north-west, at an adjustable opacity. The panel shows the lowest and highest point in metres. With the layer on, the hint line shows the height under the cursor.
+* **Attribution:** the panel lists the Terrarium sources (Mapzen / AWS Terrain Tiles: SRTM, GMTED, ETOPO1, EU-DEM and others).
+
+**Checked on** `maps/waterloo.json`: centre 50.67375, 4.4126, 450 m/hex → 3150 m across. The base map's roads
+should lie on the map's Brussels–Charleroi and Nivelles chaussées. The elevation layer should show the
+Mont-Saint-Jean ridge along the Ohain road and the La Belle Alliance ridge, with the valley between them.
+
+## Step 2: land cover (ESA WorldCover 2021 v200)
+* An anonymous SAS token from Planetary Computer (cached until it expires). The 3° tile name is computed from lat/lon, and a map that crosses a tile edge reads several tiles.
+* COG reader in `js/coverage.js`: Range-read the header (IFD, tile offsets and byte counts), pick the overview level closest to the needed resolution (full 10 m for small maps), Range-read only the 1024² tiles it touches, inflate with `DecompressionStream('deflate')`, predictor 1 → raw uint8 class codes.
+* Resample by nearest neighbour into a class grid over the map. Check layer: ESA class colours, plus a legend with the % of the map each class covers.
+
+## Step 3: rivers and roads (OpenStreetMap via Overpass)
+* One `out geom` query over the bbox, trying `overpass-api.de`, then `overpass.kumi.systems`, then `overpass.private.coffee`.
+* The filters depend on the scale: at about 450 m/hex, all waterways (river, stream, canal, ditch?) and highways down to track. At large scales (km per hex), only rivers and canals, and motorway/trunk/primary/secondary roads.
+* Check layer: the raw ways, coloured by type, with a legend.
+
+## Step 4: settlements (GeoNames, saved locally)
+* `maps/geonames.js` (Node, run once): downloads `allCountries.zip` and `alternateNamesV2.zip`, keeps feature class P (name, lat, lon, feature code, population, historic alternate names) and writes 1° tiles `data/places/N50E004.js` (`window.PLACES['N50E004'] = [...]`). The folder is git-ignored.
+* The app loads the tiles the map touches with `<script>` tags, because a page opened as `file://` cannot use fetch for local files. If the tiles are missing, the panel explains how to make them.
+* Check layer: a dot per place, sized by population and kind, with its name.
+
+## Later: turning the data into the map (not in the MVP)
+* Elevation: the median height per hex, then the heights split into levels 0–5 (method and thresholds to be agreed then).
+* Land cover: the fraction of each hex per terrain with a threshold per terrain, then cleanup (fill gaps, drop lone hexes).
+* Roads and rivers: OSM ways joined into chains, simplified, and turned into V2 roads (chaussée / road / track) and rivers (by size).
+* Settlements: V2 villages, with duplicates merged and buildings sized by population.
+* Attribution on export: © OpenStreetMap contributors, ESA WorldCover 2021 (CC-BY 4.0), GeoNames (CC-BY 4.0), Terrarium sources.
