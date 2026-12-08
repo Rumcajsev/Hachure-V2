@@ -29,16 +29,28 @@
     return `${la < 0 ? 'S' : 'N'}${String(Math.abs(la)).padStart(2, '0')}${lo < 0 ? 'W' : 'E'}${String(Math.abs(lo)).padStart(3, '0')}`;
   };
 
-  const scripts = new Map();
+  const scripts = new Map(); // src -> { p: promise, el: script element }
   function loadScript(src) {
-    if (!scripts.has(src)) scripts.set(src, new Promise((res, rej) => {
+    if (!scripts.has(src)) {
       const s = document.createElement('script');
+      const p = new Promise((res, rej) => {
+        s.onload = () => res();
+        s.onerror = () => { scripts.delete(src); s.remove(); rej(new Error('could not load ' + src)); };
+      });
       s.src = src; s.async = true;
-      s.onload = () => res();
-      s.onerror = () => { scripts.delete(src); s.remove(); rej(new Error('could not load ' + src)); };
       document.head.append(s);
-    }));
-    return scripts.get(src);
+      scripts.set(src, { p, el: s });
+    }
+    return scripts.get(src).p;
+  }
+  // let go of every loaded tile except `keep` (a tile is loaded again, from disk, when a map needs it)
+  function unloadExcept(keep) {
+    for (const t of Object.keys(window.PLACES || {})) {
+      if (keep.has(t)) continue;
+      delete window.PLACES[t];
+      const sc = scripts.get(BASE + t + '.js');
+      if (sc) { sc.el.remove(); scripts.delete(BASE + t + '.js'); }
+    }
   }
 
   /* The places on the map plus one hex on every side, largest population first, each with its map position.
@@ -63,8 +75,9 @@
       if (x >= 0 && y >= 0 && x <= doc.width && y <= doc.height) counts[group] = (counts[group] || 0) + 1;
     }
     places.sort((a, b2) => b2.pop - a.pop);
+    unloadExcept(new Set(names));
     return { places, counts, tiles: names.length, built: meta.built };
   }
 
-  MM.Places = { CODES, GROUPS, tileName, settlements };
+  MM.Places = { CODES, GROUPS, tileName, settlements, unload: () => unloadExcept(new Set()) };
 })();

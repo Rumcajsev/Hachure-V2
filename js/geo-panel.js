@@ -118,7 +118,7 @@
   // a fetched data layer's rows: Show, Opacity, its status, Try again after an error, its legend, its credit
   function dataLayerRows(box, name) {
     const { el } = api, D = DATA[name], st = state[name];
-    layerRows(box, name, D.label, () => { if (!layers[name].on) stop(name); ensure(name); build(); });
+    layerRows(box, name, D.label, () => { if (!layers[name].on) free(name); ensure(name); build(); });
     if (D.controls) D.controls(box);
     if (layers[name].on) {
       st.statusEl = el('p', { className: 'help' + (st.err ? ' warn' : '') });
@@ -202,6 +202,7 @@
       hover: (g, x, y, v) => placeHover(g, x, y, v),
       legend: (g) => placesLegend(g),
       credit: 'Settlements: GeoNames (geonames.org, CC-BY 4.0), from the local copy maps/geonames.js builds.',
+      release: () => MM.Places.unload(),
     },
   };
   const state = Object.fromEntries(Object.keys(DATA).map((k) => [k, { key: null, grid: null, img: null, loading: null, err: '', statusEl: null }]));
@@ -222,7 +223,14 @@
       .catch((e) => { if (st.loading === job) { console.error(e); st.err = `Could not fetch ${D.what}: ${e.message}`; } })
       .finally(() => { if (st.loading === job) { st.loading = null; build(); api.drawView(); } });
   }
-  // cancel a fetch in progress (a finished grid is kept, so switching the layer back on shows it at once)
+  // a switched-off layer lets go of its data; switching it back on reads it again, mostly from the browser's HTTP cache
+  function free(name) {
+    stop(name);
+    Object.assign(state[name], { key: null, grid: null, img: null, err: '' });
+    if (DATA[name].release) DATA[name].release();
+    dataRev++;
+  }
+  // cancel a fetch in progress
   function stop(name) {
     const st = state[name];
     if (!st.loading) return;
@@ -300,8 +308,9 @@
     for (const w of g.ways) {
       const t = T[w.type], dash = t.dash || (w.intermittent ? [4, 3] : null), k = [w.type, !!dash, w.tunnel, w.bridge].join('|');
       if (!by.has(k)) by.set(k, { t, dash, tunnel: w.tunnel, bridge: w.bridge, path: new Path2D() });
-      const p = by.get(k).path;
-      w.pts.forEach((q, i) => (i ? p.lineTo(q[0], q[1]) : p.moveTo(q[0], q[1])));
+      const p = by.get(k).path, q = w.pts;
+      p.moveTo(q[0], q[1]);
+      for (let i = 2; i < q.length; i += 2) p.lineTo(q[i], q[i + 1]);
     }
     return (g.groups = [...by.values()]);
   }
@@ -345,8 +354,8 @@
   // the way nearest the cursor, within a few pixels
   function osmHover(g, x, y, v) {
     let best = null, bd = 7 / v.z;
-    for (const w of g.ways) for (let i = 1; i < w.pts.length; i++) {
-      const [ax, ay] = w.pts[i - 1], [bx, by] = w.pts[i], dx = bx - ax, dy = by - ay;
+    for (const w of g.ways) for (let q = w.pts, i = 2; i < q.length; i += 2) {
+      const ax = q[i - 2], ay = q[i - 1], bx = q[i], by = q[i + 1], dx = bx - ax, dy = by - ay;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
       const d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
       if (d < bd) { bd = d; best = w; }
@@ -357,8 +366,8 @@
       let nd = 9 / v.z, hit = null;
       for (const n of g.names) {
         if (n.type !== best.type) continue;
-        for (let i = 1; i < n.pts.length; i++) {
-          const [ax, ay] = n.pts[i - 1], [bx, by] = n.pts[i], dx = bx - ax, dy = by - ay;
+        for (let q = n.pts, i = 2; i < q.length; i += 2) {
+          const ax = q[i - 2], ay = q[i - 1], bx = q[i], by = q[i + 1], dx = bx - ax, dy = by - ay;
           const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1))), d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
           if (d < nd) { nd = d; hit = n; }
         }
@@ -504,7 +513,8 @@
       t.img.onerror = () => { t.failed = true; };
       t.img.src = MM.Sources.baseTile(style, z, x, y);
       tiles.set(k, t);
-      if (tiles.size > 600) for (const old of tiles.keys()) { tiles.delete(old); if (tiles.size <= 500) break; }
+      // at most ~200 tile images (about 50 MB decoded); the oldest go first, and come back from the HTTP cache
+      if (tiles.size > 200) for (const old of tiles.keys()) { const o = tiles.get(old); if (o.img) o.img.src = ''; tiles.delete(old); if (tiles.size <= 160) break; }
     }
     return t;
   }

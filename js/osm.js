@@ -60,13 +60,14 @@
   }
 
   // km of each kind inside the map (a segment counts when its middle is on the map), and the drawing order:
-  // water under roads; within each, small kinds first
+  // water under roads; within each, small kinds first. A line's pts are one flat Float32Array: x0, y0, x1, y1, …
+  // (a tenth of the memory of one small array per point, which matters at a hundred thousand lines)
   function finish(doc, ways) {
     const stats = {}, inMap = (x, y) => x >= 0 && y >= 0 && x <= doc.width && y <= doc.height;
     for (const w of ways) {
-      const pts = w.pts;
+      const p = w.pts;
       let len = 0;
-      for (let i = 1; i < pts.length; i++) if (inMap((pts[i][0] + pts[i - 1][0]) / 2, (pts[i][1] + pts[i - 1][1]) / 2)) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      for (let i = 2; i < p.length; i += 2) if (inMap((p[i] + p[i - 2]) / 2, (p[i + 1] + p[i - 1]) / 2)) len += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
       if (len > 0) { const s = stats[w.type] || (stats[w.type] = { n: 0, km: 0 }); s.n++; s.km += (len * doc.geo.mpu) / 1000; }
     }
     const order = Object.keys(TYPES);
@@ -110,7 +111,7 @@
   }
   /* The rivers and roads over the map plus one hex on every side, in map units, read from the tiles at plan().zFetch.
      Returns { ways: [{ kind, type, name, ref, bridge, tunnel, intermittent, pts }], stats: {type: {n, km}} for the map
-     area itself, names: [{ type, name, ref, pts }] (the road-name lines), plan, version (OSM data date), zoom, tiles }.
+     area itself, names: [{ type, name, ref, pts }] (the road-name lines; pts flat, see finish), plan, version (OSM data date), zoom, tiles }.
      opt: { kinds (null: by scale), signal, onProgress(done, total) } */
   async function riversRoads(doc, opt = {}) {
     const pl = plan(doc, opt.kinds || null), want = expand(pl.kinds), z = pl.zFetch;
@@ -124,8 +125,11 @@
       if (!d) continue;
       const lines = (feats) => {
         const e = feats.extent || 4096, out = [];
-        for (const L of feats.lines) for (const c of clipToTile(L, e))
-          out.push(c.map(([x, y]) => Geo.toMap(doc.geo, Geo.merc.lat(t.y + y / e, t.z), Geo.merc.lon(t.tx + x / e, t.z))));
+        for (const L of feats.lines) for (const c of clipToTile(L, e)) {
+          const f = new Float32Array(c.length * 2);
+          c.forEach(([x, y], i) => { const q = Geo.toMap(doc.geo, Geo.merc.lat(t.y + y / e, t.z), Geo.merc.lon(t.tx + x / e, t.z)); f[i * 2] = q[0]; f[i * 2 + 1] = q[1]; });
+          out.push(f);
+        }
         return out;
       };
       for (const ft of d.transportation || []) {

@@ -90,6 +90,26 @@ Implemented as planned: `maps/geonames.js` builds the tiles, and `js/places.js` 
 * The app loads the tiles the map touches with `<script>` tags, because a page opened as `file://` cannot use fetch for local files. If the tiles are missing, the panel explains how to make them.
 * Check layer: a dot per place, sized by population and kind, with its name.
 
+## Memory and smoothness review (2026-12-08)
+Measured on Waterloo and on a 60 km map round Brussels, then fixed:
+* **What is stored where:**
+  * Only `doc.geo` is saved with the map.
+  * Layer settings are kept in localStorage.
+  * Fetched data lives in memory, and only while its layer is on: switching a layer off frees it (`free()`, plus `release()`, which unloads the settlement tiles).
+  * A reload reads everything back from the browser's HTTP cache (1–8 ms a request). WorldCover's SAS token changes about hourly, so land cover then downloads again.
+* **Caches capped or removed:**
+  * WorldCover keeps no in-memory tile cache (up to 120 × 1 MB before).
+  * The base-map image cache is capped at about 200 tiles (600 before).
+  * Settlement tiles that are not on the current map are unloaded.
+* **Road points:** packed into one `Float32Array` per line, 8 B a point against about 64 B. At 125,797 lines that is 4.3 MB against about 35 MB.
+* **Land cover:**
+  * It no longer holds per-sample lat/lon arrays: one `Uint32` a sample, packing the tile number and the pixel in it, against 24 B a sample before.
+  * Its loops yield every ~25 ms and stop when cancelled. The 60 km map's freezes went from 505 + 134 + 58 ms to one of 111 ms.
+* **Left as is:**
+  * The land-cover image is 16 MB at 2048² on a big map.
+  * Hover scans every road segment, which is fine up to ~125k lines.
+  * Terrarium has spikes (−19 m near Brussels), so a per-hex median should be used later.
+
 ## Later: turning the data into the map (not in the MVP)
 * Elevation: the median height per hex, then the heights split into levels 0–5 (method and thresholds to be agreed then).
 * Land cover: the fraction of each hex per terrain with a threshold per terrain, then cleanup (fill gaps, drop lone hexes).

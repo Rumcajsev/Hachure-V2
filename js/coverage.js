@@ -97,64 +97,67 @@
     return Object.assign(geo, { name, levels });
   }
 
-  // one tile, inflated to tw × th class codes (cached)
-  const tileCache = new Map();
-  function tile(hd, k, idx, signal) {
-    const key = hd.name + '/' + k + '/' + idx;
-    if (!tileCache.has(key)) {
-      const L = hd.levels[k], off = L.offsets[idx], len = L.counts[idx];
-      tileCache.set(key, (async () => {
-        if (!len) return null; // an empty tile: all no-data
-        const raw = await range(hd.name, off, off + len, signal);
-        const out = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
-        return new Uint8Array(out);
-      })().catch((e) => { tileCache.delete(key); throw e; }));
-      if (tileCache.size > 120) tileCache.delete(tileCache.keys().next().value);
-    }
-    return tileCache.get(key);
+  // one tile, inflated to tw × th class codes. Not kept in memory: a repeat read comes from the browser's HTTP cache.
+  async function tile(hd, k, idx, signal) {
+    const L = hd.levels[k], off = L.offsets[idx], len = L.counts[idx];
+    if (!len) return null; // an empty tile: all no-data
+    const raw = await range(hd.name, off, off + len, signal);
+    return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  }
+
+  /* Long loops hand the page back every ~25 ms (so a big map does not freeze it) and stop when cancelled. */
+  function breather(signal) {
+    let last = Date.now();
+    return async () => {
+      if (Date.now() - last < 25) return;
+      await new Promise((r) => setTimeout(r, 0));
+      if (signal && signal.aborted) throw new DOMException('aborted', 'AbortError');
+      last = Date.now();
+    };
   }
 
   /* Land-cover classes over the map plus one hex on every side, sampled (nearest pixel) about every 10 m, or
      coarser on a big map so the grid stays within maxSide samples. Reads the overview level whose pixels best fit
      the sample spacing. Returns { x0, y0, step, w, h, data: Uint8Array of class codes (0 = no data), share:
-     {code: fraction of the map area}, level, mPerPx, tiles }. opt: { signal, onProgress(done, total), maxSide } */
+     {code: fraction of the map area}, level, mPerPx, tiles }. opt: { signal, onProgress(done, total), maxSide }
+     Memory: besides the result (one byte a sample) it holds one 4-byte number a sample while it works. */
   async function landCover(doc, opt = {}) {
-    const g = doc.geo, hexW = doc.hexSize * Math.sqrt(3), maxSide = opt.maxSide || 2048;
+    const g = doc.geo, hexW = doc.hexSize * Math.sqrt(3), maxSide = opt.maxSide || 2048, rest = breather(opt.signal);
     const area = { x0: -hexW, y0: -hexW, x1: doc.width + hexW, y1: doc.height + hexW };
     const step = Math.max(10 / g.mpu, Math.max(area.x1 - area.x0, area.y1 - area.y0) / maxSide);
     const w = Math.ceil((area.x1 - area.x0) / step), h = Math.ceil((area.y1 - area.y0) / step);
-    // the lat/lon of every sample, and the files they fall in
-    const lats = new Float64Array(w * h), lons = new Float64Array(w * h), names = new Set();
-    for (let j = 0, i = 0; j < h; j++) for (let c = 0; c < w; c++, i++) {
-      const [la, lo] = Geo.toLatLon(g, area.x0 + (c + 0.5) * step, area.y0 + (j + 0.5) * step);
-      lats[i] = la; lons[i] = lo; names.add(fileName(la, lo));
-    }
-    const hds = new Map();
-    for (const name of names) hds.set(name, await header(name, opt.signal));
+    const at = (c, j) => Geo.toLatLon(g, area.x0 + (c + 0.5) * step, area.y0 + (j + 0.5) * step);
+    // the 3° files the area touches (from its corners: north is up, so the area is a lat/lon box)
+    const [n, wst] = at(0, 0), [s, est] = at(w - 1, h - 1), files = new Map(); // fileKey -> header (null: no file)
+    const fkey = (la, lo) => Math.floor(la / 3) * 1000 + Math.floor(lo / 3);
+    for (let la = Math.floor(s / 3) * 3; la <= n; la += 3) for (let lo = Math.floor(wst / 3) * 3; lo <= est; lo += 3)
+      files.set(fkey(la, lo), await header(fileName(la, lo), opt.signal));
     // the coarsest level whose pixels are still no bigger than a sample
     const mPerDegLat = Geo.mPerDeg(g.lat)[0], sampleM = step * g.mpu;
     const pick = (hd) => { let k = 0; while (k + 1 < hd.levels.length && hd.levels[k + 1].res * mPerDegLat <= sampleM * 1.05) k++; return k; };
-    // which tiles are needed
-    const where = new Int32Array(w * h * 2).fill(-1), files = [], jobs = new Map();
-    for (let i = 0; i < w * h; i++) {
-      const name = fileName(lats[i], lons[i]), hd = hds.get(name);
-      if (!hd) continue;
-      const k = pick(hd), L = hd.levels[k];
-      const col = Math.floor((lons[i] - hd.lon0) / L.res), row = Math.floor((hd.lat0 - lats[i]) / L.res);
-      if (col < 0 || row < 0 || col >= L.w || row >= L.h) continue;
-      const idx = Math.floor(row / L.th) * L.across + Math.floor(col / L.tw);
-      const key = name + '/' + k + '/' + idx;
-      if (!jobs.has(key)) { jobs.set(key, { hd, k, idx, n: jobs.size }); }
-      where[i * 2] = jobs.get(key).n;
-      where[i * 2 + 1] = (row % L.th) * L.tw + (col % L.tw);
+    // each sample's tile (job number, high bits) and pixel within it (low 20 bits) packed in one number
+    const NONE = 0xffffffff, where = new Uint32Array(w * h).fill(NONE), jobs = new Map(), list = [];
+    for (let j = 0, i = 0; j < h; j++) {
+      for (let c = 0; c < w; c++, i++) {
+        const [la, lo] = at(c, j), hd = files.get(fkey(la, lo));
+        if (!hd) continue;
+        const k = pick(hd), L = hd.levels[k];
+        const col = Math.floor((lo - hd.lon0) / L.res), row = Math.floor((hd.lat0 - la) / L.res);
+        if (col < 0 || row < 0 || col >= L.w || row >= L.h) continue;
+        const idx = Math.floor(row / L.th) * L.across + Math.floor(col / L.tw), key = fkey(la, lo) * 1e7 + k * 1e5 + idx;
+        let n2 = jobs.get(key);
+        if (n2 === undefined) { n2 = list.length; jobs.set(key, n2); list.push({ hd, k, idx }); if (n2 > 4000) throw new Error('land cover: too many tiles for this map'); }
+        where[i] = n2 * 1048576 + (row % L.th) * L.tw + (col % L.tw);
+      }
+      await rest();
     }
     // fetch them, a few at a time
-    const list = [...jobs.values()], got = new Array(list.length);
+    const got = new Array(list.length);
     let next = 0, done = 0;
     const worker = async () => {
       while (next < list.length) {
-        const jb = list[next++];
-        got[jb.n] = await tile(jb.hd, jb.k, jb.idx, opt.signal);
+        const n2 = next++;
+        got[n2] = await tile(list[n2].hd, list[n2].k, list[n2].idx, opt.signal);
         if (opt.onProgress) opt.onProgress(++done, list.length);
       }
     };
@@ -165,15 +168,16 @@
     for (let j = 0, i = 0; j < h; j++) {
       const y = area.y0 + (j + 0.5) * step;
       for (let c = 0; c < w; c++, i++) {
-        const t = where[i * 2] >= 0 ? got[where[i * 2]] : null, v = t ? t[where[i * 2 + 1]] : 0;
+        const p = where[i], t = p === NONE ? null : got[Math.floor(p / 1048576)], v = t ? t[p % 1048576] : 0;
         data[i] = v;
         const x = area.x0 + (c + 0.5) * step;
         if (x >= 0 && y >= 0 && x <= doc.width && y <= doc.height) { count[v] = (count[v] || 0) + 1; inMap++; }
       }
+      await rest();
     }
     const share = {};
     for (const v in count) share[v] = count[v] / inMap;
-    const anyHd = [...hds.values()].find(Boolean), level = anyHd ? pick(anyHd) : 0;
+    const anyHd = [...files.values()].find(Boolean), level = anyHd ? pick(anyHd) : 0;
     return { x0: area.x0, y0: area.y0, step, w, h, data, share, level, mPerPx: anyHd ? anyHd.levels[level].res * mPerDegLat : 10, tiles: list.length };
   }
   const classAt = (grid, x, y) => {
