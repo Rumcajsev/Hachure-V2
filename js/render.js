@@ -1737,16 +1737,13 @@
       if (x * ((a[0] + b[0]) / 2 - cx) + y * ((a[1] + b[1]) / 2 - cy) < 0) { x = -x; y = -y; }
       return [x, y];
     };
-    const out = [], bastions = [];
+    const out = [];
     for (let i = 0; i < n; i++) {
       const Pp = V[(i - 1 + n) % n], C = V[i], N = V[(i + 1) % n], n1 = nrm(Pp, C), n2 = nrm(C, N);
       const c1 = [C[0] + (Pp[0] - C[0]) * frac, C[1] + (Pp[1] - C[1]) * frac], c2 = [C[0] + (N[0] - C[0]) * frac, C[1] + (N[1] - C[1]) * frac];
       const dx = C[0] - cx, dy = C[1] - cy, dl = Math.hypot(dx, dy) || 1;
-      const bp = [c1, [c1[0] + n1[0] * fl, c1[1] + n1[1] * fl], [C[0] + (dx / dl) * sal, C[1] + (dy / dl) * sal], [c2[0] + n2[0] * fl, c2[1] + n2[1] * fl], c2];
-      out.push(...bp);
-      bastions.push(bp);
+      out.push(c1, [c1[0] + n1[0] * fl, c1[1] + n1[1] * fl], [C[0] + (dx / dl) * sal, C[1] + (dy / dl) * sal], [c2[0] + n2[0] * fl, c2[1] + n2[1] * fl], c2);
     }
-    out.bastions = bastions;   // each bastion's own five points, for grounds that tint them
     return out;
   };
 
@@ -1993,8 +1990,7 @@
      5. Hug: each corner then moves in, and slides sideways, until the curtains are a street's width from the
         houses. Sides stay within 65% of the longest, corners within 70% of the farthest and 60-140% of an even
         step apart, so it reads as planned.
-     The result keeps every bastion's own five points (.bastions) for grounds that tint them. It is cached:
-     the search tries a few hundred traces. A village with no roads gets evenly turned layouts instead. */
+     The result is cached: the search tries a few hundred traces. A village with no roads gets evenly turned layouts instead. */
   const FRONT = { face: 2 / 7, perp: (n) => (n <= 4 ? 1 / 8 : n === 5 ? 1 / 7 : 1 / 6), street: 0.08 };
   // The bastioned trace on tips V: per side the tip A, face end E, flank end H, curtain end G, face end F.
   function bastionFronts(V) {
@@ -2015,9 +2011,6 @@
       const ef = Math.hypot(F[0] - E[0], F[1] - E[1]);
       out.push(A, E, [F[0] + dB[0] * ef, F[1] + dB[1] * ef], [E[0] + dA[0] * ef, E[1] + dA[1] * ef], F);
     }
-    // bastion i: the previous front's flank and face, the tip, this front's face and flank
-    out.bastions = [];
-    for (let i = 0, m = out.length; i < n; i++) { const k = i * 5; out.bastions.push([out[(k - 2 + m) % m], out[(k - 1 + m) % m], out[k], out[k + 1], out[k + 2]]); }
     return out;
   }
   const segDist = (p, a, b) => {
@@ -2241,135 +2234,38 @@
     const S = doc.hexSize, { buildings, baseAng } = MM.townBuildings(town, doc, dense);
     const walls = buildings.length ? town.walls || (town.walled ? 'wall' : 'none') : 'none';
     const out = { buildings, baseAng, walls, poly: null };
-    if (walls === 'bastion') out.poly = (MM._townTraceHook || townTrace)(buildings, S, town.layout === 'fill', dense.roads, doc.style.roadWidth);
+    if (walls === 'bastion') out.poly = townTrace(buildings, S, town.layout === 'fill', dense.roads, doc.style.roadWidth);
     if (walls === 'wall') out.poly = townCurtain(buildings, S);
     if (!out.poly) out.walls = walls === 'bastion' ? 'bastion' : 'none';
     return out;
   }
 
-  // Ground inside walled villages, under roads and rivers: 'pale' (the fort parade-ground tint) or
-  // 'grey' (a stone-grey town wash with a faint lighter glacis round it, the old fortress-plan look).
-  // Trial grounds, to choose between by eye: 'ochre', 'rose', 'mottled', 'shade', 'streets', 'cobbles',
-  // 'hatch', 'garden', 'glacis' (the halo alone), 'bastions' (bastion points tinted apart from the town).
-  const TRIAL = { ochre: '#d6bd86', rose: '#d89a9c', garden: '#b8c27f', gardenDab: '#738a45' };
+  // Ground inside walled villages, under roads and rivers: 'pale' (the fort parade-ground tint), 'grey' (a
+  // stone-grey town wash with a faint lighter glacis round it, the old fortress-plan look) or 'rose' (the pink
+  // wash of towns on old coloured plans).
+  const ROSE = '#d89a9c';
   function drawTownGrounds(ctx, doc, dense) {
     const st = doc.style, S = doc.hexSize, k = ctx.getTransform().a || 1;
-    const blur = (f) => { ctx.filter = f ? `blur(${(S * f * k).toFixed(1)}px)` : 'none'; };
-    const lighten = (hex, t) => rgbStr(MM.hexToRgb(hex).map((v) => v + (1 - v) * t));
-    const darken = (hex, f) => rgbStr(MM.hexToRgb(hex).map((v) => v * f));
     for (const town of doc.towns) {
       const g = town.ground || 'none';
       if (g === 'none') continue;
       const w = townWalls(town, doc, dense);
       if (!w.poly) continue;
-      const poly = w.poly, rnd = MM.rng((town.seed >>> 0) + 303);
-      const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]);
-      const bb = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
-      const shape = () => { polyPath(ctx, poly); ctx.closePath(); };
-      const fill = (color, alpha, b = 0.012) => { blur(b); ctx.fillStyle = color; ctx.globalAlpha = alpha; shape(); ctx.fill(); };
-      const clip = () => { blur(0); shape(); ctx.clip(); };
-      // random points inside the walls (or inside a bastion), by rejection sampling in the bounding box
-      const toPath = (pts) => new Path2D(pts.map((p, i) => (i ? 'L' : 'M') + p[0] + ' ' + p[1]).join('') + 'Z');
-      const insidePath = toPath(poly), T0 = ctx.getTransform();
-      const spots = (count, within = insidePath) => {
-        const out = [];
-        for (let t = 0; out.length < count && t < count * 8; t++) {
-          const x = bb.x0 + rnd() * (bb.x1 - bb.x0), y = bb.y0 + rnd() * (bb.y1 - bb.y0);
-          if (ctx.isPointInPath(within, T0.a * x + T0.c * y + T0.e, T0.b * x + T0.d * y + T0.f)) out.push([x, y]);
-        }
-        return out;
-      };
-      const glacis = (outsideOnly) => {
-        ctx.save();
-        if (outsideOnly) { ctx.beginPath(); ctx.rect(bb.x0 - S, bb.y0 - S, bb.x1 - bb.x0 + 2 * S, bb.y1 - bb.y0 + 2 * S); polyPath(ctx, poly); ctx.closePath(); ctx.clip('evenodd'); }
-        blur(0.05);
-        ctx.lineJoin = 'round';
-        ctx.fillStyle = ctx.strokeStyle = st.townGlacis;
-        ctx.globalAlpha = outsideOnly ? 0.6 : 0.45;
-        shape();
-        ctx.lineWidth = S * (w.walls === 'bastion' ? 0.36 : 0.2);
-        ctx.stroke();
-        if (!outsideOnly) ctx.fill();
-        ctx.restore();
-      };
-      const area = (bb.x1 - bb.x0) * (bb.y1 - bb.y0);
+      const shape = () => { polyPath(ctx, w.poly); ctx.closePath(); };
+      const fill = (color, alpha, b) => { ctx.filter = `blur(${(S * b * k).toFixed(1)}px)`; ctx.fillStyle = color; ctx.globalAlpha = alpha; shape(); ctx.fill(); };
       ctx.save();
       ctx.lineJoin = 'round';
-      if (g === 'grey') { glacis(false); fill(st.townStone, 0.82); }
-      else if (g === 'pale') fill(st.fortGround, 0.45, 0.02);
-      else if (g === 'ochre') fill(TRIAL.ochre, 0.7);
-      else if (g === 'rose') fill(TRIAL.rose, 0.6);
-      else if (g === 'mottled') {
-        fill(st.townStone, 0.7);
-        clip();
-        blur(0.04);
-        for (const [x, y] of spots(Math.round(area / (S * S * 0.03)))) {
-          ctx.fillStyle = rnd() < 0.6 ? darken(st.townStone, 0.75) : lighten(st.townStone, 0.45);
-          ctx.globalAlpha = 0.28 + rnd() * 0.25;
-          ctx.beginPath(); ctx.arc(x, y, S * (0.06 + rnd() * 0.12), 0, Math.PI * 2); ctx.fill();
-        }
-      } else if (g === 'shade') {
-        fill(lighten(st.townStone, 0.35), 0.8);
-        clip();
-        blur(0.06);
-        ctx.strokeStyle = darken(st.townStone, 0.6);
+      if (g === 'grey') {
+        // the glacis: a faint lighter halo round the walls, then the stone-grey town
+        ctx.filter = `blur(${(S * 0.05 * k).toFixed(1)}px)`;
+        ctx.fillStyle = ctx.strokeStyle = st.townGlacis;
         ctx.globalAlpha = 0.45;
-        ctx.lineWidth = S * 0.22;
-        shape(); ctx.stroke();
-      } else if (g === 'streets') {
-        fill(st.townStone, 0.78);
-        clip();
-        blur(0.02);
-        ctx.strokeStyle = lighten(st.townGlacis, 0.4);
-        ctx.globalAlpha = 0.85;
-        ctx.lineCap = 'round';
-        for (const rd of dense.roads) {
-          ctx.lineWidth = st.roadWidth * S * (rd.ref.w ?? 1) + S * 0.12;
-          ctx.beginPath(); rd.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
-        }
-      } else if (g === 'cobbles') {
-        fill(st.townStone, 0.72);
-        clip();
-        for (const [x, y] of spots(Math.round(area / (S * S * 0.0012)))) {
-          const dark = rnd() < 0.7;
-          ctx.fillStyle = dark ? darken(st.townStone, 0.62) : lighten(st.townStone, 0.6);
-          ctx.globalAlpha = dark ? 0.5 + rnd() * 0.3 : 0.6;
-          ctx.beginPath(); ctx.arc(x, y, S * (0.006 + rnd() * 0.006), 0, Math.PI * 2); ctx.fill();
-        }
-      } else if (g === 'hatch') {
-        fill(st.townGlacis, 0.55);
-        clip();
-        ctx.strokeStyle = st.wallColor;
-        ctx.lineCap = 'round';
-        const gap = S * 0.045, span = (bb.x1 - bb.x0) + (bb.y1 - bb.y0);
-        for (let d = 0; d < span; d += gap * (0.85 + rnd() * 0.3)) {
-          ctx.globalAlpha = 0.38 + rnd() * 0.2;
-          ctx.lineWidth = S * (0.007 + rnd() * 0.004);
-          const j = (rnd() - 0.5) * S * 0.01;
-          ctx.beginPath();
-          ctx.moveTo(bb.x0 + d + j, bb.y0); ctx.lineTo(bb.x0 + d - (bb.y1 - bb.y0) - j, bb.y1);
-          ctx.stroke();
-        }
-      } else if (g === 'garden') {
-        fill(TRIAL.garden, 0.6);
-        clip();
-        blur(0.006);
-        ctx.fillStyle = TRIAL.gardenDab;
-        const dab = ([x, y], r) => { ctx.globalAlpha = 0.65 + rnd() * 0.25; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); };
-        for (const bp of poly.bastions || []) {
-          for (const p of spots(9, toPath(bp))) dab(p, S * (0.024 + rnd() * 0.018));
-        }
-        for (const p of spots(Math.round(area / (S * S * 0.04)))) dab(p, S * (0.02 + rnd() * 0.016));
-      } else if (g === 'glacis') glacis(true);
-      else if (g === 'bastions') {
-        glacis(false);
-        fill(st.townStone, 0.8);
-        const tint = st.fortGround;   // the bastions' earth fill, set apart from the paved town
-        blur(0.01);
-        ctx.fillStyle = tint;
-        ctx.globalAlpha = 0.8;
-        for (const bp of poly.bastions || []) { polyPath(ctx, bp); ctx.closePath(); ctx.fill(); }
-      }
+        shape();
+        ctx.lineWidth = S * (w.walls === 'bastion' ? 0.36 : 0.2);
+        ctx.stroke(); ctx.fill();
+        fill(st.townStone, 0.82, 0.012);
+      } else if (g === 'pale') fill(st.fortGround, 0.45, 0.02);
+      else if (g === 'rose') fill(ROSE, 0.6, 0.012);
       ctx.restore();
     }
   }

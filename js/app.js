@@ -1488,7 +1488,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(row('Walls', control(o, 'walls', { type: 'select', options: [['none', 'None'], ['wall', 'Wall (farm / church)'], ['bastion', 'Bastioned']] }, updWalls)));
       if (o.walls !== 'none') {
         if (!o.ground) o.ground = 'none';
-        box.append(row('Inside walls', control(o, 'ground', { type: 'select', options: [['none', 'Plain'], ['pale', 'Pale ground'], ['grey', 'Grey stone'], ['ochre', 'Try 1: ochre sand'], ['rose', 'Try 2: rose plan wash'], ['mottled', 'Try 3: mottled stone'], ['shade', 'Try 4: shaded by the walls'], ['streets', 'Try 5: paler streets'], ['cobbles', 'Try 6: cobbled speckle'], ['hatch', 'Try 7: pencil hatching'], ['garden', 'Try 8: garden green'], ['glacis', 'Try 9: glacis only'], ['bastions', 'Try 10: tinted bastions']] }, upd)));
+        box.append(row('Inside walls', control(o, 'ground', { type: 'select', options: [['none', 'Plain'], ['pale', 'Pale ground'], ['grey', 'Grey stone'], ['rose', 'Rose wash']] }, upd)));
       }
       if (o.walls === 'bastion') {
         if (!o.rampart) o.rampart = 'earth';
