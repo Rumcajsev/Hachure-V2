@@ -401,7 +401,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   // spread, count and building size), remembered until the village or the roads change
   let townRingMemo = { key: null, r: 0 };
   function townRing(o, dense) {
-    const key = JSON.stringify([o.x, o.y, o.count, o.spread, o.bsize, o.seed, doc.hexSize, doc.style.roadWidth, doc.style.buildingScale, doc.roads]);
+    const key = JSON.stringify([o.x, o.y, o.layout, o.count, o.spread, o.bsize, o.seed, doc.hexSize, doc.style.roadWidth, doc.style.buildingScale, doc.roads]);
     if (townRingMemo.key === key) return townRingMemo.r;
     let r = 0;
     for (const b of MM.townBuildings(o, doc, dense || MM.densePaths(doc)).buildings) {
@@ -1469,7 +1469,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const name = control(o, 'name', { type: 'text' }, upd);
       focusEl = name;
       box.append(row('Name', name));
-      box.append(row('Buildings', control(o, 'count', { type: 'range', min: 1, max: 24, step: 1 }, upd)));
+      if (!o.layout) o.layout = 'roads';
+      const fill = o.layout === 'fill';
+      box.append(row('Layout', control(o, 'layout', { type: 'select', options: [['roads', 'Along roads'], ['fill', 'Fill area']] }, () => {
+        if (o.layout === 'roads' && o.count > 24) o.count = 24;
+        upd(); buildSelection();
+      })));
+      box.append(row('Buildings', control(o, 'count', { type: 'range', min: 1, max: fill ? 150 : 24, step: 1 }, upd)));
       box.append(row('Spread', control(o, 'spread', { type: 'range', min: 0.3, max: 3, step: 0.05 }, upd)));
       if (o.bsize == null) o.bsize = 1;
       box.append(row('Building size', control(o, 'bsize', { type: 'range', min: 0.5, max: 2, step: 0.05 }, upd)));
@@ -1484,7 +1490,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       }
       if (o.walls === 'bastion') {
         if (!o.rampart) o.rampart = 'earth';
-        box.append(row('Rampart', control(o, 'rampart', { type: 'select', options: [['earth', 'Earthwork'], ['stone', 'Stone (grey)']] }, upd)));
+        box.append(row('Rampart', control(o, 'rampart', { type: 'select', options: [['earth', 'Earthwork'], ['stone', 'Stone (grey)'], ['masonry', 'Stone A: solid masonry'], ['solid-face', 'Stone A1: + shadowed face'], ['solid-relief', 'Stone A2: + lit top'], ['solid-cast', 'Stone A3: + cast shadow'], ['solid-moat', 'Stone A4: + ditch line'], ['shaded', 'Stone C: shaded, with ditch'], ['plan', 'Stone B: engraved plan']] }, upd)));
       }
       if (o.labelSize == null) o.labelSize = doc.style.labelSize;
       box.append(row('Label size', control(o, 'labelSize', { type: 'range', min: 0.08, max: 0.6, step: 0.01 }, upd)));
@@ -1495,7 +1501,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         el('button', { textContent: 'Reshuffle buildings' }, { click: () => { snapshot(); o.seed = Math.floor(Math.random() * 1e9); upd(); } }),
         el('button', { textContent: 'Delete', className: 'danger' }, { click: deleteSelection }),
       );
-      box.append(el('p', { className: 'help', textContent: 'Drag the name to move the label.' }));
+      box.append(el('p', { className: 'help', textContent: (fill ? 'Fill area: Spread sets how much ground the town covers, and its buildings spread evenly over it, keeping clear of roads. ' : '') + 'Drag the name to move the label.' }));
     } else if (s.type === 'crossing') {
       box.append(el('h3', { textContent: 'Crossing' }));
       if (!o.kind) o.kind = 'bridge';

@@ -636,6 +636,7 @@
         corner is built; at high spread the gaps and empty plots widen, houses sit back from the road by varying
         amounts and at varying angles, some stand end-on, and some rows start a way out from the junction. */
   MM.townBuildings = function (town, doc, dense) {
+    if (town.layout === 'fill') return fillTownBuildings(town, doc, dense);
     const S = doc.hexSize, st = doc.style, rnd = MM.rng(town.seed >>> 0);
     const rw = (rd) => st.roadWidth * S * (rd.ref.w ?? 1);
     const count = town.count ?? 6, spread = (town.spread ?? 1) * S;
@@ -724,6 +725,113 @@
     const a0 = at(arms[0], 0);
     return { buildings: out, baseAng: a0.ang };
   };
+
+  /* Fill-area layout (town.layout 'fill'): the houses take up the village's whole area, not just the road sides.
+     Spread sets the area (a slightly lumpy disc, about a full hex at 1.4) and Buildings how many houses go in it.
+     1. Room: every spot in the area a house fits, worked out first. Both sides of every road through the area are
+        built up shoulder to shoulder, then the rest of the area is filled on a jittered lattice, each house turned
+        to the nearest road (or the main road's line) and now and then end-on.
+        No house goes in a river or lake.
+     2. Pick: Buildings of those spots, spread evenly. A spot is kept only if it is at least a set distance from every
+        kept one, road fronts first, and the distance shrinks until the count is met. More houses than there is room
+        for just fills the area.
+     Results are remembered, since a render asks for the same village several times. */
+  const fillMemo = new Map();
+  function fillTownBuildings(town, doc, dense) {
+    const S = doc.hexSize, st = doc.style;
+    const key = JSON.stringify([town.x, town.y, town.seed, town.count, town.spread, town.bsize, town.angle, town.id, S, st.roadWidth, st.buildingScale,
+      dense.roads.map((rd) => [rd.ref.pts, rd.ref.w, rd.ref.cls]), doc.rivers.map((r) => [r.pts, r.size, r.w0, r.w1, r.taperStart, r.taperEnd]),
+      (doc.bigRivers || []).map((b) => [b.pts, b.island]), Object.keys(doc.hexes).filter((k) => doc.hexes[k].t === 'water')]);
+    const hit = fillMemo.get(key);
+    if (hit) return hit;
+    const res = fillLayout(town, doc, dense);
+    fillMemo.set(key, res);
+    if (fillMemo.size > 48) fillMemo.delete(fillMemo.keys().next().value);
+    return res;
+  }
+  function fillLayout(town, doc, dense) {
+    const S = doc.hexSize, st = doc.style, seed = town.seed >>> 0, rnd = MM.rng(seed), P = new MM.Perlin(seed);
+    const sc = (town.bsize ?? 1) * (st.buildingScale ?? 1), cx = town.x, cy = town.y;
+    const R = (town.spread ?? 1) * S * 0.7;
+    const rad = (a) => R * (1 + 0.13 * P.noise(Math.cos(a) * 1.4 + 7.1, Math.sin(a) * 1.4 + 3.3));
+    const inside = (x, y, m = 0) => Math.hypot(x - cx, y - cy) <= rad(Math.atan2(y - cy, x - cx)) - m;
+
+    // streets: the stretches of road within reach of the area
+    const streets = [];
+    let main = null;
+    for (const rd of dense.roads) {
+      const w = st.roadWidth * S * (rd.ref.w ?? 1), reach = R * 1.2 + w;
+      let run = [];
+      const flush = () => { if (run.length >= 2) { const cum = MM.cumLen(run); streets.push({ pts: run, cum, total: cum[cum.length - 1], w }); } run = []; };
+      for (const p of rd.pts) { if (Math.hypot(p[0] - cx, p[1] - cy) <= reach) run.push(p); else flush(); }
+      flush();
+      const n = MM.nearestOnPath(rd.pts, cx, cy);
+      if (n && n.d < R * 1.15) { const score = n.d - (rd.ref.cls === 'main' ? S * 0.3 : 0); if (!main || score < main.score) main = { score, ang: n.ang }; }
+    }
+    const baseAng = main ? main.ang : (town.angle ?? MM.hashStr(town.id || 'x') % 180) * RAD;
+
+    // placed boxes in a coarse grid, so overlap tests only look nearby; no houses in rivers or lakes
+    const cell = S * 0.3, grid = new Map(), out = [], wet = MM.waterTest(doc, dense);
+    const cellsOf = (b) => {
+      const P4 = boxCorners(b), xs = P4.map((p) => p[0]), ys = P4.map((p) => p[1]), keys = [];
+      for (let j = Math.floor(Math.min(...ys) / cell); j <= Math.floor(Math.max(...ys) / cell); j++)
+        for (let i = Math.floor(Math.min(...xs) / cell); i <= Math.floor(Math.max(...xs) / cell); i++) keys.push(i + ',' + j);
+      return keys;
+    };
+    const clear = (bld) => {
+      for (const b of buildingBoxes(bld)) {
+        const P4 = boxCorners(b), pts = [[b.x, b.y]];
+        for (let i = 0; i < 4; i++) { const p = P4[i], q = P4[(i + 1) % 4]; for (const t of [0, 0.33, 0.67]) pts.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+        for (const s of streets) { const lim = s.w / 2 + S * 0.018; for (const [x, y] of pts) if (MM.nearestOnPath(s.pts, x, y).d < lim) return false; }
+        for (const [x, y] of pts) if (wet(x, y)) return false;
+        for (const k of cellsOf(b)) for (const q of grid.get(k) || []) if (boxesOverlap(b, q, S * 0.005)) return false;
+      }
+      return true;
+    };
+    const put = (bld) => {
+      out.push(bld);
+      for (const b of buildingBoxes(bld)) for (const k of cellsOf(b)) { if (!grid.has(k)) grid.set(k, []); grid.get(k).push(b); }
+    };
+    const size = () => ({ w: S * (0.14 + rnd() * 0.15) * sc, h: S * (0.1 + rnd() * 0.06) * sc });
+
+    // 1a. road fronts, shoulder to shoulder along both sides
+    for (const s of streets) for (const side of [-1, 1]) {
+      for (let u = 0; u < s.total;) {
+        const { w, h } = size();
+        const a = MM.walkPath(s.pts, s.cum, 0, 0, u), b = MM.walkPath(s.pts, s.cum, 0, 0, u + w);
+        const ra = Math.atan2(b.y - a.y, b.x - a.x) + (rnd() - 0.5) * 0.06, nx = -Math.sin(ra), ny = Math.cos(ra);
+        const off = s.w / 2 + S * 0.025 + h / 2;
+        const bld = { x: (a.x + b.x) / 2 + nx * off * side, y: (a.y + b.y) / 2 + ny * off * side, w, h, ang: ra, L: null, front: true };
+        if (rnd() < 0.18) bld.L = { dx: (rnd() < 0.5 ? -1 : 1) * w * 0.32, dy: side > 0 ? h * 0.75 : -h * 0.65, w: w * 0.34, h: h * 0.7 };
+        if (inside(bld.x, bld.y, Math.max(w, h) * 0.55) && clear(bld)) { put(bld); u += w + S * (0.006 + rnd() * 0.016); }
+        else u += S * 0.04;
+      }
+    }
+    // 1b. the rest of the area, on a shuffled jittered lattice
+    const g = S * 0.075, cand = [];
+    for (let y = cy - R * 1.2; y <= cy + R * 1.2; y += g) for (let x = cx - R * 1.2; x <= cx + R * 1.2; x += g) cand.push([x + (rnd() - 0.5) * g, y + (rnd() - 0.5) * g]);
+    const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    for (const [x, y] of shuffle(cand)) {
+      if (!inside(x, y, S * 0.1)) continue;
+      let best = null;
+      for (const s of streets) { const n = MM.nearestOnPath(s.pts, x, y); if (!best || n.d < best.d) best = n; }
+      const ang = (best && best.d < S * 0.45 ? best.ang : baseAng) + (rnd() < 0.3 ? Math.PI / 2 : 0) + (rnd() - 0.5) * 0.12;
+      const { w, h } = size();
+      const bld = { x, y, w: w * 0.9, h, ang, L: rnd() < 0.12 ? { dx: w * 0.3, dy: h * 0.75, w: w * 0.32, h: h * 0.7 } : null };
+      if (clear(bld)) put(bld);
+    }
+
+    // 2. keep `count` of them, spread evenly, road fronts first
+    const N = Math.min(town.count ?? 6, out.length), keep = [], taken = new Set();
+    const order = [...shuffle(out.filter((b) => b.front)), ...shuffle(out.filter((b) => !b.front))];
+    for (let d = Math.sqrt((Math.PI * R * R) / Math.max(1, N)) * 0.95; keep.length < N && d > S * 0.01; d *= 0.85)
+      for (const b of order) {
+        if (keep.length >= N) break;
+        if (taken.has(b) || keep.some((k) => Math.hypot(k.x - b.x, k.y - b.y) < d)) continue;
+        taken.add(b); keep.push(b);
+      }
+    return { buildings: keep, baseAng };
+  }
 
   // A village with no road through it (or only a stub): houses scattered round the point, the old way.
   function scatterTownBuildings(town, doc, dense) {
@@ -1738,22 +1846,265 @@
     ctx.restore();
   }
 
+  /* Solid stone ramparts for bastioned villages, with no ditch ticks. kind:
+     'masonry' a solid grey band with a dark outer face and a faint inner edge, in a gently wobbling hand;
+     'plan'    a crisp engraved-plan wall: pale fill, heavy scarp line, a thin parapet line and a thin inner edge;
+     'shaded'  a band whose outer face is in shadow, a lit inner edge, and a pale ditch with a counterscarp line.
+     The wall is built in its own small layer so road gaps can be cut cleanly, with dark jambs either side. */
+  const rgbStr = (c, a = 1) => `rgba(${c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255)).join(',')},${a})`;
+  const shadeHex = (hex, f) => rgbStr(MM.hexToRgb(hex).map((v) => v * f));
+  const mixHex = (h1, h2, t) => { const a = MM.hexToRgb(h1), b = MM.hexToRgb(h2); return rgbStr(a.map((v, i) => v + (b[i] - v) * t)); };
+  /* Steps from solid masonry (A) to shaded with a ditch (C), each adding one thing:
+     outer/inner: ink edge widths (x hex size); soft: a softer outer ink; face: the outer half darkened by this factor;
+     lip: a lit inner edge; cast: a soft shadow on the ground; ditch: 'wash' (pale ditch + line) or 'line' (line only). */
+  const STONE_RECIPES = {
+    masonry: { outer: 0.02, inner: 0.009 },
+    'solid-face': { outer: 0.02, inner: 0.009, face: 0.78 },
+    'solid-relief': { outer: 0.018, inner: 0, face: 0.74, lip: true },
+    'solid-cast': { outer: 0.018, inner: 0, face: 0.74, lip: true, cast: true },
+    'solid-moat': { outer: 0.018, inner: 0, face: 0.74, lip: true, ditch: 'line' },
+    shaded: { outer: 0.012, soft: true, inner: 0, face: 0.72, lip: true, ditch: 'wash' },
+    plan: {},
+  };
+  const STONE_KINDS = new Set(Object.keys(STONE_RECIPES));
+  function stoneRampart(ctx, doc, dense, poly, seed, kind) {
+    const st = doc.style, S = doc.hexSize;
+    // the outline the wall follows: crisp for the plan, a slow hand drift otherwise
+    let line = poly;
+    if (kind !== 'plan') {
+      const pts = closedDense(poly, S * 0.025).slice(0, -1), n = pts.length, P = new MM.Perlin(seed);
+      line = pts.map((p, i) => {
+        const a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        const w = (P.noise(p[0] / (S * 0.3), p[1] / (S * 0.3)) + P.noise(p[0] / (S * 0.08) + 9, p[1] / (S * 0.08)) * 0.3) * S * 0.012;
+        return [p[0] - ((b[1] - a[1]) / L) * w, p[1] + ((b[0] - a[0]) / L) * w];
+      });
+    }
+    const inA = S * 0.03, outB = S * 0.075, ditch = STONE_RECIPES[kind].ditch ? S * 0.1 : 0;
+    // a small layer covering the wall, in device pixels, with the map transform
+    const T = ctx.getTransform(), M = outB + ditch + S * 0.06;
+    const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]);
+    const corners = [[Math.min(...xs) - M, Math.min(...ys) - M], [Math.max(...xs) + M, Math.min(...ys) - M], [Math.min(...xs) - M, Math.max(...ys) + M], [Math.max(...xs) + M, Math.max(...ys) + M]]
+      .map(([x, y]) => [T.a * x + T.c * y + T.e, T.b * x + T.d * y + T.f]);
+    const x0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[0])))), y0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[1]))));
+    const x1 = Math.min(ctx.canvas.width, Math.ceil(Math.max(...corners.map((c) => c[0])))), y1 = Math.min(ctx.canvas.height, Math.ceil(Math.max(...corners.map((c) => c[1]))));
+    if (x1 <= x0 || y1 <= y0) return;
+    const layer = document.createElement('canvas');
+    layer.width = x1 - x0; layer.height = y1 - y0;
+    const L = layer.getContext('2d');
+    L.setTransform(T.a, T.b, T.c, T.d, T.e - x0, T.f - y0);
+    const outline = () => { L.beginPath(); line.forEach((p, i) => (i ? L.lineTo(p[0], p[1]) : L.moveTo(p[0], p[1]))); L.closePath(); };
+    const big = S * 1e3;
+    // a band from the outline out to distance d (outside) or in to distance d (inside), as a clipped fat stroke
+    const side = (inside, d, color, join = 'miter') => {
+      if (d <= 0) return;
+      L.save();
+      L.beginPath();
+      if (!inside) L.rect(-big, -big, big * 3, big * 3);
+      line.forEach((p, i) => (i ? L.lineTo(p[0], p[1]) : L.moveTo(p[0], p[1])));
+      L.closePath();
+      L.clip('evenodd');
+      outline();
+      L.lineJoin = join; L.miterLimit = 12;
+      L.lineWidth = d * 2; L.strokeStyle = color; L.stroke();
+      L.restore();
+    };
+    const ink = st.wallColor, stone = st.townRampart, R = STONE_RECIPES[kind];
+    if (R.cast) {
+      // a soft shadow the wall casts on the ground, down and to the right
+      const sh = S * 0.045;
+      L.save();
+      L.filter = `blur(${(S * 0.02 * Math.hypot(T.a, T.b)).toFixed(1)}px)`;
+      L.translate(sh * 0.8, sh);
+      side(false, outB, rgbStr(MM.hexToRgb(ink).map((v) => v * 0.5), 0.55));
+      side(true, inA, rgbStr(MM.hexToRgb(ink).map((v) => v * 0.5), 0.55));
+      L.restore();
+    }
+    if (R.ditch === 'wash') {
+      // a pale ditch with a thin counterscarp line, rounded at the salients
+      side(false, outB + ditch + S * 0.007, rgbStr(MM.hexToRgb(ink), 0.55), 'round');
+      side(false, outB + ditch, mixHex(stone, st.townGlacis, 0.75), 'round');
+    } else if (R.ditch === 'line') {
+      // the counterscarp alone: a thin line round the wall, no wash
+      side(false, outB + ditch + S * 0.01, rgbStr(MM.hexToRgb(ink), 0.85), 'round');
+      L.save(); L.globalCompositeOperation = 'destination-out';
+      side(false, outB + ditch, '#000', 'round');
+      L.restore();
+    }
+    if (kind === 'plan') {
+      const pale = mixHex(stone, '#ffffff', 0.45);
+      side(false, outB + S * 0.024, ink);
+      side(true, inA + S * 0.01, ink);
+      side(false, outB, pale);
+      side(true, inA, pale);
+      // the parapet: a thin line just inside the outer face
+      side(false, outB - S * 0.022, ink);
+      side(false, outB - S * 0.03, pale);
+    } else {
+      // ink edges, then the stone, then the shadowed outer face and the lit inner lip
+      side(false, outB + S * R.outer, R.soft ? shadeHex(ink, 0.8) : ink);
+      if (R.inner) side(true, inA + S * R.inner, rgbStr(MM.hexToRgb(ink), 0.7));
+      side(false, outB, R.face ? shadeHex(stone, R.face) : stone);
+      if (R.face) side(false, outB * 0.45, stone);
+      side(true, inA, stone);
+      if (R.lip) {
+        side(true, inA + S * 0.006, mixHex(stone, '#ffffff', 0.55));
+        side(true, inA - S * 0.006, stone);
+      }
+    }
+    // gates: cut the roads through, leaving short dark jambs either side
+    const gapOf = (rd) => (st.roadWidth * S * (rd.ref.w ?? 1)) / 2 + S * 0.045;
+    const roadPath = (rd) => { L.beginPath(); rd.pts.forEach((p, i) => (i ? L.lineTo(p[0], p[1]) : L.moveTo(p[0], p[1]))); };
+    L.lineCap = 'butt'; L.lineJoin = 'round';
+    L.globalCompositeOperation = 'source-atop';
+    L.strokeStyle = ink;
+    for (const rd of dense.roads) { roadPath(rd); L.lineWidth = (gapOf(rd) + S * (kind === 'plan' ? 0.02 : 0.016)) * 2; L.stroke(); }
+    L.globalCompositeOperation = 'destination-out';
+    for (const rd of dense.roads) { roadPath(rd); L.lineWidth = gapOf(rd) * 2; L.stroke(); }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 0.96;
+    ctx.drawImage(layer, x0, y0);
+    ctx.restore();
+  }
+
   // Bastioned village walls: convex hull of the buildings, simplified to 4-6 corners, each made a bastion.
-  function townTrace(buildings, S) {
+  // spaced (fill-area towns): the corner count follows the town's size instead, about one bastion per hex of wall.
+  // With roads given, bastions move off the roads so each road enters through a gate (gatedTrace).
+  function townTrace(buildings, S, spaced, roads, roadW) {
     let H = buildingHull(buildings);
     const cross = cross2;
     const tri = (a, b, c) => Math.abs(cross(a, b, c)) / 2;
     while (H.length > 4) {
       let bi = 0, ba = Infinity;
       for (let i = 0; i < H.length; i++) { const a = tri(H[(i - 1 + H.length) % H.length], H[i], H[(i + 1) % H.length]); if (a < ba) { ba = a; bi = i; } }
-      if (H.length <= 6 && ba > S * S * 0.06) break;
+      if ((spaced || H.length <= 6) && ba > S * S * 0.06) break;
       H.splice(bi, 1);
     }
     let cx = 0, cy = 0;
     for (const p of H) { cx += p[0]; cy += p[1]; }
     cx /= H.length; cy /= H.length;
     H = H.map(([x, y]) => { const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1, r = Math.max(d + S * 0.22, S * 0.5); return [cx + (dx / d) * r, cy + (dy / d) * r]; });
-    return MM.bastionTrace(H, S * 0.075, S * 0.24, 0.28);
+    if (spaced) H = evenSides(H, S * 0.5, S * 1.15);
+    return (roads && gatedTrace(H, S, spaced, roads, roadW)) || MM.bastionTrace(H, S * 0.075, S * 0.24, 0.28);
+  }
+  // The same wall outline V, but with the bastions slid along it so every road comes in through a gate
+  // in a curtain, never through a bastion. Corners left without a bastion stay as plain bends, so the
+  // shape is kept. Returns null when no road crosses the wall (the trace is then exactly as before).
+  function gatedTrace(V, S, spaced, roads, roadW) {
+    const n = V.length, cum = [0];
+    for (let i = 0; i < n; i++) cum.push(cum[i] + Math.hypot(V[(i + 1) % n][0] - V[i][0], V[(i + 1) % n][1] - V[i][1]));
+    const L = cum[n], BW = S * 0.24, MINSP = S * 0.5, MAXSP = S * 1.25;
+    const sd = (a, b) => { const d = (((a - b) % L) + L) % L; return d > L / 2 ? d - L : d; };   // signed distance along the wall
+    const fwd = (a, b) => (((b - a) % L) + L) % L;
+    const at = (s) => {
+      s = ((s % L) + L) % L;
+      let i = 0;
+      while (i < n - 1 && cum[i + 1] < s) i++;
+      const a = V[i], b = V[(i + 1) % n], t = (s - cum[i]) / (cum[i + 1] - cum[i] || 1);
+      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    };
+    // gates: each needs clear wall either side, more for a wide road or one crossing at a slant
+    const G = [];
+    for (const rd of roads) {
+      const w = roadW * S * (rd.ref.w ?? 1);
+      for (let j = 0; j < rd.pts.length - 1; j++)
+        for (let i = 0; i < n; i++) {
+          const a = rd.pts[j], b = rd.pts[j + 1], c = V[i], d = V[(i + 1) % n], p = MM.segIntersect(a, b, c, d);
+          if (!p) continue;
+          const rx = b[0] - a[0], ry = b[1] - a[1], wx = d[0] - c[0], wy = d[1] - c[1];
+          const cot = Math.abs(rx * wx + ry * wy) / (Math.abs(rx * wy - ry * wx) || 1e-9);
+          G.push({ s: cum[i] + p.u * (cum[i + 1] - cum[i]), need: BW + w / 2 + S * 0.05 + Math.min(S * 0.3, S * 0.2 * cot) });
+        }
+    }
+    if (!G.length) return null;
+    const nearGate = (s) => G.some((g) => Math.abs(sd(s, g.s)) < g.need);
+    // 1. a bastion too near a gate slides away from it, to about mirror the bastion across the gate
+    let B = cum.slice(0, n).map((s) => ({ s, moved: false }));
+    for (let pass = 0; pass < 4; pass++)
+      for (const g of G)
+        for (let bi = 0; bi < B.length; bi++) {
+          const d = sd(B[bi].s, g.s);
+          if (Math.abs(d) >= g.need) continue;
+          let before = L / 2, after = L / 2;
+          B.forEach((o, k) => { if (k === bi) return; const e = sd(o.s, g.s); if (e < 0) before = Math.min(before, -e); else if (e > 0) after = Math.min(after, e); });
+          const dir = d > 0 || (d === 0 && after > before) ? 1 : -1, opp = dir > 0 ? before : after, own = dir > 0 ? after : before;
+          if (own - MINSP < g.need) { if (B.length > 4) { B.splice(bi, 1); bi--; } continue; }   // no room: merge into its neighbour
+          B[bi] = { s: g.s + dir * Math.max(g.need, Math.min(opp, own - MINSP)), moved: true };
+        }
+    const byS = () => B.sort((p, q) => ((p.s % L) + L) % L - (((q.s % L) + L) % L));
+    // 2. moved bastions that ended up crowded merge (never onto a gate)
+    for (let guard = 0; guard < 40 && B.length > 4; guard++) {
+      byS();
+      const i = B.findIndex((b, k) => { const c = B[(k + 1) % B.length]; return fwd(b.s, c.s) < MINSP && (b.moved || c.moved); });
+      if (i < 0) break;
+      const j = (i + 1) % B.length, a = B[i], b = B[j], mid = a.s + fwd(a.s, b.s) / 2;
+      if (!nearGate(mid)) { B[i] = { s: mid, moved: true }; B.splice(j, 1); }
+      else {
+        const ga = Math.min(...G.map((g) => Math.abs(sd(a.s, g.s)))), gb = Math.min(...G.map((g) => Math.abs(sd(b.s, g.s))));
+        B.splice(ga < gb ? i : j, 1);
+      }
+    }
+    // 3. a fill-area town keeps its even spacing: long empty stretches get a bastion, clear of the gates
+    if (spaced) {
+      byS();
+      const add = [];
+      B.forEach((a, i) => {
+        const gap = fwd(a.s, B[(i + 1) % B.length].s) || L;
+        if (gap <= MAXSP) return;
+        const k = Math.max(2, Math.round(gap / (S * 0.95)));
+        for (let j = 1; j < k; j++) {
+          let s = a.s + (gap * j) / k;
+          const g = G.find((g) => Math.abs(sd(s, g.s)) < g.need);
+          if (g) s = g.s + Math.sign(sd(s, g.s) || 1) * g.need;
+          if (!nearGate(s) && fwd(a.s, s) > MINSP * 0.8 && fwd(s, a.s + gap) > MINSP * 0.8) add.push({ s, moved: true });
+        }
+      });
+      B.push(...add);
+    }
+    byS();
+    // 4. vertices: the bastions, plus the outline's own corners away from them
+    const items = B.map((b) => ({ s: ((b.s % L) + L) % L, bastion: true }));
+    for (let i = 0; i < n; i++) if (B.every((b) => Math.abs(sd(b.s, cum[i])) > BW * 1.15)) items.push({ s: cum[i], bastion: false });
+    items.sort((p, q) => p.s - q.s);
+    const P = items.map((it) => at(it.s)), m = P.length, bs = items.filter((it) => it.bastion).map((it) => it.s);
+    let cx = 0, cy = 0;
+    for (const p of V) { cx += p[0]; cy += p[1]; }
+    cx /= n; cy /= n;
+    const fl = S * 0.075, sal = S * 0.24, out = [];
+    for (let i = 0; i < m; i++) {
+      const C = P[i];
+      if (!items[i].bastion) { out.push(C); continue; }
+      const k = bs.indexOf(items[i].s), gPrev = fwd(bs[(k - 1 + bs.length) % bs.length], items[i].s) || L, gNext = fwd(items[i].s, bs[(k + 1) % bs.length]) || L;
+      const side = (N, gap) => {
+        const L2 = Math.hypot(N[0] - C[0], N[1] - C[1]) || 1, ux = (N[0] - C[0]) / L2, uy = (N[1] - C[1]) / L2, w = Math.min(BW, gap * 0.28, L2 * 0.45);
+        const c = [C[0] + ux * w, C[1] + uy * w];
+        let ox = -uy, oy = ux;
+        if (ox * ((C[0] + N[0]) / 2 - cx) + oy * ((C[1] + N[1]) / 2 - cy) < 0) { ox = -ox; oy = -oy; }
+        return [c, [c[0] + ox * fl, c[1] + oy * fl]];
+      };
+      const [c1, f1] = side(P[(i - 1 + m) % m], gPrev), [c2, f2] = side(P[(i + 1) % m], gNext);
+      const dx = C[0] - cx, dy = C[1] - cy, dl = Math.hypot(dx, dy) || 1;
+      out.push(c1, f1, [C[0] + (dx / dl) * sal, C[1] + (dy / dl) * sal], f2, c2);
+    }
+    return out;
+  }
+  // merge sides shorter than min into their midpoint, then split sides longer than max into equal parts
+  function evenSides(V, min, max) {
+    V = V.map((p) => p.slice());
+    while (V.length > 4) {
+      let bi = -1, bl = min;
+      for (let i = 0; i < V.length; i++) { const a = V[i], b = V[(i + 1) % V.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < bl) { bl = L; bi = i; } }
+      if (bi < 0) break;
+      const j = (bi + 1) % V.length, a = V[bi], b = V[j];
+      V[bi] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      V.splice(j, 1);
+    }
+    const out = [];
+    V.forEach((a, i) => {
+      const b = V[(i + 1) % V.length], k = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / max));
+      for (let t = 0; t < k; t++) out.push([a[0] + ((b[0] - a[0]) * t) / k, a[1] + ((b[1] - a[1]) * t) / k]);
+    });
+    return out;
   }
 
   // A village's walls: its buildings, the wall kind and the outline the wall follows (map units).
@@ -1762,7 +2113,7 @@
     const S = doc.hexSize, { buildings, baseAng } = MM.townBuildings(town, doc, dense);
     const walls = buildings.length ? town.walls || (town.walled ? 'wall' : 'none') : 'none';
     const out = { buildings, baseAng, walls, poly: null };
-    if (walls === 'bastion') out.poly = townTrace(buildings, S);
+    if (walls === 'bastion') out.poly = townTrace(buildings, S, town.layout === 'fill', dense.roads, doc.style.roadWidth);
     if (walls === 'wall') out.poly = townCurtain(buildings, S);
     if (!out.poly) out.walls = walls === 'bastion' ? 'bastion' : 'none';
     return out;
@@ -1805,10 +2156,11 @@
       const { buildings, walls, poly } = townWalls(town, doc, dense);
       const col = townColor(town, st);
       const rnd = MM.rng((town.seed >>> 0) + 17);
-      if (walls === 'bastion') {
+      if (walls === 'bastion' && STONE_KINDS.has(town.rampart)) stoneRampart(ctx, doc, dense, poly, (town.seed >>> 0) + 101, town.rampart);
+      else if (walls === 'bastion') {
         // a stone rampart is the same hand-drawn work in greys, with the wall colour for the parapet
         const d = town.rampart === 'stone' ? Object.assign({}, doc, { style: Object.assign({}, st, { worksEarth: st.townRampart, worksColor: st.wallColor }) }) : doc;
-        handWork(ctx, d, dense, closedDense(townTrace(buildings, S), S * 0.04), true, { seed: (town.seed >>> 0) + 101, mid: 0.04, band: 0.12, inner: true, bridges: true });
+        handWork(ctx, d, dense, closedDense(poly, S * 0.04), true, { seed: (town.seed >>> 0) + 101, mid: 0.04, band: 0.12, inner: true, bridges: true });
       }
       if (walls === 'wall') drawCurtain(ctx, doc, dense, poly, (town.seed >>> 0) + 202);
       for (const b of buildings) {
@@ -2131,7 +2483,7 @@
 
   /* Pieces the ink look (render-ink.js) shares with this renderer. */
   MM._render = {
-    polyPath, closedDense, getFinish, townWalls, townColor, handWork, drawCurtain, townTrace,
+    polyPath, closedDense, getFinish, townWalls, townColor, handWork, drawCurtain, townTrace, townCurtain,
     drawWorks, drawForts, drawFortGrounds, drawGrid, drawMarkers,
   };
 })();

@@ -424,7 +424,9 @@
     const nearRoad = (x, y) => { let best = null; for (const rd of dense.roads) { const n = MM.nearestOnPath(rd.pts, x, y); if (n && (!best || n.d < best.d)) best = n; } return best && best.d < S * 0.6 ? best : null; };
     for (const town of doc.towns) {
       const tw = R.townWalls(town, doc, dense), plots = [];
-      tw.buildings.forEach((b, i) => plots.push(plotFor(b.x, b.y, b.w, b.h, b.ang, (town.seed >>> 0) + i * 31, nearRoad(b.x, b.y))));
+      // a fill-area town is one built-up block: a single olive ground round all its houses, not a plot per house
+      if (town.layout === 'fill') { const area = tw.buildings.length > 1 && R.townCurtain(tw.buildings, S); if (area) plots.push(area); }
+      else tw.buildings.forEach((b, i) => plots.push(plotFor(b.x, b.y, b.w, b.h, b.ang, (town.seed >>> 0) + i * 31, nearRoad(b.x, b.y))));
       out.push({ town, tw, plots, color: R.townColor(town, st) });
     }
     for (const h of doc.houses || []) {
@@ -685,7 +687,7 @@
     for (const t of towns) {
       if (!t.town) continue;
       const { buildings, walls, poly } = t.tw;
-      if (walls === 'bastion') R.handWork(ctx, inkDoc, dense, R.closedDense(R.townTrace(buildings, S), S * 0.04), true, { seed: (t.town.seed >>> 0) + 101, mid: 0.04, band: 0.12, inner: true, bridges: true });
+      if (walls === 'bastion') R.handWork(ctx, inkDoc, dense, R.closedDense(poly, S * 0.04), true, { seed: (t.town.seed >>> 0) + 101, mid: 0.04, band: 0.12, inner: true, bridges: true });
       if (walls === 'wall') R.drawCurtain(ctx, inkDoc, dense, poly, (t.town.seed >>> 0) + 202);
     }
     const roof = (c) => (c === st.townDark ? st.inkBuilding : c === st.townRed ? st.inkRoof : c);
