@@ -64,7 +64,13 @@ Implemented in `js/coverage.js` as planned. The files turned out to be classic l
 * COG reader in `js/coverage.js`: Range-read the header (IFD, tile offsets and byte counts), pick the overview level closest to the needed resolution (full 10 m for small maps), Range-read only the 1024² tiles it touches, inflate with `DecompressionStream('deflate')`, predictor 1 → raw uint8 class codes.
 * Resample by nearest neighbour into a class grid over the map. Check layer: ESA class colours, plus a legend with the % of the map each class covers.
 
-## Step 3: rivers and roads (OpenStreetMap via Overpass)
+## Step 3: rivers and roads (OpenStreetMap via Overpass): done
+Implemented in `js/osm.js`, with these findings:
+* The two named mirrors (kumi.systems, private.coffee) often answer 200 with an HTML "runtime error" page while their database is down, so an answer only counts when it parses as JSON.
+* The main server can answer 502 under load, so a busy answer (429/502/503/504) is asked again after 3 s and then 8 s. lz4.overpass-api.de and maps.mail.ru are extra fallbacks.
+* A Waterloo query took 33–45 s, so answers are cached in IndexedDB (`hexmap-atelier-geo`, the 30 newest).
+* Residential streets are left out at every scale. At 450 m a hex they were half of all the ways and are of no use.
+
 * One `out geom` query over the bbox, trying `overpass-api.de`, then `overpass.kumi.systems`, then `overpass.private.coffee`.
 * The filters depend on the scale: at about 450 m/hex, all waterways (river, stream, canal, ditch?) and highways down to track. At large scales (km per hex), only rivers and canals, and motorway/trunk/primary/secondary roads.
 * Check layer: the raw ways, coloured by type, with a legend.

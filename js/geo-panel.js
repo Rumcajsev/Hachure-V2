@@ -9,11 +9,11 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9 } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
-  for (const k of ['base', 'elev', 'cover', 'places']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
+  for (const k of ['base', 'elev', 'cover', 'osm', 'places']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
@@ -177,6 +177,15 @@
       legend: (g) => coverLegend(g),
       credit: 'Land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium (CC-BY 4.0), via Microsoft Planetary Computer.',
     },
+    osm: {
+      label: 'Rivers & roads', what: 'rivers and roads',
+      fetch: (doc, o) => MM.Osm.riversRoads(doc, o),
+      draw: (ctx, g, v) => drawOsm(ctx, g, v),
+      status: (g) => `${g.ways.length} ways from ${g.mirror}${g.cached ? ' (an earlier answer kept by this browser)' : ''}. At this scale: ${[...g.filter.waterway, ...g.filter.highway].map((t) => MM.Osm.TYPES[t].label.toLowerCase()).join(', ')}. Point at a line for its name.`,
+      hover: (g, x, y, v) => osmHover(g, x, y, v),
+      legend: (g) => osmLegend(g),
+      credit: 'Rivers and roads: © OpenStreetMap contributors (ODbL), via the Overpass API.',
+    },
     places: {
       label: 'Settlements', what: 'settlements',
       fetch: (doc, o) => MM.Places.settlements(doc, o),
@@ -198,7 +207,7 @@
     stop(name);
     const ac = new AbortController(), job = { done: 0, total: 0, ac };
     Object.assign(st, { key, grid: null, img: null, err: '', loading: job });
-    D.fetch(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateStatus(name); } })
+    D.fetch(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateStatus(name); }, onMirror: (h) => { job.host = h; updateStatus(name); } })
       .then((grid) => { if (st.loading === job) { st.grid = grid; st.img = D.image ? D.image(grid) : null; } })
       .catch((e) => { if (st.loading === job) { console.error(e); st.err = `Could not fetch ${D.what}: ${e.message}`; } })
       .finally(() => { if (st.loading === job) { st.loading = null; build(); api.drawView(); } });
@@ -214,7 +223,7 @@
     const st = state[name];
     if (!st.statusEl) return;
     const g = st.grid, j = st.loading;
-    st.statusEl.textContent = j ? `Loading ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
+    st.statusEl.textContent = j ? (j.host ? `Asking ${j.host} for ${DATA[name].what}… Overpass can take up to a minute.` : `Loading ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`)
       : st.err ? st.err
       : g ? DATA[name].status(g)
       : '';
@@ -270,6 +279,50 @@
     }
     cx.putImageData(im, 0, 0);
     return c;
+  }
+
+  /* Rivers and roads: the raw OSM ways, coloured and sized by type (MM.Osm.TYPES), a fixed width on screen.
+     Intermittent streams are dashed, tunnels faint. */
+  function drawOsm(ctx, g, v) {
+    const px = 1 / v.z, T = MM.Osm.TYPES, a = ctx.globalAlpha;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const w of g.ways) {
+      const t = T[w.type], dash = t.dash || (w.intermittent ? [4, 3] : null);
+      ctx.beginPath();
+      w.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+      ctx.globalAlpha = a * (w.tunnel ? 0.35 : 1);
+      ctx.setLineDash(dash ? dash.map((d) => d * px) : []);
+      if (w.bridge) { ctx.strokeStyle = '#1b1915'; ctx.lineWidth = (t.w + 2) * px; ctx.stroke(); }
+      ctx.strokeStyle = t.color; ctx.lineWidth = t.w * px; ctx.stroke();
+    }
+    ctx.setLineDash([]); ctx.globalAlpha = a;
+  }
+  // the way nearest the cursor, within a few pixels
+  function osmHover(g, x, y, v) {
+    let best = null, bd = 7 / v.z;
+    for (const w of g.ways) for (let i = 1; i < w.pts.length; i++) {
+      const [ax, ay] = w.pts[i - 1], [bx, by] = w.pts[i], dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+      const d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
+      if (d < bd) { bd = d; best = w; }
+    }
+    if (!best) return '';
+    const name = best.name ? best.name + (best.ref ? ` (${best.ref})` : '') : best.ref || 'no name';
+    const extra = [best.bridge && 'bridge', best.tunnel && 'tunnel', best.intermittent && 'intermittent'].filter(Boolean);
+    return `${name}: ${MM.Osm.TYPES[best.type].label.toLowerCase()}${extra.length ? ', ' + extra.join(', ') : ''}`;
+  }
+  function osmLegend(g) {
+    const { el } = api, box = el('div', { className: 'geoLegend' }), T = MM.Osm.TYPES;
+    for (const k in T) {
+      const st = g.stats[k];
+      if (!st) continue;
+      const r = el('div');
+      r.append(el('span', { className: 'sw line', style: `background:${T[k].color}` }), el('span', { textContent: T[k].label }),
+        el('span', { className: 'pct', textContent: `${st.km < 10 ? st.km.toFixed(1) : Math.round(st.km)} km` }));
+      box.append(r);
+    }
+    if (!box.childNodes.length) box.append(el('p', { className: 'help', textContent: 'No rivers or roads of these kinds on the map.' }));
+    return box;
   }
 
   /* Settlements: a dot per place, sized by population, coloured by kind (see MM.Places.GROUPS); a section of a place is
