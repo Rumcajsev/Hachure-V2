@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hex Map Atelier</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=Oswald:wght@400;500;600;700&family=Alegreya:ital,wght@0,400;0,500;0,700;1,400&family=Alegreya+SC:wght@500;700&family=IM+Fell+English+SC&family=Patrick+Hand+SC&family=Architects+Daughter&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">Hex Map Atelier</div>
+    <div class="group">
+      <button id="btnFile" class="menubtn" aria-haspopup="menu">File <span class="caret">▾</span></button>
+      <input type="file" id="fileInput" accept=".json,application/json" hidden>
+      <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp" hidden>
+    </div>
+    <div class="group">
+      <button id="btnUndo" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></svg></button>
+      <button id="btnRedo" class="icon" title="Redo (Ctrl+Y)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 000 11H13"/></svg></button>
+    </div>
+    <div class="spacer"></div>
+    <button id="btnHelp" class="icon round" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+    <button id="btnExport" class="primary" title="Export the sheet as a print-ready PNG or PDF">Export…</button>
+  </header>
+  <div id="helpPop" hidden></div>
+
+  <nav id="tools"></nav>
+
+  <main id="viewport">
+    <canvas id="view"></canvas>
+    <div id="hint"></div>
+    <div id="busy" hidden>Rendering…</div>
+    <div id="viewctl">
+      <span id="renderInfo"></span>
+      <select id="previewQ" title="Preview quality (export is always full quality)">
+        <option value="0.35">Draft</option>
+        <option value="0.5" selected>Normal</option>
+        <option value="0.75">Fine</option>
+        <option value="1">Full</option>
+      </select>
+      <button id="btnFit" class="icon" title="Fit map to window (F)" aria-label="Fit map"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    </div>
+  </main>
+
+  <aside id="panel">
+    <div id="tabs" role="tablist">
+      <button role="tab" data-tab="edit">Edit</button>
+      <button role="tab" data-tab="map">Map</button>
+      <button role="tab" data-tab="style">Style</button>
+    </div>
+    <div class="tab" id="tab-edit" role="tabpanel">
+      <section id="selection"></section>
+      <section id="toolOptions"></section>
+      <p id="editEmpty" class="help">Click something on the map to edit it, or pick a tool on the left.</p>
+    </div>
+    <div class="tab" id="tab-map" role="tabpanel">
+      <section><h3>Paper &amp; grid</h3><div id="mapForm"></div></section>
+      <section id="traceSection"><h3>Trace image</h3><div id="traceForm"></div></section>
+    </div>
+    <div class="tab" id="tab-style" role="tabpanel">
+      <div id="styleForm"></div>
+    </div>
+  </aside>
+</div>
+
+<dialog id="newDialog">
+  <h2>New map</h2>
+  <div id="newForm"></div>
+  <div class="btnrow end">
+    <button type="button" id="newCancel">Cancel</button>
+    <button type="button" id="newCreate" class="primary">Create map</button>
+  </div>
+  <p class="help">Your art style and colours are kept. You can undo this.</p>
+</dialog>
+
+<dialog id="exportDialog">
+  <h2>Export</h2>
+  <div class="row"><span>Format</span><div class="ctl"><select id="exportFormat">
+    <option value="pdf">PDF · page sized to the sheet</option>
+    <option value="png">PNG · image with DPI</option>
+  </select></div></div>
+  <div class="row"><span>Resolution</span><div class="ctl"><select id="exportScale"></select></div></div>
+  <p class="help" id="exportInfo"></p>
+  <div class="btnrow end">
+    <button type="button" id="exportCancel">Cancel</button>
+    <button type="button" id="exportGo" class="primary">Export</button>
+  </div>
+</dialog>
+
+<script src="js/util.js"></script>
+<script src="js/hex.js"></script>
+<script src="js/styles.js"></script>
+<script src="js/render.js"></script>
+<script src="js/render-ink.js"></script>
+<script src="js/trace.js"></script>
+<script src="js/generator.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

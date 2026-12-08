@@ -1,0 +1,1945 @@
+/* Map renderer.
+   Stage 1 (pixels, cached): paper wash, elevation, slopes, marsh tint and pools, forests, lakes.
+   Stage 2 (vector, map units): fields, marsh dashes and reeds, rivers, roads, bridges, fieldworks and forts, towns, grid, markers, labels.
+   Stage 3 (pixels): paper grain, speckles and vignette over everything. */
+(function () {
+  const MM = window.MM;
+  const { clamp01, smooth, hexToRgb } = MM;
+  const RAD = Math.PI / 180;
+
+  const terrainCache = new Map(); // k -> {gkey, pkey, hexes, waters, canvas}; canvas.fields: see renderTerrain
+  const FIELD_BUDGET = 512 * 1024 * 1024; // bytes of cached terrain fields (one preview size at a time)
+  const dotCache = new Map();
+  const grainCache = new Map();
+
+  /* ---------- noise helpers ---------- */
+  // ox, oy: window origin in full-image px (must be a multiple of step so samples line up with a full render)
+  function lowField(W, H, step, fn, ox = 0, oy = 0) {
+    const lw = Math.ceil(W / step) + 2, lh = Math.ceil(H / step) + 2, a = new Float32Array(lw * lh);
+    for (let j = 0; j < lh; j++) for (let i = 0; i < lw; i++) a[j * lw + i] = fn(ox + i * step, oy + j * step);
+    return { a, lw, lh, step };
+  }
+  // copy a w×h window at (ox, oy) out of a full-size W-wide array
+  function crop(src, W, ox, oy, w, h) {
+    if (ox === 0 && oy === 0 && w === W && src.length === w * h) return src;
+    const out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) out.set(src.subarray((oy + y) * W + ox, (oy + y) * W + ox + w), y * w);
+    return out;
+  }
+  function upsample(f, W, H) {
+    const out = new Float32Array(W * H), { a, lw, step } = f, inv = 1 / step;
+    for (let y = 0; y < H; y++) {
+      const fy = y * inv, y0 = fy | 0, ty = fy - y0, r0 = y0 * lw, r1 = r0 + lw;
+      for (let x = 0; x < W; x++) {
+        const fx = x * inv, x0 = fx | 0, tx = fx - x0;
+        const t = a[r0 + x0] + (a[r0 + x0 + 1] - a[r0 + x0]) * tx;
+        const b = a[r1 + x0] + (a[r1 + x0 + 1] - a[r1 + x0]) * tx;
+        out[y * W + x] = t + (b - t) * ty;
+      }
+    }
+    return out;
+  }
+
+  // paper grain: unit-variance-ish noise (fine tooth + medium mottling)
+  function getGrain(W, H, k, seed) {
+    const key = W + 'x' + H + ':' + seed;
+    if (grainCache.has(key)) return grainCache.get(key);
+    const N = W * H, rnd = MM.rng(seed * 7 + 99), g = new Float32Array(N);
+    for (let i = 0; i < N; i++) g[i] = rnd() - 0.5;
+    if (k >= 0.9) MM.blur(g, W, H, 1, 1);
+    let v = 0;
+    for (let i = 0; i < N; i += 7) v += g[i] * g[i];
+    const sd = Math.sqrt(v / (N / 7)) || 1;
+    const P = new MM.Perlin(seed + 5), f = 1 / (16 * k), P2 = new MM.Perlin(seed + 6), f2 = 1 / (55 * k);
+    const mott = upsample(lowField(W, H, Math.max(2, Math.round(4 * k)), (x, y) => P.fbm(x * f, y * f, 3) * 1.6 + P2.fbm(x * f2, y * f2, 2) * 1.2), W, H);
+    for (let i = 0; i < N; i++) g[i] = (g[i] / sd) * 0.6 + mott[i] * 1.1;
+    if (grainCache.size > 4) grainCache.clear();
+    grainCache.set(key, g);
+    return g;
+  }
+
+  // stipple texture: jittered dots, each with a random threshold & tone
+  function getDots(W, H, spacing, radius, seed) {
+    spacing = Math.max(1.3, spacing);
+    radius = Math.max(0.55, radius);
+    const key = [W, H, spacing.toFixed(2), radius.toFixed(2), seed].join(':');
+    if (dotCache.has(key)) return dotCache.get(key);
+    const N = W * H, thr = new Float32Array(N).fill(2), cov = new Float32Array(N), tone = new Float32Array(N);
+    const dcx = new Float32Array(N), dcy = new Float32Array(N); // centre of the dot covering each pixel
+    const rnd = MM.rng(seed * 131 + 7), rowH = spacing * 0.866;
+    for (let gy = -1; gy * rowH < H + spacing; gy++)
+      for (let gx = -1; gx * spacing < W + spacing; gx++) {
+        const cx = gx * spacing + (gy & 1 ? spacing / 2 : 0) + (rnd() - 0.5) * spacing * 0.55;
+        const cy = gy * rowH + (rnd() - 0.5) * spacing * 0.55;
+        const t = rnd(), tn = rnd(), rr = radius * (0.7 + rnd() * 0.6);
+        const x0 = Math.max(0, Math.floor(cx - rr - 1)), x1 = Math.min(W - 1, Math.ceil(cx + rr + 1));
+        const y0 = Math.max(0, Math.floor(cy - rr - 1)), y1 = Math.min(H - 1, Math.ceil(cy + rr + 1));
+        for (let y = y0; y <= y1; y++)
+          for (let x = x0; x <= x1; x++) {
+            const c = clamp01(rr + 0.5 - Math.hypot(x + 0.5 - cx, y + 0.5 - cy));
+            const i = y * W + x;
+            if (c > 0 && c > cov[i]) { cov[i] = c; thr[i] = t; tone[i] = tn; dcx[i] = cx; dcy[i] = cy; }
+          }
+      }
+    const d = { thr, cov, tone, cx: dcx, cy: dcy };
+    if (dotCache.size > 6) dotCache.clear();
+    dotCache.set(key, d);
+    return d;
+  }
+
+  /* ---------- hex masks → smoothed signed-distance fields ---------- */
+  // win: {ox, oy} window origin; with `always`, returns an (possibly empty) mask instead of null
+  function hexMask(doc, k, W, H, pred, win, always) {
+    const ox = win ? win.ox : 0, oy = win ? win.oy : 0;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#fff';
+    const s = doc.hexSize * k + 0.6;
+    let any = !!always;
+    for (const key in doc.hexes) {
+      if (!pred(doc.hexes[key])) continue;
+      const [q, r] = MM.Hex.parse(key);
+      const [cx, cy] = MM.Hex.center(q, r, doc);
+      const px = cx * k - ox, py = cy * k - oy;
+      if (px < -s || py < -s || px > W + s || py > H + s) continue;
+      any = true;
+      const pts = MM.Hex.corners(px, py, s, doc.orient);
+      g.beginPath();
+      pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+      g.closePath();
+      g.fill();
+    }
+    if (!any) return null;
+    const d = g.getImageData(0, 0, W, H).data, a = new Float32Array(W * H);
+    for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
+    return a;
+  }
+
+  // blur (rounds hex corners), warp (organic wobble), then signed distance in px (+ inside)
+  // post(F): optional last change to the warped field before the distance pass (river lines stay crisp)
+  function buildField(mask, W, H, blurR, wx, wy, warp, post) {
+    const N = W * H;
+    if (blurR >= 1) MM.blur(mask, W, H, blurR, 3);
+    let F = mask;
+    if (warp > 0.3) {
+      F = new Float32Array(N);
+      for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) F[i] = MM.bilinear(mask, W, H, x + wx[i] * warp, y + wy[i] * warp);
+    }
+    if (post) post(F);
+    const inside = new Uint8Array(N), outside = new Uint8Array(N);
+    for (let i = 0; i < N; i++) { if (F[i] >= 0.5) inside[i] = 1; else outside[i] = 1; }
+    const dOut = MM.edt(inside, W, H), dIn = MM.edt(outside, W, H);
+    const D = new Float32Array(N);
+    for (let y = 0, i = 0; y < H; y++)
+      for (let x = 0; x < W; x++, i++) {
+        let d = inside[i] ? dIn[i] - 0.5 : -(dOut[i] - 0.5);
+        if (d > -1.5 && d < 1.5) { // sub-pixel refinement from the field gradient
+          const gx = (F[x < W - 1 ? i + 1 : i] - F[x > 0 ? i - 1 : i]) * 0.5;
+          const gy = (F[y < H - 1 ? i + W : i] - F[y > 0 ? i - W : i]) * 0.5;
+          const gl = Math.hypot(gx, gy);
+          if (gl > 1e-4) d = Math.max(-1.5, Math.min(1.5, (F[i] - 0.5) / gl));
+        }
+        D[i] = d;
+      }
+    return { D };
+  }
+
+  /* ---------- water: lakes (hexes), big rivers (outlines), islands and river lines in one field ---------- */
+  // closed Catmull-Rom outline through the corners, points about `step` apart
+  MM.closedSmooth = function (P, step) {
+    const n = P.length, out = [];
+    if (n < 3) return P.slice();
+    for (let i = 0; i < n; i++) {
+      const p0 = P[(i - 1 + n) % n], p1 = P[i], p2 = P[(i + 1) % n], p3 = P[(i + 2) % n];
+      const segs = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / step));
+      for (let s = 0; s < segs; s++) {
+        const t = s / segs, t2 = t * t, t3 = t2 * t;
+        const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+        out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+      }
+    }
+    return out;
+  };
+  MM.hasWaterLines = (doc) => doc.rivers.some((r) => r.pts.length >= 2) || (doc.bigRivers || []).some((b) => !b.island && b.pts.length >= 3);
+
+  // draws shapes (map units) into a window-sized alpha mask
+  function shapeMask(W, H, k, win, draw) {
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.setTransform(k, 0, 0, k, -win.ox, -win.oy);
+    g.fillStyle = g.strokeStyle = '#fff';
+    g.lineCap = g.lineJoin = 'round';
+    if (!draw(g)) return null;
+    const d = g.getImageData(0, 0, W, H).data, a = new Float32Array(W * H);
+    for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
+    return a;
+  }
+
+  // big-river outlines join the (already blurred) lake mask; island outlines cut it
+  function addWaterShapes(doc, k, W, H, win, F) {
+    const list = (doc.bigRivers || []).filter((b) => b.pts.length >= 3);
+    if (!list.length) return;
+    const step = doc.hexSize * 0.05, br = Math.round(doc.hexSize * k * 0.05);
+    const layer = (island) => shapeMask(W, H, k, win, (g) => {
+      let any = false;
+      for (const b of list) {
+        if (!!b.island !== island) continue;
+        polyPath(g, MM.closedSmooth(b.pts, step));
+        g.closePath(); g.fill(); any = true;
+      }
+      return any;
+    });
+    const pm = layer(false), im = layer(true);
+    if (pm) { if (br >= 1) MM.blur(pm, W, H, br, 2); for (let i = 0; i < F.length; i++) if (pm[i] > F[i]) F[i] = pm[i]; }
+    if (im) { if (br >= 1) MM.blur(im, W, H, br, 2); for (let i = 0; i < F.length; i++) F[i] = Math.min(F[i], 1 - im[i]); }
+  }
+
+  // river lines: crisp, not warped, so they stay where they are drawn
+  function addRiverLines(doc, k, W, H, win, F) {
+    const rivers = MM.densePaths(doc).rivers;
+    if (!rivers.length) return;
+    const m = shapeMask(W, H, k, win, (g) => {
+      for (const rv of rivers) {
+        const p = rv.pts, ws = rv.widths;
+        for (let i = 0; i < p.length - 1; i++) {
+          const lw = (ws[i] + ws[i + 1]) / 2;
+          if (lw * k < 0.3) continue;
+          g.lineWidth = lw;
+          g.beginPath(); g.moveTo(p[i][0], p[i][1]); g.lineTo(p[i + 1][0], p[i + 1][1]); g.stroke();
+        }
+      }
+      return true;
+    });
+    for (let i = 0; i < F.length; i++) if (m[i] > F[i]) F[i] = m[i];
+  }
+
+  // distance in px from the nearest road edge (window-sized), or null when there are no roads
+  function roadEdgeDist(doc, k, W, H, win) {
+    const roads = MM.densePaths(doc).roads;
+    if (!roads.length) return null;
+    const rw = doc.style.roadWidth * doc.hexSize;
+    const m = shapeMask(W, H, k, win, (g) => {
+      for (const rd of roads) { g.lineWidth = rw * (rd.ref.w ?? 1); polyPath(g, rd.pts); g.stroke(); }
+      return true;
+    });
+    const on = new Uint8Array(W * H);
+    for (let i = 0; i < on.length; i++) on[i] = m[i] >= 0.5 ? 1 : 0;
+    return MM.edt(on, W, H);
+  }
+
+  /* ---------- stage 1: terrain pixels ---------- */
+  // Which fields exist. A field that appears or disappears only changes pixels near the edited hexes, so a patch
+  // stays valid; marsh is the exception (its full-size field feeds the stage-2 marsh ink), so it forces a full render.
+  function terrainSig(doc) {
+    let maxE = 0, f = 0, w = 0, m = 0;
+    for (const key in doc.hexes) {
+      const h = doc.hexes[key];
+      maxE = Math.max(maxE, h.e | 0);
+      if (h.t === 'forest') f = 1; else if (h.t === 'water') w = 1; else if (h.t === 'marsh') m = 1;
+    }
+    // water also exists when there are river lines or big-river outlines (they share the lake field)
+    return { maxE: Math.min(maxE, doc.style.levels.length - 1), forest: f, water: w || (MM.hasWaterLines(doc) ? 2 : 0), marsh: m };
+  }
+
+  // How far (px) a hex edit can reach: `spread` = how far blur + warp move the mask edge,
+  // `reach` = the distance beyond which every use of a distance field has flattened out.
+  function terrainReach(st, S, k) {
+    const blurR = Math.round(Math.max(st.levelSmooth, st.forestSmooth, st.waterSmooth, st.marshSmooth) * S * 0.5);
+    const warp = Math.max(st.levelWarp, st.forestWarp, st.waterWarp, st.marshWarp) * S * 1.4;
+    const rough = st.edgeRough * Math.max(0.5, k);
+    const spread = 3 * blurR + warp + 4;
+    const reach = Math.max(st.slopeWidth * S, S * 0.75, 4 * k + 3) + rough * 6 + 4;
+    return spread + reach;
+  }
+
+  // base + dirty: re-render only the dirty box (map units) into the cached terrain canvas `base`.
+  // reuse: the full-size fields of an earlier full render with the same geometry (see terrainKeys); only the
+  // pixels are painted again, which is all a colour or strength change needs.
+  function renderTerrain(doc, k, base, dirty, reuse) {
+    const st = doc.style, W = Math.max(1, Math.round(doc.width * k)), H = Math.max(1, Math.round(doc.height * k));
+    const S = doc.hexSize * k, seed = doc.seed | 0;
+    const P = [0, 1, 2, 3].map((i) => new MM.Perlin(seed * 31 + i * 977 + 11));
+    const step = Math.max(2, Math.round(5 * k)), pstep = Math.max(2, Math.round(2 * k)), al = step * pstep;
+    // dirty rect (dx0..dx1, dy0..dy1) is what gets written; the work window (ox, oy, w, h) adds a margin so the
+    // blurred / warped / distance fields inside the dirty rect come out exactly as in a full render
+    let ox = 0, oy = 0, w = W, h = H, dx0 = 0, dy0 = 0, dx1 = W, dy1 = H;
+    const part = !!(base && dirty);
+    if (part) {
+      const M = terrainReach(st, S, k), hexR = S * 1.2 + 2;
+      dx0 = Math.max(0, Math.floor(dirty.x0 * k - hexR - M)); dx1 = Math.min(W, Math.ceil(dirty.x1 * k + hexR + M));
+      dy0 = Math.max(0, Math.floor(dirty.y0 * k - hexR - M)); dy1 = Math.min(H, Math.ceil(dirty.y1 * k + hexR + M));
+      ox = Math.max(0, Math.floor((dx0 - M) / al) * al); oy = Math.max(0, Math.floor((dy0 - M) / al) * al);
+      w = Math.min(W, Math.ceil(dx1 + M)) - ox; h = Math.min(H, Math.ceil(dy1 + M)) - oy;
+    }
+    const N = w * h, win = { ox, oy };
+    const grain = crop(getGrain(W, H, k, seed), W, ox, oy, w, h);
+    const fields = (!part && reuse) || buildFields();
+    const { washA, washB, lev, forest, water, marsh, pool, roadD } = fields;
+
+    // everything here depends only on the hexes, paths, seed and the TERRAIN_GEOM style keys
+    function buildFields() {
+      const wf = 1 / (st.washScale * k), ff = 1 / (S * 1.25);
+      const washA = upsample(lowField(w, h, step, (x, y) => P[0].fbm(x * wf, y * wf, 5), ox, oy), w, h);
+      const washB = upsample(lowField(w, h, step, (x, y) => P[1].fbm(x * wf * 1.9 + 5.2, y * wf * 1.9 + 1.3, 4), ox, oy), w, h);
+      const wx = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * ff, y * ff, 3) * 1.4, ox, oy), w, h);
+      const wy = upsample(lowField(w, h, step, (x, y) => P[3].fbm(x * ff, y * ff, 3) * 1.4, ox, oy), w, h);
+
+      const sig = terrainSig(doc);
+      // in a partial render a field that exists anywhere on the map is built even if this window holds none of it
+      const mask = (pred, exists) => (exists ? hexMask(doc, k, w, h, pred, win, part) : null);
+      const lev = [];
+      for (let L = 1; L <= sig.maxE; L++) {
+        const m = mask((hx) => (hx.e | 0) >= L, true);
+        lev.push(m ? buildField(m, w, h, st.levelSmooth * S * 0.5, wx, wy, st.levelWarp * S) : null);
+      }
+      const fm = mask((hx) => hx.t === 'forest', sig.forest);
+      const forest = fm ? buildField(fm, w, h, st.forestSmooth * S * 0.5, wx, wy, st.forestWarp * S) : null;
+      // lakes are blurred hexes; big-river outlines and islands go in after that blur, river lines after the warp
+      let water = null;
+      if (sig.water) {
+        const wm = hexMask(doc, k, w, h, (hx) => hx.t === 'water', win, true);
+        const br = st.waterSmooth * S * 0.5;
+        if (br >= 1) MM.blur(wm, w, h, br, 3);
+        addWaterShapes(doc, k, w, h, win, wm);
+        water = buildField(wm, w, h, 0, wy, wx, st.waterWarp * S, (F) => addRiverLines(doc, k, w, h, win, F));
+      }
+      const mm = mask((hx) => hx.t === 'marsh', sig.marsh);
+      const marsh = mm ? buildField(mm, w, h, st.marshSmooth * S * 0.5, wx, wy, st.marshWarp * S) : null;
+      // marsh pools: a few wide, flat noise blobs kept away from the marsh edge. Stored as a signed distance (px)
+      // to the pool bank, > 0 = water, so they can be shaded exactly like lakes.
+      let pool = null;
+      if (marsh && st.marshPools > 0) {
+        const PP = new MM.Perlin(seed * 53 + 4421), pf = 1 / (S * 1.25), thr = 0.33 - st.marshPools * 0.3;
+        const pn = upsample(lowField(w, h, pstep, (x, y) => PP.fbm(x * pf, y * pf * 1.7, 3), ox, oy), w, h);
+        const pv = new Float32Array(N);
+        for (let i = 0; i < N; i++) pv[i] = pn[i] - thr - (1 - smooth(S * 0.15, S * 0.5, marsh.D[i])) * 0.3;
+        // value / slope = distance to the zero line (good near the bank, which is all that matters)
+        pool = new Float32Array(N);
+        for (let y = 0, i = 0; y < h; y++)
+          for (let x = 0; x < w; x++, i++) {
+            const gx = pv[i + (x < w - 1 ? 1 : 0)] - pv[i - (x > 0 ? 1 : 0)], gy = pv[i + (y < h - 1 ? w : 0)] - pv[i - (y > 0 ? w : 0)];
+            pool[i] = Math.max(-S, Math.min(S, pv[i] / Math.max(1e-5, Math.hypot(gx, gy) * 0.5)));
+          }
+      }
+
+      // road verges: distance (px) from the nearest road edge, so woods and marsh keep clear of roads
+      const roadD = (forest || marsh) ? roadEdgeDist(doc, k, w, h, win) : null;
+      return { washA, washB, lev, forest, water, marsh, pool, roadD };
+    }
+
+    const clr = (st.roadClearance ?? 0.06) * S, fR = st.forestDotSize * S;
+    const verge = (i) => (roadD ? smooth(clr * 0.35, clr * 1.1 + 0.5, roadD[i]) : 1);
+    const treeOk = (i) => { // whole trees: judged at the dot's centre, canopy included
+      if (!roadD) return 1;
+      const x = Math.min(w - 1, Math.max(0, Math.round(fDots.cx[i] - ox))), y = Math.min(h - 1, Math.max(0, Math.round(fDots.cy[i] - oy)));
+      return smooth(clr + fR * 0.6, clr + fR * 1.5 + 0.5, roadD[y * w + x]);
+    };
+    const dots = (d, c) => ({ thr: crop(d.thr, W, ox, oy, w, h), cov: crop(d.cov, W, ox, oy, w, h), tone: crop(d.tone, W, ox, oy, w, h),
+      cx: c ? crop(d.cx, W, ox, oy, w, h) : null, cy: c ? crop(d.cy, W, ox, oy, w, h) : null });
+    const sDots = lev.length ? dots(getDots(W, H, st.slopeDotSpacing * S, st.slopeDotSize * S, 1)) : null;
+    const fDots = forest ? dots(getDots(W, H, st.forestDotSpacing * S, st.forestDotSize * S, 2), true) : null;
+
+    const levC = st.levels.map(hexToRgb), pw1 = hexToRgb(st.wash[0]), pw2 = hexToRgb(st.wash[1]);
+    const slopeC = hexToRgb(st.slopeColor);
+    const mTint = hexToRgb(st.marshTint);
+    const fc0 = hexToRgb(st.forestColors[0]), fc1 = hexToRgb(st.forestColors[1]), fTint = hexToRgb(st.forestTint);
+    const waC = hexToRgb(st.waterColor), waE = hexToRgb(st.waterEdge);
+    const aaW = Math.max(0.8, 0.9 * k);
+    const sw = st.slopeWidth * S, rough = st.edgeRough * Math.max(0.5, k);
+
+    const dw = dx1 - dx0, img = new ImageData(dw, dy1 - dy0), o = img.data;
+    // woods also go into a see-through layer, so stage 2 can lay them back over field parcels
+    // (water too: rivers and lakes sit over the fields)
+    const ovImg = forest || water || pool ? new ImageData(dw, dy1 - dy0) : null, ov = ovImg && ovImg.data;
+    let r, g, b;
+    const mix = (c, t) => { r += (c[0] - r) * t; g += (c[1] - g) * t; b += (c[2] - b) * t; };
+    // water look shared by lakes, rivers and marsh pools: an even colour with a soft edge and the faintest touch of
+    // the bank colour along it. d = signed distance (px) to the bank, > 0 in the water; ga, wa = paper grain and
+    // wash at this pixel. Mixes into r, g, b; returns [coverage, water coverage].
+    const shadeWater = (d, ga, wa) => {
+      let A = 0;
+      const wA = clamp01(d / (aaW * 2.2) + 0.5);
+      if (wA > 0) {
+        const tex = 1 + ga * 0.05 + wa * 0.18, dp = Math.max(d, 0);
+        const e = Math.exp(-dp / (S * 0.05)) * 0.1;
+        const cr = (waC[0] + (waE[0] - waC[0]) * e) * tex, cg = (waC[1] + (waE[1] - waC[1]) * e) * tex, cb = (waC[2] + (waE[2] - waC[2]) * e) * tex;
+        mix([cr, cg, cb], wA * 0.96);
+        A = Math.max(A, wA * 0.96);
+      }
+      return [A, wA];
+    };
+
+    for (let y = dy0, p = 0; y < dy1; y++)
+      for (let x = dx0, i = (y - oy) * w + (dx0 - ox); x < dx1; x++, i++, p += 4) {
+        const ga = grain[i], wa = washA[i], wb = washB[i], ro = ga * rough;
+        r = levC[0][0]; g = levC[0][1]; b = levC[0][2];
+        // elevation colour ramp
+        for (let l = 0; l < lev.length; l++) {
+          const f = lev[l];
+          if (!f) continue;
+          const a = clamp01((f.D[i] + ro) / aaW + 0.5);
+          if (a > 0) mix(levC[l + 1], a);
+        }
+        // watercolour washes
+        mix(pw1, smooth(-0.3, 0.5, wa) * st.washAmount);
+        mix(pw2, smooth(-0.1, 0.5, wb) * st.washAmount * 0.8);
+        let lum = 1 + (wa * 0.6 - wb * 0.3) * st.washLum;
+        if (st.bloom > 0) lum -= (Math.exp(-((wa - 0.08) ** 2) / 0.0010) + 0.7 * Math.exp(-((wb + 0.05) ** 2) / 0.0008)) * st.bloom * 0.07;
+        r *= lum; g *= lum; b *= lum;
+
+        // slopes: stippled hachure band on the downhill side of each contour
+        for (let l = 0; l < lev.length; l++) {
+          const f = lev[l];
+          if (!f) continue;
+          const d = f.D[i] + ro * 0.6;
+          if (d < 0.5 && d > -sw) {
+            const t = 1 + Math.min(d, 0) / sw;
+            const dens = Math.pow(t, st.slopeFalloff) * st.slopeDensity;
+            mix(slopeC, dens * 0.22);
+            if (sDots.thr[i] < dens) mix(slopeC, sDots.cov[i] * 0.85);
+          }
+        }
+
+        // marsh: a clear under-wash (the slider's 0..1 reaches a full-strength wash) and a few pools that
+        // look just like lakes
+        const vg = marsh ? verge(i) : 1;
+        if (marsh) {
+          const d = marsh.D[i] + ro;
+          if (d > -S * 0.2) mix(mTint, smooth(-S * 0.1, S * 0.2, d) * Math.min(1, st.marshTintAmt * 1.9) * vg);
+        }
+        // from here on, water: what it adds also goes into the see-through layer laid over field parcels
+        const r0 = r, g0 = g, b0 = b;
+        let A = 0, wA = 0;
+        if (marsh) {
+          if (pool && vg > 0) {
+            const pd = pool[i] + ro - (1 - vg) * S * 0.3;
+            if (pd > -4 * k - 3) A = shadeWater(pd, ga, wa)[0];
+          }
+        }
+
+        // water: lakes, big rivers and river lines
+        if (water) {
+          const s = shadeWater(water.D[i] + ro, ga, wa);
+          A = Math.max(A, s[0]); wA = s[1];
+        }
+
+        // forests
+        if (forest) {
+          const d = forest.D[i] + ro;
+          if (d > -S * 0.3 && wA < 1) {
+            // no woods on water: a wood painted under a river or lake only shows on its islands and banks
+            const dry = 1 - wA, cov = smooth(-S * 0.15, S * 0.2, d) * dry * verge(i), t1 = cov * st.forestTintAmt;
+            let t2 = 0;
+            mix(fTint, t1);
+            const dens = st.forestDensity * smooth(-S * 0.07, S * 0.12, d) * dry * treeOk(i);
+            if (dens > 0 && fDots.thr[i] < dens) {
+              const sel = clamp01(0.5 + wb * 2.2 + (fDots.tone[i] - 0.5) * 0.7);
+              t2 = fDots.cov[i] * 0.9;
+              mix([fc0[0] + (fc1[0] - fc0[0]) * sel, fc0[1] + (fc1[1] - fc0[1]) * sel, fc0[2] + (fc1[2] - fc0[2]) * sel], t2);
+            }
+            // overlay: opaque inside the wood (hides fields), blending to the wood's own edge falloff outside it
+            A = Math.max(1 - (1 - A) * (1 - t1) * (1 - t2), cov);
+          }
+        }
+        if (A > 0.002) {
+          ov[p] = ((r - r0 * (1 - A)) / A) * 255; ov[p + 1] = ((g - g0 * (1 - A)) / A) * 255; ov[p + 2] = ((b - b0 * (1 - A)) / A) * 255; ov[p + 3] = A * 255;
+        }
+
+        o[p] = r * 255; o[p + 1] = g * 255; o[p + 2] = b * 255; o[p + 3] = 255;
+      }
+
+    if (part) {
+      base.getContext('2d').putImageData(img, dx0, dy0);
+      if (base.woods || ovImg) {
+        if (!base.woods) { base.woods = document.createElement('canvas'); base.woods.width = W; base.woods.height = H; }
+        const wc = base.woods.getContext('2d');
+        if (ovImg) wc.putImageData(ovImg, dx0, dy0); else wc.clearRect(dx0, dy0, dw, dy1 - dy0);
+      }
+      // keep the full-size marsh field (used by the marsh ink in stage 2) in step
+      if (marsh && base.marsh) {
+        const bm = base.marsh;
+        for (let y = dy0; y < dy1; y++) {
+          const s = (y - oy) * w + (dx0 - ox), t = y * W + dx0;
+          bm.D.set(marsh.D.subarray(s, s + dw), t);
+          if (pool && bm.pool) bm.pool.set(pool.subarray(s, s + dw), t);
+        }
+      }
+      // and the water field (flow streaks follow it)
+      if (water && base.water) {
+        for (let y = dy0; y < dy1; y++) { const s = (y - oy) * w + (dx0 - ox); base.water.D.set(water.D.subarray(s, s + dw), y * W + dx0); }
+      }
+      // and the cached full-size fields, so a later repaint (colour change) sees this edit. A field that
+      // came or went with the edit can't be patched in: drop the cache and let the next repaint rebuild it.
+      const bf = base.fields;
+      if (bf) {
+        const pairs = [[bf.forest, forest], [bf.water, water], [bf.marsh, marsh], [bf.pool, pool], [bf.roadD, roadD]]
+          .map(([a, b]) => [a && (a.D || a), b && (b.D || b)]);
+        if (bf.lev.length !== lev.length) base.fields = null;
+        else lev.forEach((f, i) => pairs.push([bf.lev[i] && bf.lev[i].D, f && f.D]));
+        if (base.fields && pairs.some(([a, b]) => !a !== !b)) base.fields = null;
+        if (base.fields)
+          for (const [a, b] of pairs) {
+            if (!a || a === b) continue;
+            for (let y = dy0; y < dy1; y++) a.set(b.subarray((y - oy) * w + (dx0 - ox), (y - oy) * w + (dx0 - ox) + dw), y * W + dx0);
+          }
+      }
+      return base;
+    }
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    c.getContext('2d').putImageData(img, 0, 0);
+    if (ovImg) {
+      c.woods = document.createElement('canvas');
+      c.woods.width = W; c.woods.height = H;
+      c.woods.getContext('2d').putImageData(ovImg, 0, 0);
+    }
+    if (marsh) c.marsh = { D: marsh.D, pool, W, H, k };
+    if (water) c.water = { D: water.D, W, H, k };
+    // keep the fields for repaints, unless they would take too much memory (the large preview sizes)
+    const arrays = 2 + lev.filter(Boolean).length + [forest, water, marsh, pool, roadD].filter(Boolean).length;
+    if (W * H * 4 * arrays <= FIELD_BUDGET) c.fields = fields;
+    return c;
+  }
+
+  /* ---------- geometry shared by renderer and editor ---------- */
+  /* River size: width in hex widths (flat side to flat side) plus a taper at either end.
+     Maps saved before sizes had start/end width factors w0/w1 times style.riverWidth (hex radii). */
+  MM.RIVER_SIZES = [[0.15, 'Brook'], [0.3, 'Stream'], [0.55, 'River'], [1.1, 'Broad river']];
+  MM.riverSize = function (r, st) {
+    if (r.size != null) return { size: r.size, taperStart: !!r.taperStart, taperEnd: !!r.taperEnd };
+    const w0 = r.w0 ?? 1, w1 = r.w1 ?? 1, m = Math.max(w0, w1, 0.01);
+    return { size: +((m * (st.riverWidth ?? 0.48)) / Math.sqrt(3)).toFixed(3), taperStart: w0 < m * 0.35, taperEnd: w1 < m * 0.35 };
+  };
+  // convert an old river in place
+  MM.migrateRiver = function (r, st) {
+    if (r.size != null) return r;
+    Object.assign(r, MM.riverSize(r, st));
+    delete r.w0; delete r.w1;
+    return r;
+  };
+
+  MM.densePaths = function (doc) {
+    const S = doc.hexSize, step = S * 0.06;
+    const roads = doc.roads.filter((r) => r.pts.length >= 2).map((r) => ({ ref: r, pts: MM.smoothPath(r.pts, step) }));
+    const rivers = doc.rivers.filter((r) => r.pts.length >= 2).map((r) => {
+      const pts = MM.smoothPath(r.pts, step), cum = MM.cumLen(pts), tot = cum[cum.length - 1] || 1;
+      const rs = MM.riverSize(r, doc.style), full = rs.size * Math.sqrt(3) * S;
+      // a taper narrows the river over about two hexes at that end (a source, or a backwater's dead end)
+      const L = Math.min(S * 3.5, tot * 0.45), f = (c) => Math.pow(Math.min(1, c / L), 0.75);
+      const widths = cum.map((c) => full * (rs.taperStart ? f(c) : 1) * (rs.taperEnd ? f(tot - c) : 1));
+      return { ref: r, pts, widths };
+    });
+    for (const rd of roads) rd.cum = MM.cumLen(rd.pts);
+    const works = (doc.works || []).filter((w) => w.pts.length >= 2).map((w) => ({ ref: w, pts: w.smooth ? MM.smoothPath(w.pts, step) : MM.densify(w.pts, step) }));
+    return { roads, rivers, works };
+  };
+
+  MM.townBuildings = function (town, doc, dense) {
+    const S = doc.hexSize, st = doc.style, rnd = MM.rng(town.seed >>> 0);
+    const roadW = st.roadWidth * S;
+    let best = null, bestRoad = null;
+    for (const rd of dense.roads) {
+      const n = MM.nearestOnPath(rd.pts, town.x, town.y);
+      if (n && (!best || n.d < best.d)) { best = n; bestRoad = rd; }
+    }
+    const along = best && best.d < S * 0.45;
+    const baseAng = along ? best.ang : ((town.angle ?? MM.hashStr(town.id || 'x') % 180) * RAD);
+    const count = town.count ?? 6, spread = (town.spread ?? 1) * S, out = [];
+    const sc = (town.bsize ?? 1) * (st.buildingScale ?? 1);
+    for (let t = 0; t < count * 14 && out.length < count; t++) {
+      const w = S * (0.16 + rnd() * 0.18) * sc, h = S * (0.11 + rnd() * 0.08) * sc;
+      let x, y, ang;
+      if (along && rnd() < 0.85) {
+        const p = MM.walkPath(bestRoad.pts, bestRoad.cum, best.idx, best.t, (rnd() * 2 - 1) * spread * 0.42);
+        const side = rnd() < 0.5 ? -1 : 1, off = roadW / 2 + S * 0.03 + h / 2 + rnd() * S * 0.05;
+        x = p.x - Math.sin(p.ang) * off * side; y = p.y + Math.cos(p.ang) * off * side;
+        ang = p.ang + (rnd() - 0.5) * 0.35;
+      } else {
+        const a = rnd() * Math.PI * 2, rr = Math.sqrt(rnd()) * spread * 0.38;
+        x = town.x + Math.cos(a) * rr; y = town.y + Math.sin(a) * rr;
+        ang = baseAng + (rnd() < 0.3 ? Math.PI / 2 : 0) + (rnd() - 0.5) * 0.35;
+      }
+      const R = Math.max(w, h);
+      if (out.some((b) => Math.hypot(b.x - x, b.y - y) < (Math.max(b.w, b.h) + R) * 0.46)) continue;
+      let onRoad = false;
+      for (const rd of dense.roads) { const n = MM.nearestOnPath(rd.pts, x, y); if (n.d < roadW / 2 + Math.min(w, h) * 0.5) { onRoad = true; break; } }
+      if (onRoad) continue;
+      const L = rnd() < 0.22 ? { dx: (rnd() < 0.5 ? -1 : 1) * w * 0.32, dy: h * 0.75, w: w * 0.34, h: h * 0.7 } : null;
+      out.push({ x, y, w, h, ang, L });
+    }
+    return { buildings: out, baseAng };
+  };
+
+  // Lone building (doc.houses): stored where it was placed; within ~half a hex of a road it sits on the road
+  // edge on that side and turns with the road (rot is then an offset). Returns its pose and the rectangles
+  // of its shape in local units (x along the road, +y away from it).
+  MM.housePlace = function (h, doc, dense) {
+    const S = doc.hexSize, st = doc.style, sc = (h.size ?? 1) * (st.buildingScale ?? 1);
+    const w = S * 0.24 * sc, hh = S * 0.15 * sc, roadW = st.roadWidth * S, rot = (h.rot || 0) * RAD;
+    let best = null;
+    for (const rd of dense.roads) { const n = MM.nearestOnPath(rd.pts, h.x, h.y); if (n && (!best || n.d < best.d)) best = n; }
+    let x = h.x, y = h.y, ang = rot, flip = 1;
+    if (best && best.d < S * 0.45) {
+      const nx = -Math.sin(best.ang), ny = Math.cos(best.ang);
+      flip = (h.x - best.x) * nx + (h.y - best.y) * ny < 0 ? -1 : 1;
+      const across = h.shape === 'U' ? hh * 0.35 : hh / 2;
+      const off = roadW / 2 + S * 0.03 + across;
+      x = best.x + nx * off * flip; y = best.y + ny * off * flip; ang = best.ang + rot;
+    }
+    let rects;
+    if (h.shape === 'pair') { const a = w * 0.55; rects = [[-a - S * 0.02, -hh / 2, a, hh * 0.9], [S * 0.02, -hh / 2, a * 0.85, hh * 0.8]]; }
+    else if (h.shape === 'L') rects = [[-w / 2, -hh / 2, w, hh], [w / 2 - hh * 0.8, hh / 2 - 0.5, hh * 0.8, w * 0.45]];
+    else if (h.shape === 'U') { const W = w * 1.2, t = hh * 0.7; rects = [[-W / 2, -hh / 2, W, t], [-W / 2, -hh / 2 + t - 0.5, t, W * 0.55], [W / 2 - t, -hh / 2 + t - 0.5, t, W * 0.55]]; }
+    else rects = [[-w / 2, -hh / 2, w, hh]];
+    return { x, y, ang, flip, rects, r: Math.max(w, hh) * (h.shape === 'U' ? 0.75 : 0.6) };
+  };
+
+  /* Water test in map units, from the same shapes the water field is built from: river lines (within half
+     their width), big-river outlines minus islands, and lake hexes. Close enough to the painted edge for bridges,
+     which overhang the banks anyway. kind: 'line' | 'area' (big river or lake) | null */
+  MM.waterTest = function (doc, dense) {
+    const S = doc.hexSize, step = S * 0.05;
+    const bigs = (doc.bigRivers || []).filter((b) => b.pts.length >= 3).map((b) => {
+      const p = MM.closedSmooth(b.pts, step), xs = p.map((q) => q[0]), ys = p.map((q) => q[1]);
+      return { p, island: !!b.island, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    });
+    const lines = dense.rivers.map((rv) => {
+      const xs = rv.pts.map((q) => q[0]), ys = rv.pts.map((q) => q[1]), m = Math.max(...rv.widths) / 2;
+      return { rv, x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m };
+    });
+    const inside = (P, x, y) => {
+      let o = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+        const a = P[i], b = P[j];
+        if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) o = !o;
+      }
+      return o;
+    };
+    const box = (o, x, y) => x >= o.x0 && x <= o.x1 && y >= o.y0 && y <= o.y1;
+    return (x, y) => {
+      let area = false;
+      const [q, r] = MM.Hex.fromPixel(x, y, doc), h = doc.hexes[MM.Hex.key(q, r)];
+      if (h && h.t === 'water') area = true;
+      if (!area) for (const b of bigs) if (!b.island && box(b, x, y) && inside(b.p, x, y)) { area = true; break; }
+      if (area && bigs.some((b) => b.island && box(b, x, y) && inside(b.p, x, y))) area = false;
+      if (area) return 'area';
+      for (const l of lines) {
+        if (!box(l, x, y)) continue;
+        const n = MM.nearestOnPath(l.rv.pts, x, y);
+        if (n && n.d < l.rv.widths[n.idx] / 2) return 'line';
+      }
+      return null;
+    };
+  };
+
+  // the shortest way across the water through (x, y): {x, y, ang (along the span), w (length)}, or null on land
+  MM.waterSpan = function (wet, x, y, S) {
+    if (!wet(x, y)) return null;
+    let best = null;
+    const st = S * 0.03, max = S * 8;
+    for (let a = 0; a < 180; a += 7.5) {
+      const ca = Math.cos(a * RAD), sa = Math.sin(a * RAD);
+      let t1 = 0, t2 = 0;
+      while (t1 < max && wet(x + ca * (t1 + st), y + sa * (t1 + st))) t1 += st;
+      while (t2 < max && wet(x - ca * (t2 + st), y - sa * (t2 + st))) t2 += st;
+      const w = t1 + t2 + st;
+      if (!best || w < best.w) best = { x: x + ca * (t1 - t2) / 2, y: y + sa * (t1 - t2) / 2, ang: a * RAD, w };
+    }
+    return best;
+  };
+
+  // Auto bridges: wherever a road runs over water (river line, big river or lake), one bridge per wet stretch,
+  // so a road hopping across islands gets several. Then the placed crossings (doc.crossings).
+  MM.bridges = function (doc, dense) {
+    const out = [], S = doc.hexSize;
+    const hasWater = dense.rivers.length || (doc.bigRivers || []).length || Object.values(doc.hexes).some((h) => h.t === 'water');
+    const wet = hasWater ? MM.waterTest(doc, dense) : null;
+    if (wet)
+      for (const rd of dense.roads) {
+        const p = rd.pts, cum = rd.cum || MM.cumLen(p);
+        let start = -1;
+        for (let i = 0; i <= p.length; i++) {
+          const w = i < p.length && wet(p[i][0], p[i][1]);
+          if (w && start < 0) start = i;
+          if (!w && start >= 0) {
+            const e = i - 1, a = cum[start], b = cum[e];
+            // the wet stretch reaches about half a step past its first and last wet points
+            const gap = (i < p.length ? cum[i] - cum[e] : 0) / 2 + (start > 0 ? cum[start] - cum[start - 1] : 0) / 2;
+            const mid = MM.walkPath(p, cum, Math.min(start, p.length - 2), 0, cum[start] - cum[Math.min(start, p.length - 2)] + (b - a) / 2);
+            out.push({ x: mid.x, y: mid.y, ang: mid.ang, w: b - a + gap, rw: rd.ref.w ?? 1, kind: 'bridge' });
+            start = -1;
+          }
+        }
+      }
+    // placed crossings (doc.crossings): on a road's bridge they replace it, elsewhere they sit square across the water
+    const ctx = { wet };
+    for (const c of doc.crossings || []) {
+      const g = MM.crossingPlace(c, doc, dense, out, ctx);
+      if (g.auto) Object.assign(g.auto, { kind: c.kind || 'bridge', placed: c });
+      else out.push(g);
+    }
+    return out;
+  };
+
+  // where a placed crossing sits: snapped to an auto bridge within ~0.35 hex, else square across the nearest river
+  // line, or across a big river / lake at its narrowest through the click
+  MM.crossingPlace = function (c, doc, dense, autos, ctx) {
+    const S = doc.hexSize;
+    const auto = (autos || []).find((o) => !o.placed && Math.hypot(o.x - c.x, o.y - c.y) < S * 0.35);
+    if (auto) return { auto, x: auto.x, y: auto.y };
+    const wet = (ctx && ctx.wet) || MM.waterTest(doc, dense);
+    if (wet(c.x, c.y) === 'area') {
+      const sp = MM.waterSpan((x, y) => !!wet(x, y), c.x, c.y, S);
+      if (sp) return { x: sp.x, y: sp.y, ang: sp.ang, w: sp.w, rw: 1, kind: c.kind || 'bridge', placed: c };
+    }
+    let best = null, bw = S * 0.3;
+    for (const rv of dense.rivers) {
+      const n = MM.nearestOnPath(rv.pts, c.x, c.y);
+      if (n && n.d < S * 0.6 && (!best || n.d < best.d)) { best = n; bw = rv.widths[n.idx]; }
+    }
+    if (!best) return { x: c.x, y: c.y, ang: (c.ang || 0) * RAD, w: bw, rw: 1, kind: c.kind || 'bridge', placed: c };
+    return { x: best.x, y: best.y, ang: best.ang + Math.PI / 2, w: bw, rw: 1, kind: c.kind || 'bridge', placed: c };
+  };
+
+  // road classes: one click sets the width; tracks also draw fainter with a softer edge
+  MM.ROAD_CLASSES = [['main', 'Chaussée', 1.7], ['road', 'Road', 1], ['track', 'Track', 0.55]];
+
+  MM.labelFont = function (l, st) {
+    return `${l.italic ? 'italic ' : ''}${l.weight || st.labelWeight} ${l.size}px "${l.font || st.labelFont}", Georgia, serif`;
+  };
+
+  /* ---------- stage 2: vector layers ---------- */
+  function polyPath(ctx, pts) {
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+  }
+
+  function drawFields(ctx, doc) {
+    const st = doc.style, S = doc.hexSize;
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = st.fieldColor;
+    ctx.globalAlpha = st.fieldAlpha;
+    ctx.lineWidth = S * 0.011;
+    for (const key in doc.hexes) {
+      if (doc.hexes[key].t !== 'field') continue;
+      const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc);
+      const rnd = MM.rng(MM.hashStr(key) + doc.seed);
+      const n = 2 + Math.floor(rnd() * 2);
+      for (let j = 0; j < n; j++) {
+        const w = S * (0.3 + rnd() * 0.45), hh = S * (0.22 + rnd() * 0.4);
+        const px = cx + (rnd() - 0.5) * S * 0.8, py = cy + (rnd() - 0.5) * S * 0.8;
+        const ang = (rnd() < 0.5 ? 0 : Math.PI / 2) + (rnd() - 0.5) * 0.2, sp = S * (0.028 + rnd() * 0.02);
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        for (let x = -w / 2; x <= w / 2; x += sp) {
+          ctx.moveTo(x + (rnd() - 0.5) * sp * 0.3, -hh / 2 + (rnd() - 0.5) * hh * 0.12);
+          ctx.lineTo(x + (rnd() - 0.5) * sp * 0.3, hh / 2 + (rnd() - 0.5) * hh * 0.12);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Marsh ink: rows of short horizontal water dashes (the bulk of the symbol) and a few reed tufts.
+  // Clipped by the organic marsh outline and the pools computed in the terrain stage.
+  /* ---------- field parcels ----------
+     Freehand polygons (doc.parcels). Each gets a soft blurred tint and a ruled texture (lines, pale lines or
+     cross-hatch) that fades out before the edge. Both are drawn on an off-screen layer, then a tileable
+     "paper tooth" mask knocks holes in them so the ink breaks up like a dry brush on rough paper.
+     Sizes use u = hexSize / 36, so the look scales with the hex grid. */
+  MM.PARCEL_TINTS = ['yellow', 'light', 'green', 'deep'];   // index into style.parcelTints
+  const PARCEL_TINT_ALPHA = [0.5, 0.45, 0.47, 0.5];
+  let toothCache = null;
+  function getTooth(k, u, seed) {
+    const T = Math.max(32, Math.min(2048, Math.round(160 * u * k)));
+    const key = T + ':' + seed;
+    if (toothCache && toothCache.key === key) return toothCache.canvas;
+    const rnd = MM.rng(seed * 31 + 7), px = T / 160; // pixels per tooth unit
+    const grid = (n) => { const g = new Float32Array(n * n); for (let i = 0; i < g.length; i++) g[i] = rnd(); return g; };
+    const sample = (g, n, x, y) => { // wrap-around bilinear value noise, so the tile repeats without seams
+      const fx = (x / T) * n, fy = (y / T) * n, x0 = Math.floor(fx), y0 = Math.floor(fy);
+      let tx = fx - x0, ty = fy - y0; tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+      const a = x0 % n, b = (x0 + 1) % n, c = y0 % n, d = (y0 + 1) % n;
+      const top = g[c * n + a] + (g[c * n + b] - g[c * n + a]) * tx, bot = g[d * n + a] + (g[d * n + b] - g[d * n + a]) * tx;
+      return top + (bot - top) * ty;
+    };
+    const nc = 32, nf = 107, nw = 320, gc = grid(nc), gf = grid(nf), gw = grid(nw);
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = T;
+    const c = cv.getContext('2d', { willReadFrequently: true });
+    const id = c.createImageData(T, T), d = id.data;
+    for (let y = 0, i = 0; y < T; y++) for (let x = 0; x < T; x++, i += 4) {
+      const v = (sample(gc, nc, x, y) * 0.45 + sample(gf, nf, x, y) * 0.55) * 255;
+      d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+    }
+    c.putImageData(id, 0, 0);
+    // paper fibres: short curved strokes, drawn wrapped round the tile edges
+    c.lineCap = 'round';
+    for (let i = 0; i < 90; i++) {
+      const x = rnd() * T, y = rnd() * T, a = rnd() * Math.PI, l = (3 + rnd() * 15) * px, bx = (rnd() - 0.5) * 3 * px, by = (rnd() - 0.5) * 3 * px;
+      c.strokeStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.5)' : 'rgba(0,0,0,0.35)';
+      c.lineWidth = Math.max(0.5, (0.4 + rnd() * 0.7) * px);
+      for (const ox of [-T, 0, T]) for (const oy of [-T, 0, T]) {
+        c.beginPath();
+        c.moveTo(x + ox, y + oy);
+        c.quadraticCurveTo(x + ox + Math.cos(a) * l / 2 + bx, y + oy + Math.sin(a) * l / 2 + by, x + ox + Math.cos(a) * l, y + oy + Math.sin(a) * l);
+        c.stroke();
+      }
+    }
+    const id2 = c.getImageData(0, 0, T, T), e = id2.data;
+    for (let y = 0, i = 0; y < T; y++) for (let x = 0; x < T; x++, i += 4) {
+      const w = gw[(Math.floor((y / T) * nw) % nw) * nw + (Math.floor((x / T) * nw) % nw)];
+      const a = MM.smooth(0.38, 0.68, e[i] / 255 + (w - 0.5) * 0.45);
+      e[i] = e[i + 1] = e[i + 2] = 0; e[i + 3] = a * 255;
+    }
+    c.putImageData(id2, 0, 0);
+    toothCache = { key, canvas: cv };
+    return cv;
+  }
+  const insetPoly = (pts, d) => {
+    let cx = 0, cy = 0;
+    for (const p of pts) { cx += p[0]; cy += p[1]; }
+    cx /= pts.length; cy /= pts.length;
+    return pts.map((p) => { const vx = p[0] - cx, vy = p[1] - cy, l = Math.hypot(vx, vy) || 1, f = Math.max(0, 1 - d / l); return [cx + vx * f, cy + vy * f]; });
+  };
+  // parallel lines across the polygon's extent (masked to the shape afterwards)
+  function parcelLines(c, pts, ang, sp, w, col, rnd, u) {
+    let cx = 0, cy = 0;
+    for (const p of pts) { cx += p[0]; cy += p[1]; }
+    cx /= pts.length; cy /= pts.length;
+    const t = ang * RAD, co = Math.cos(t), si = Math.sin(t);
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const p of pts) {
+      const a = (p[0] - cx) * co + (p[1] - cy) * si, b = -(p[0] - cx) * si + (p[1] - cy) * co;
+      u0 = Math.min(u0, a); u1 = Math.max(u1, a); v0 = Math.min(v0, b); v1 = Math.max(v1, b);
+    }
+    u0 -= 5 * u; u1 += 5 * u;
+    c.strokeStyle = col;
+    c.lineCap = 'butt';
+    for (let v = v0 + sp * rnd(); v < v1; v += sp * (0.88 + rnd() * 0.24)) {
+      c.globalAlpha = 0.6 + 0.4 * rnd();
+      c.lineWidth = w * (0.85 + 0.3 * rnd());
+      const dv = (rnd() - 0.5) * 0.6 * u;
+      c.beginPath();
+      c.moveTo(cx + u0 * co - v * si, cy + u0 * si + v * co);
+      c.lineTo(cx + u1 * co - (v + dv) * si, cy + u1 * si + (v + dv) * co);
+      c.stroke();
+    }
+    c.globalAlpha = 1;
+  }
+  let parcelLayer = null;
+  function drawParcels(ctx, doc, k) {
+    const list = doc.parcels;
+    if (!list || !list.length) return;
+    const st = doc.style, u = doc.hexSize / 36, CW = ctx.canvas.width, CH = ctx.canvas.height;
+    const tooth = getTooth(k, u, doc.seed | 0), toothAmt = st.parcelTooth ?? 1;
+    if (!parcelLayer) parcelLayer = document.createElement('canvas');
+    const L = parcelLayer;
+    for (const p of list) {
+      if (!p.pts || p.pts.length < 3) continue;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const q of p.pts) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+      const pad = 16 * u;
+      const px0 = Math.max(0, Math.floor((x0 - pad) * k)), py0 = Math.max(0, Math.floor((y0 - pad) * k));
+      const lw = Math.min(CW, Math.ceil((x1 + pad) * k)) - px0, lh = Math.min(CH, Math.ceil((y1 + pad) * k)) - py0;
+      if (lw <= 0 || lh <= 0) continue;
+      if (L.width < lw || L.height < lh) { L.width = Math.max(L.width, lw); L.height = Math.max(L.height, lh); }
+      const lc = L.getContext('2d');
+      const rnd = MM.rng(((p.seed | 0) * 7919 + 1) >>> 0);
+      const begin = () => {
+        lc.setTransform(1, 0, 0, 1, 0, 0);
+        lc.globalCompositeOperation = 'source-over'; lc.globalAlpha = 1; lc.filter = 'none';
+        lc.clearRect(0, 0, lw, lh);
+        lc.setTransform(k, 0, 0, k, -px0, -py0);
+      };
+      const shape = (pts) => { polyPath(lc, pts); lc.closePath(); };
+      const roughen = (amt) => { // paper tooth: knock holes where the paper is high
+        if (toothAmt <= 0) return;
+        lc.setTransform(1, 0, 0, 1, 0, 0);
+        lc.globalCompositeOperation = 'destination-out';
+        lc.globalAlpha = Math.min(1, amt * toothAmt);
+        const pat = lc.createPattern(tooth, 'repeat');
+        if (pat.setTransform) pat.setTransform(new DOMMatrix([1, 0, 0, 1, -px0, -py0]));
+        lc.fillStyle = pat;
+        lc.fillRect(0, 0, lw, lh);
+        lc.globalAlpha = 1;
+      };
+      const put = (op, alpha) => {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalCompositeOperation = op;
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+        ctx.drawImage(L, 0, 0, lw, lh, px0, py0, lw, lh);
+        ctx.restore();
+      };
+      // soft watercolour tint
+      const ti = MM.PARCEL_TINTS.indexOf(p.tint), tintAmt = st.parcelTint ?? 1;
+      if (ti >= 0 && tintAmt > 0 && (p.tintStrength ?? 1) > 0) {
+        begin();
+        lc.filter = `blur(${(7 * u * k).toFixed(2)}px)`;
+        lc.fillStyle = st.parcelTints[ti];
+        shape(insetPoly(p.pts, 2 * u));
+        lc.fill();
+        lc.filter = 'none';
+        roughen(0.45);
+        put('multiply', PARCEL_TINT_ALPHA[ti] * tintAmt * (p.tintStrength ?? 1));
+      }
+      // ruled texture
+      const tex = p.texture || 'none', str = p.strength ?? 0.5;
+      if (tex === 'none' || str <= 0) continue;
+      const th = p.thickness ?? 0.6, w = th * u, sp = (2.2 + th * 2.3) * u * (0.93 + rnd() * 0.14), pale = tex === 'pale';
+      const col = pale ? st.parcelPale : st.parcelInk;
+      begin();
+      parcelLines(lc, p.pts, p.angle ?? 0, sp, w, col, rnd, u);
+      if (tex === 'cross') parcelLines(lc, p.pts, (p.angle ?? 0) + 90, sp * 1.1, w, col, rnd, u);
+      lc.globalCompositeOperation = 'destination-in';
+      lc.filter = `blur(${(5 * u * k).toFixed(2)}px)`;
+      lc.fillStyle = '#000';
+      shape(insetPoly(p.pts, 7 * u));
+      lc.fill();
+      lc.filter = 'none';
+      roughen(0.9);
+      put(pale ? 'source-over' : 'multiply', (str * (pale ? 0.85 : 0.75)) / (1 + th * 0.1));
+    }
+  }
+
+  function drawMarsh(ctx, doc, m) {
+    if (!m) return;
+    const st = doc.style, S = doc.hexSize, k = m.k;
+    const at = (a, x, y) => a[Math.min(m.H - 1, Math.max(0, Math.round(y * k))) * m.W + Math.min(m.W - 1, Math.max(0, Math.round(x * k)))];
+    const dist = (x, y) => at(m.D, x, y) / k;
+    // pools are a distance field (px, > 0 = water): keep the dashes a little clear of the water's edge
+    const poolD = (x, y) => (m.pool ? at(m.pool, x, y) / k : -Infinity);
+    const wet = (x, y) => poolD(x, y) > -(4 + 3 / k + S * 0.04);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const key in doc.hexes) {
+      if (doc.hexes[key].t !== 'marsh') continue;
+      const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc);
+      x0 = Math.min(x0, cx - S * 1.4); x1 = Math.max(x1, cx + S * 1.4); y0 = Math.min(y0, cy - S * 1.4); y1 = Math.max(y1, cy + S * 1.4);
+    }
+    if (x0 > x1) return;
+    const rnd = MM.rng((doc.seed | 0) * 17 + 9137);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = st.marshColor;
+    // loose rows of few, bold dashes, at about the weight of the wood dots. Rows sit twice the slider's spacing
+    // apart, wander a little, and each dash is a slightly bowed pen stroke of uneven length and weight.
+    // Buckets: 3 strengths x 2 weights, one stroke() each.
+    const sp = Math.max(0.02, st.marshSpacing) * S * 2, buckets = [[], [], [], [], [], []];
+    for (let y = y0 + rnd() * sp; y < y1; y += sp * (0.85 + rnd() * 0.3)) {
+      let x = x0 + rnd() * S * 0.3;
+      const drift = (rnd() - 0.5) * sp * 0.3; // the whole row runs a touch off level
+      while (x < x1) {
+        const len = S * (0.13 + rnd() * 0.18), gap = S * (0.07 + rnd() * 0.14);
+        const ya = y + drift * ((x - x0) / (x1 - x0 || 1)) + (rnd() - 0.5) * sp * 0.3, yb = ya + (rnd() - 0.5) * S * 0.025;
+        const dm = Math.min(dist(x, ya), dist(x + len, yb), dist(x + len / 2, (ya + yb) / 2));
+        if (dm > S * 0.04 && rnd() < smooth(S * 0.04, S * 0.3, dm) && !wet(x, ya) && !wet(x + len, yb) && !wet(x + len / 2, (ya + yb) / 2))
+          buckets[Math.floor(rnd() * 3) * 2 + (rnd() < 0.5 ? 0 : 1)].push(x, ya, x + len, yb, (rnd() - 0.5) * S * 0.035);
+        x += len + gap;
+      }
+    }
+    buckets.forEach((b, j) => {
+      ctx.globalAlpha = Math.min(1, st.marshAlpha * (0.7 + (j >> 1) * 0.18));
+      ctx.lineWidth = S * (j & 1 ? 0.03 : 0.024);
+      ctx.beginPath();
+      for (let i = 0; i < b.length; i += 5) {
+        ctx.moveTo(b[i], b[i + 1]);
+        ctx.quadraticCurveTo((b[i] + b[i + 2]) / 2, (b[i + 1] + b[i + 3]) / 2 + b[i + 4], b[i + 2], b[i + 3]);
+      }
+      ctx.stroke();
+    });
+    // reed tufts: sparse, drawn more often beside pools
+    if (st.marshTufts > 0) {
+      ctx.strokeStyle = st.marshReed;
+      ctx.lineWidth = S * 0.011;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      const tries = Math.round(((x1 - x0) * (y1 - y0)) / (S * S) * 14 * st.marshTufts);
+      for (let t = 0; t < tries; t++) {
+        const x = x0 + rnd() * (x1 - x0), y = y0 + rnd() * (y1 - y0);
+        if (dist(x, y) < S * 0.1 || wet(x, y)) continue;
+        const nearPool = poolD(x, y) > -S * 0.25;
+        if (!nearPool && rnd() > 0.35) continue;
+        const s = S * (0.05 + rnd() * 0.035);
+        for (let j = -2; j <= 2; j++) {
+          const a = -Math.PI / 2 + j * 0.32 + (rnd() - 0.5) * 0.15, L = s * (1 - Math.abs(j) * 0.18), bx = x + j * s * 0.08;
+          ctx.moveTo(bx, y); ctx.lineTo(bx + Math.cos(a) * L, y + Math.sin(a) * L);
+        }
+        ctx.moveTo(x - s * 0.55, y + s * 0.04); ctx.lineTo(x + s * 0.55, y + s * 0.04);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Flow streaks: short light dashes along the current, keeping a gap from every bank and island and growing with
+  // the room they have (narrow rivers get none). River lines get them along their own width. Big rivers get them all
+  // over: along the path they were drawn from (or a river line through them), else along the nearest bank.
+  // Lakes get none, except around a river line that runs through one.
+  function drawStreaks(ctx, doc, dense, wf) {
+    const st = doc.style, S = doc.hexSize, amt = st.waterStreaks ?? 0;
+    const bigs = (doc.bigRivers || []).filter((b) => b.pts.length >= 3);
+    if (!wf || amt <= 0 || (!dense.rivers.length && !bigs.length)) return;
+    const { D, W, H, k } = wf;
+    const at = (x, y) => { const X = Math.round(x * k), Y = Math.round(y * k); return X < 0 || Y < 0 || X >= W || Y >= H ? -1e9 : D[Y * W + X] / k; };
+    const gap = S * 0.08;
+    const inside = (P, x, y) => {
+      let o = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+        const a = P[i], b = P[j];
+        if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) o = !o;
+      }
+      return o;
+    };
+    const water = bigs.filter((b) => !b.island).map((b) => {
+      const p = MM.closedSmooth(b.pts, S * 0.05), xs = p.map((q) => q[0]), ys = p.map((q) => q[1]);
+      // main axis of the outline: the fallback direction where the banks give none
+      let mx = 0, my = 0, sxx = 0, syy = 0, sxy = 0;
+      for (const q of p) { mx += q[0]; my += q[1]; }
+      mx /= p.length; my /= p.length;
+      let area = 0;
+      for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+        const dx = p[i][0] - mx, dy = p[i][1] - my;
+        sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+        area += (p[j][0] + p[i][0]) * (p[j][1] - p[i][1]);
+      }
+      return { b, p, area: Math.abs(area / 2), axis: 0.5 * Math.atan2(2 * sxy, sxx - syy), flow: b.flow && b.flow.length >= 2 ? MM.smoothPath(b.flow, S * 0.1) : null,
+        x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    });
+    const islands = bigs.filter((b) => b.island).map((b) => MM.closedSmooth(b.pts, S * 0.1));
+    const inBig = (x, y) => water.some((w) => x >= w.x0 && x <= w.x1 && y >= w.y0 && y <= w.y1 && inside(w.p, x, y));
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineWidth = S * 0.011;
+    ctx.strokeStyle = st.waterStreak || '#eef6f2';
+    const dash = (x, y, ang, rnd) => {
+      const room = at(x, y) - gap;
+      if (room <= 0) return;
+      const len = Math.min(S * 0.34, room * 2.2) * (0.5 + rnd() * 0.6);
+      if (len < S * 0.06) return;
+      const ca = Math.cos(ang), sa = Math.sin(ang), x2 = x + ca * len, y2 = y + sa * len;
+      if (at(x2, y2) < gap || at((x + x2) / 2, (y + y2) / 2) < gap) return;
+      const bend = (rnd() - 0.5) * S * 0.02;
+      ctx.globalAlpha = (0.35 + rnd() * 0.4) * Math.min(1, amt * 1.6);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo((x + x2) / 2 - sa * bend, (y + y2) / 2 + ca * bend, x2, y2);
+      ctx.stroke();
+    };
+    for (const rv of dense.rivers) {
+      const pts = rv.pts, ws = rv.widths, n = pts.length;
+      if (n < 3) continue;
+      const cum = MM.cumLen(pts), tot = cum[n - 1];
+      const rnd = MM.rng(MM.hashStr(rv.ref.id || 'r') + 7);
+      const tries = Math.round((tot / S) * 60 * amt);
+      for (let t = 0; t < tries; t++) {
+        const idx = Math.floor(rnd() * (n - 1)), a = pts[idx], b = pts[idx + 1];
+        const ang = Math.atan2(b[1] - a[1], b[0] - a[0]), nx = -Math.sin(ang), ny = Math.cos(ang);
+        // in a big river the big river's own streaks cover it; in a lake, streak round the line
+        const wide = at(a[0], a[1]) > ws[idx] * 0.75 + S * 0.1;
+        if (wide && inBig(a[0], a[1])) continue;
+        const u = (rnd() * 2 - 1) * (wide ? S * 2.6 : ws[idx] / 2);
+        dash(a[0] + nx * u, a[1] + ny * u, ang, rnd);
+      }
+    }
+    for (const w of water) {
+      const rnd = MM.rng(MM.hashStr(w.b.id || 'b') + 11);
+      const tries = Math.round((w.area / (S * S)) * 45 * amt);
+      const guides = [...(w.flow ? [w.flow] : []), ...dense.rivers.map((rv) => rv.pts)];
+      const banks = [w.p, ...islands].map((q) => [...q, q[0]]);
+      for (let t = 0; t < tries; t++) {
+        const x = w.x0 + rnd() * (w.x1 - w.x0), y = w.y0 + rnd() * (w.y1 - w.y0);
+        if (at(x, y) <= gap || !inside(w.p, x, y)) continue;
+        let ang = null, bd = w.flow ? Infinity : S * 3;
+        for (const g of guides) { const nr = MM.nearestOnPath(g, x, y); if (nr && nr.d < bd) { bd = nr.d; ang = nr.ang; } }
+        if (ang == null) {
+          // along the nearest bank (the outline or an island's)
+          bd = Infinity;
+          for (const g of banks) { const nr = MM.nearestOnPath(g, x, y); if (nr && nr.d < bd) { bd = nr.d; ang = nr.ang; } }
+          if (ang == null) ang = w.axis;
+        }
+        dash(x, y, ang, rnd);
+      }
+    }
+    ctx.restore();
+  }
+
+  // A big river from a drawn centre path: an outline `width` hexes wide with a corner about every 1.4 hexes
+  // along each bank, ready to drag into shape. The path is kept as the main current for the flow streaks.
+  MM.bigRiverFromPath = function (path, width, S) {
+    const sm = MM.smoothPath(path, S * 0.05), cum = MM.cumLen(sm), L = cum[cum.length - 1];
+    const n = Math.max(2, Math.round(L / (S * 1.4))), half = (width * Math.sqrt(3) * S) / 2, left = [], right = [];
+    for (let i = 0; i <= n; i++) {
+      const d = (L * i) / n, a = MM.walkPath(sm, cum, 0, 0, Math.max(0, d - S * 0.3)), b = MM.walkPath(sm, cum, 0, 0, Math.min(L, d + S * 0.3));
+      const c = MM.walkPath(sm, cum, 0, 0, d), ang = Math.atan2(b.y - a.y, b.x - a.x), nx = -Math.sin(ang), ny = Math.cos(ang);
+      left.push([c.x + nx * half, c.y + ny * half]);
+      right.push([c.x - nx * half, c.y - ny * half]);
+    }
+    return { pts: [...left, ...right.reverse()], flow: path.map((p) => [p[0], p[1]]) };
+  };
+
+  // Road verges: field rows, parcels and marsh ink stop short of roads. The strip along each road is
+  // put back from the terrain pixels, which already keep woods and marsh clear of it.
+  function drawVerges(ctx, doc, dense, base, k, W, H) {
+    const st = doc.style, S = doc.hexSize, clr = (st.roadClearance ?? 0.06) * S;
+    if (!dense.roads.length || clr <= 0) return;
+    const hasInk = (doc.parcels && doc.parcels.length) || Object.values(doc.hexes).some((h) => h.t === 'field' || h.t === 'marsh');
+    if (!hasInk) return;
+    const layer = document.createElement('canvas');
+    layer.width = W; layer.height = H;
+    const g = layer.getContext('2d');
+    g.setTransform(k, 0, 0, k, 0, 0);
+    g.lineCap = g.lineJoin = 'round';
+    g.filter = `blur(${Math.max(0.5, clr * 0.3 * k).toFixed(2)}px)`;
+    g.strokeStyle = '#000';
+    for (const rd of dense.roads) {
+      g.lineWidth = st.roadWidth * S * (rd.ref.w ?? 1) + clr * 1.5;
+      polyPath(g, rd.pts);
+      g.stroke();
+    }
+    g.filter = 'none';
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = 'source-in';
+    g.drawImage(base, 0, 0);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(layer, 0, 0);
+    ctx.restore();
+  }
+
+  function drawRoads(ctx, doc, dense, k, W, H) {
+    const st = doc.style, S = doc.hexSize;
+    if (!dense.roads.length) return;
+    const layer = document.createElement('canvas');
+    layer.width = W; layer.height = H;
+    const g = layer.getContext('2d');
+    // per road class: under-edge strength and blur, ink strength, ink blur. Tracks first so roads sit on top.
+    const GROUPS = [['track', 0.05, 2.2, 0.6, 1.2], ['road', 0.10, 1.4, 1, 0.5], ['main', 0.16, 1.6, 1, 0.5]];
+    for (const [cls, edgeA, edgeB, inkA, inkB] of GROUPS) {
+      const list = dense.roads.filter((rd) => (rd.ref.cls || 'road') === cls);
+      if (!list.length) continue;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, W, H);
+      g.setTransform(k, 0, 0, k, 0, 0);
+      g.strokeStyle = st.roadColor;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      for (const rd of list) {
+        g.lineWidth = st.roadWidth * S * (rd.ref.w ?? 1);
+        polyPath(g, rd.pts);
+        g.stroke();
+      }
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      // faint darker under-edge so pale roads read on pale paper
+      ctx.globalAlpha = edgeA;
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.filter = `blur(${Math.max(0.6, edgeB * k)}px)`;
+      ctx.drawImage(layer, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = k >= 0.7 ? `blur(${inkB}px)` : inkB > 0.5 ? 'blur(0.6px)' : 'none';
+      ctx.globalAlpha = st.roadAlpha * inkA;
+      ctx.drawImage(layer, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  // bridge styles: stone (pale deck, dark side lines), plank (plain dark-brown block), pontoon (red-brown deck on boats); fords are a pale dashed band
+  function drawBridges(ctx, doc, dense) {
+    const st = doc.style, S = doc.hexSize, style = st.bridgeStyle || 'stone';
+    for (const b of MM.bridges(doc, dense)) {
+      const L = b.w + S * 0.14, T = st.roadWidth * S * 1.8 * Math.max(0.8, b.rw ?? 1);
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.ang);
+      if (b.kind === 'ford') {
+        const F = b.w + S * 0.06;
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = st.roadColor;
+        ctx.fillRect(-F / 2, -T * 0.6, F, T * 1.2);
+        ctx.globalAlpha = 0.7;
+        ctx.strokeStyle = st.waterEdge;
+        ctx.lineWidth = S * 0.012;
+        ctx.setLineDash([S * 0.04, S * 0.04]);
+        ctx.beginPath();
+        ctx.moveTo(-F / 2, -T * 0.6); ctx.lineTo(F / 2, -T * 0.6);
+        ctx.moveTo(-F / 2, T * 0.6); ctx.lineTo(F / 2, T * 0.6);
+        ctx.stroke();
+      } else if (style === 'plank') {
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = '#6b4a32';
+        ctx.fillRect(-L / 2, -T * 0.4, L, T * 0.8);
+        ctx.globalAlpha = 0.35;
+        ctx.strokeStyle = '#3e2a1c';
+        ctx.lineWidth = S * 0.01;
+        ctx.strokeRect(-L / 2, -T * 0.4, L, T * 0.8);
+      } else if (style === 'pontoon') {
+        const n = Math.max(3, Math.round(L / (S * 0.13)));
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = '#6d3528';
+        for (let i = 0; i < n; i++) {
+          ctx.beginPath();
+          ctx.ellipse(-L / 2 + ((i + 0.5) * L) / n, 0, (L / n) * 0.28, T * 0.75, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#a8604c';
+        ctx.fillRect(-L / 2, -T * 0.22, L, T * 0.44);
+      } else {
+        ctx.fillStyle = st.bridgeColor;
+        ctx.globalAlpha = 0.95;
+        ctx.fillRect(-L / 2, -T / 2, L, T);
+        ctx.strokeStyle = st.bridgeEdge;
+        ctx.lineWidth = S * 0.014;
+        ctx.beginPath();
+        ctx.moveTo(-L / 2, -T / 2); ctx.lineTo(L / 2, -T / 2);
+        ctx.moveTo(-L / 2, T / 2); ctx.lineTo(L / 2, T / 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function townColor(town, st) {
+    if (town.color === 'dark') return st.townDark;
+    if (town.color && town.color[0] === '#') return town.color;
+    return st.townRed;
+  }
+
+  /* ---------- hand-drawn earthworks: entrenchments, forts, bastioned village walls ---------- */
+  // pts: dense polyline. Open lines face the side given by o.flip; closed outlines face outward.
+  // A layered watercolour earth band with soft darker wet edges, loose ditch ticks on the front side and a
+  // gently wobbling parapet of varying weight. Roads cut a gap; on closed outlines a small bridge spans the ditch.
+  // o: {seed, flip, ws, mid, band, inner, bridges}
+  function handWork(ctx, doc, dense, pts, closed, o) {
+    const st = doc.style, S = doc.hexSize, ws = o.ws ?? (st.worksWidth ?? 1), wob = st.worksWobble ?? 1;
+    let n = pts.length;
+    if (closed && n > 2 && Math.hypot(pts[0][0] - pts[n - 1][0], pts[0][1] - pts[n - 1][1]) < 1e-6) { pts = pts.slice(0, -1); n--; }
+    if (n < 2) return;
+    const rnd = MM.rng(o.seed), P = new MM.Perlin(o.seed);
+    const at = (i) => (closed ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i)));
+    const cum = [0];
+    for (let i = 1; i <= (closed ? n : n - 1); i++) cum.push(cum[i - 1] + Math.hypot(pts[at(i)][0] - pts[i - 1][0], pts[at(i)][1] - pts[i - 1][1]));
+    const total = cum[cum.length - 1] || 1;
+    const cu = (i) => (closed ? cum[at(i)] + Math.floor(i / n) * total : cum[i]);
+    // 1-D noise along the line, seamless around closed outlines
+    const noise = closed
+      ? (s, scale, ch) => { const a = (s / total) * Math.PI * 2, r = total / (Math.PI * 2 * scale); return P.noise(Math.cos(a) * r + ch * 13.7, Math.sin(a) * r + ch * 5.3); }
+      : (s, scale, ch) => P.noise(s / scale, ch);
+    const nx = [], ny = [];
+    for (let i = 0; i < n; i++) {
+      const a = pts[at(i - 1)], b = pts[at(i + 1)], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      nx.push(-(b[1] - a[1]) / L); ny.push((b[0] - a[0]) / L);
+    }
+    let side = o.flip ? -1 : 1;
+    if (closed) {
+      let cx = 0, cy = 0, v = 0;
+      for (const p of pts) { cx += p[0]; cy += p[1]; }
+      cx /= n; cy /= n;
+      for (let i = 0; i < n; i++) v += nx[i] * (pts[i][0] - cx) + ny[i] * (pts[i][1] - cy);
+      side = v >= 0 ? 1 : -1;
+    }
+    for (let i = 0; i < n; i++) { nx[i] *= side; ny[i] *= side; }
+    // continuous runs between road gaps (closed outlines wrap round)
+    const roadGap = (st.roadWidth * S) / 2 + S * 0.05 * ws;
+    const open = pts.map((p) => dense.roads.every((rd) => MM.nearestOnPath(rd.pts, p[0], p[1]).d > roadGap));
+    const runs = [];
+    if (closed && open.every(Boolean)) runs.push([...Array(n + 1).keys()]);
+    else {
+      const s0 = closed ? open.indexOf(false) : -1;
+      for (let k = 1, cur = null; k <= n; k++) {
+        const i = s0 + k;
+        if (open[at(i)]) { if (!cur) runs.push((cur = [])); cur.push(i); } else cur = null;
+      }
+    }
+    // the hand: a slow drift plus a little tremor, along the normal
+    const amp = S * 0.016 * ws * wob;
+    const drift = (i) => noise(cu(i), S * 0.25, 0.5) * amp + noise(cu(i), S * 0.07, 7.5) * amp * 0.35;
+    const off = (i, d) => { const j = at(i), w = drift(i) + d; return [pts[j][0] + nx[j] * w, pts[j][1] + ny[j] * w]; };
+    const line = (run, dfn) => { ctx.beginPath(); run.forEach((i, j) => { const p = off(i, dfn(i)); j ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }); };
+    const band = (o.band ?? 0.11) * S * ws, mid = (o.mid ?? 0.03) * S * ws;
+    const bandW = (i) => band * (1 + noise(cu(i), S * 0.16, 3.5) * 0.6);
+    const ec = MM.hexToRgb(st.worksEarth).map((c) => Math.round(c * 255 * 0.62));
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    // watercolour earth: a few translucent, uneven layers, then faint darker wet edges
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = st.worksEarth;
+    ctx.globalAlpha = st.worksEarthAlpha * 0.26;
+    for (let pass = 0; pass < 5; pass++) {
+      ctx.lineWidth = band * (0.75 + pass * 0.2);
+      for (const run of runs) if (run.length > 1) { line(run, (i) => mid + noise(cu(i), S * 0.14, 11.5 + pass * 3) * S * 0.03 * ws); ctx.stroke(); }
+    }
+    ctx.strokeStyle = `rgb(${ec[0]},${ec[1]},${ec[2]})`;
+    ctx.globalAlpha = st.worksEarthAlpha * 0.5;
+    ctx.lineWidth = S * 0.01 * ws;
+    for (const sgn of [-1, 1]) for (const run of runs) if (run.length > 1) { line(run, (i) => mid + (sgn * bandW(i)) / 2); ctx.stroke(); }
+    // loose ditch ticks: uneven spacing, length, angle and ink
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = st.worksColor;
+    const t0 = S * 0.03 * ws, tl = (band / (0.11 * S * ws)) * ws;
+    let tick = 0;
+    for (const run of runs) {
+      if (run.length < 2) continue;
+      let acc = S * 0.02 * ws;
+      for (let j = 1; j < run.length; j++) {
+        const a = run[j - 1], b = run[j], seg = cu(b) - cu(a);
+        while (acc <= seg) {
+          const u = acc / seg, base = off(a, t0), end = off(b, t0), ia = at(a), ib = at(b);
+          const x = base[0] + (end[0] - base[0]) * u, y = base[1] + (end[1] - base[1]) * u;
+          const mx = nx[ia] + (nx[ib] - nx[ia]) * u, my = ny[ia] + (ny[ib] - ny[ia]) * u;
+          const ml = Math.hypot(mx, my) || 1, ang = (rnd() - 0.5) * 0.5 * Math.min(1.5, wob + 0.3);
+          const ca = Math.cos(ang), sa = Math.sin(ang), dx = (mx * ca - my * sa) / ml, dy = (mx * sa + my * ca) / ml;
+          const len = S * tl * (tick++ & 1 ? 0.55 : 1) * (0.055 + rnd() * 0.055), bend = (rnd() - 0.5) * S * 0.025 * ws * wob;
+          ctx.globalAlpha = st.worksTicks * (0.45 + rnd() * 0.45);
+          ctx.lineWidth = S * ws * (0.008 + rnd() * 0.007);
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.quadraticCurveTo(x + dx * len * 0.5 - dy * bend, y + dy * len * 0.5 + dx * bend, x + dx * len, y + dy * len);
+          ctx.stroke();
+          acc += S * ws * (0.027 + rnd() * 0.03);
+        }
+        acc -= seg;
+      }
+    }
+    // parapet crest: one pass of ink whose weight follows the pen pressure; a faint inner edge on closed works
+    ctx.globalAlpha = 0.85;
+    for (const run of runs)
+      for (let j = 1; j < run.length; j++) {
+        const a = off(run[j - 1], 0), b = off(run[j], 0);
+        ctx.lineWidth = S * ws * (0.026 + noise(cu(run[j]), S * 0.1, 19.5) * 0.02);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+    if (o.inner) {
+      ctx.globalAlpha = 0.35;
+      ctx.lineWidth = S * 0.008 * ws;
+      for (const run of runs) if (run.length > 1) { line(run, () => -S * 0.055 * ws); ctx.stroke(); }
+    }
+    ctx.restore();
+    // gates: a small bridge over the ditch where a road crosses a closed work
+    if (o.bridges) {
+      const L = mid + band * 0.9 + S * 0.08 * ws, T = st.roadWidth * S * 1.8;
+      for (const rd of dense.roads)
+        for (let j = 0; j < rd.pts.length - 1; j++)
+          for (let i = 0; i < n; i++) {
+            const p = MM.segIntersect(rd.pts[j], rd.pts[j + 1], pts[i], pts[at(i + 1)]);
+            if (!p) continue;
+            const ang = Math.atan2(rd.pts[j + 1][1] - rd.pts[j][1], rd.pts[j + 1][0] - rd.pts[j][0]);
+            const dir = Math.sign(Math.cos(ang) * nx[i] + Math.sin(ang) * ny[i]) || 1, cx = p.x + Math.cos(ang) * dir * (L / 2 - S * 0.02 * ws), cy = p.y + Math.sin(ang) * dir * (L / 2 - S * 0.02 * ws);
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(ang);
+            ctx.fillStyle = st.bridgeColor;
+            ctx.globalAlpha = 0.95;
+            ctx.fillRect(-L / 2, -T / 2, L, T);
+            ctx.strokeStyle = st.bridgeEdge;
+            ctx.lineWidth = S * 0.014;
+            ctx.beginPath();
+            ctx.moveTo(-L / 2, -T / 2); ctx.lineTo(L / 2, -T / 2);
+            ctx.moveTo(-L / 2, T / 2); ctx.lineTo(L / 2, T / 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+    }
+  }
+
+  function drawWorks(ctx, doc, dense) {
+    for (const wk of dense.works) handWork(ctx, doc, dense, wk.pts, false, { seed: MM.hashStr(wk.ref.id || 'w') + (doc.seed | 0), flip: wk.ref.flip });
+  }
+
+  // Bastioned trace round a polygon: each corner becomes an arrowhead bastion (flank fl, salient sal).
+  MM.bastionTrace = function (V, fl, sal, frac = 0.3) {
+    const n = V.length;
+    let cx = 0, cy = 0;
+    for (const p of V) { cx += p[0]; cy += p[1]; }
+    cx /= n; cy /= n;
+    const nrm = (a, b) => {
+      const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      let x = (b[1] - a[1]) / L, y = -(b[0] - a[0]) / L;
+      if (x * ((a[0] + b[0]) / 2 - cx) + y * ((a[1] + b[1]) / 2 - cy) < 0) { x = -x; y = -y; }
+      return [x, y];
+    };
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const Pp = V[(i - 1 + n) % n], C = V[i], N = V[(i + 1) % n], n1 = nrm(Pp, C), n2 = nrm(C, N);
+      const c1 = [C[0] + (Pp[0] - C[0]) * frac, C[1] + (Pp[1] - C[1]) * frac], c2 = [C[0] + (N[0] - C[0]) * frac, C[1] + (N[1] - C[1]) * frac];
+      const dx = C[0] - cx, dy = C[1] - cy, dl = Math.hypot(dx, dy) || 1;
+      out.push(c1, [c1[0] + n1[0] * fl, c1[1] + n1[1] * fl], [C[0] + (dx / dl) * sal, C[1] + (dy / dl) * sal], [c2[0] + n2[0] * fl, c2[1] + n2[1] * fl], c2);
+    }
+    return out;
+  };
+
+  // Fort outline, outworks (ravelins) and barracks blocks, in map units.
+  MM.fortGeometry = function (f, S) {
+    const R = (f.size ?? 1) * S * 0.75, n = Math.max(3, Math.min(8, f.sides | 0 || 4)), star = f.shape === 'star';
+    const rot = (f.rot || 0) * RAD - Math.PI / 2 + (n % 2 ? 0 : Math.PI / n), b = f.bastion ?? 1;
+    const V = [];
+    for (let i = 0; i < n; i++) { const a = rot + (i * 2 * Math.PI) / n; V.push([f.x + Math.cos(a) * R, f.y + Math.sin(a) * R]); }
+    let main;
+    if (star) {
+      main = [];
+      for (let i = 0; i < 2 * n; i++) { const a = rot + (i * Math.PI) / n, rr = i % 2 ? R * 0.6 : R; main.push([f.x + Math.cos(a) * rr, f.y + Math.sin(a) * rr]); }
+    } else main = MM.bastionTrace(V, R * 0.11 * b, R * 0.38 * b);
+    const outworks = [], buildings = [];
+    const ap = R * Math.cos(Math.PI / n) * (star ? 0.6 : 1);
+    for (let i = 0; i < n; i++) {
+      const a = V[i], c = V[(i + 1) % n], mx = (a[0] + c[0]) / 2, my = (a[1] + c[1]) / 2;
+      const ang = rot + ((i + 0.5) * 2 * Math.PI) / n, ux = Math.cos(ang), uy = Math.sin(ang), px = -uy, py = ux;
+      if (f.ravelins && !star) {
+        const d = R * 0.3, w = R * 0.24, h = R * 0.32;
+        outworks.push([[mx + ux * d + px * w, my + uy * d + py * w], [mx + ux * (d + h), my + uy * (d + h)], [mx + ux * d - px * w, my + uy * d - py * w]]);
+      }
+      if (f.barracks !== false && i % Math.ceil(n / 4) === 0) {
+        const e = Math.hypot(c[0] - a[0], c[1] - a[1]) * (star ? 0.6 : 1);
+        buildings.push({ x: f.x + ux * ap * 0.52, y: f.y + uy * ap * 0.52, w: e * 0.42, h: R * 0.13, ang: ang + Math.PI / 2, dark: i % 2 === 0 });
+      }
+    }
+    return { main, outworks, buildings, R };
+  };
+
+  function closedDense(poly, step) { return MM.densify([...poly, poly[0]], step); }
+
+  // parade grounds go under roads and rivers
+  function drawFortGrounds(ctx, doc) {
+    const st = doc.style;
+    ctx.save();
+    ctx.fillStyle = st.fortGround;
+    ctx.globalAlpha = 0.45;
+    for (const f of doc.forts || []) {
+      const g = MM.fortGeometry(f, doc.hexSize);
+      polyPath(ctx, g.main);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawForts(ctx, doc, dense) {
+    const st = doc.style, S = doc.hexSize, step = S * 0.04;
+    for (const f of doc.forts || []) {
+      const g = MM.fortGeometry(f, S), seed = MM.hashStr(f.id || 'f') + (doc.seed | 0);
+      handWork(ctx, doc, dense, closedDense(g.main, step), true, { seed, mid: 0.045, band: 0.14, inner: true, bridges: true });
+      g.outworks.forEach((ow, i) => handWork(ctx, doc, dense, closedDense(ow, step), true, { seed: seed + 7 * (i + 1), ws: (st.worksWidth ?? 1) * 0.75, bridges: true }));
+      ctx.save();
+      for (const b of g.buildings) {
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.ang);
+        ctx.fillStyle = b.dark ? st.townDark : st.townRed;
+        ctx.globalAlpha = 0.92;
+        ctx.fillRect(-b.w / 2, -b.h / 2, b.w, b.h);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+  }
+
+  const cross2 = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+  // Convex hull (counter-clockwise in canvas terms: positive cross) of the buildings' corners.
+  function buildingHull(buildings) {
+    const P = [];
+    for (const b of buildings) {
+      const c = Math.cos(b.ang), s = Math.sin(b.ang);
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) P.push([b.x + (u * b.w * c) / 2 - (v * b.h * s) / 2, b.y + (u * b.w * s) / 2 + (v * b.h * c) / 2]);
+    }
+    P.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const lo = [], hi = [];
+    for (const p of P) { while (lo.length >= 2 && cross2(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let i = P.length - 1; i >= 0; i--) { const p = P[i]; while (hi.length >= 2 && cross2(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop(); hi.push(p); }
+    return lo.slice(0, -1).concat(hi.slice(0, -1));
+  }
+
+  const lineX = (a, b, c, d) => {
+    const r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]], den = r[0] * s[1] - r[1] * s[0];
+    if (Math.abs(den) < 1e-9) return null;
+    const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den;
+    return [a[0] + r[0] * t, a[1] + r[1] * t];
+  };
+
+  // Village curtain wall: the buildings' hull, short sides merged away by extending their neighbours
+  // (so it only grows and stays round the houses), pushed out by a margin, sharp corners cut off.
+  // Gives the irregular 5-8 sided enclosure of old town plans.
+  function townCurtain(buildings, S) {
+    let H = buildingHull(buildings);
+    if (H.length < 3) return null;
+    const cost = (i) => {
+      const n = H.length, a = H[(i - 1 + n) % n], b = H[i], c = H[(i + 1) % n], d = H[(i + 2) % n], x = lineX(a, b, c, d);
+      if (!x || cross2(b, c, x) >= 0) return { x: null, area: Infinity };   // neighbours don't meet outside
+      return { x, area: Math.abs(cross2(b, x, c)) / 2 };
+    };
+    while (H.length > 4) {
+      let bi = -1, best = { area: Infinity };
+      for (let i = 0; i < H.length; i++) { const c = cost(i); if (c.area < best.area) { best = c; bi = i; } }
+      if (bi < 0 || (H.length <= 8 && best.area > S * S * 0.008)) break;
+      const n = H.length;
+      H[bi] = best.x;
+      H.splice((bi + 1) % n, 1);
+    }
+    // offset each side outward and re-intersect, so sides stay parallel to the houses
+    const pad = S * 0.16, n = H.length, sgn = H.reduce((a, p, i) => a + cross2([0, 0], p, H[(i + 1) % n]), 0) > 0 ? -1 : 1;
+    const sides = H.map((a, i) => {
+      const b = H[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, ox = (-(b[1] - a[1]) / L) * pad * sgn, oy = ((b[0] - a[0]) / L) * pad * sgn;
+      return [[a[0] + ox, a[1] + oy], [b[0] + ox, b[1] + oy]];
+    });
+    let V = sides.map((s, i) => lineX(sides[(i - 1 + n) % n][0], sides[(i - 1 + n) % n][1], s[0], s[1]) || s[0]);
+    // chamfer corners sharper than ~115 degrees
+    const out = [];
+    for (let i = 0; i < V.length; i++) {
+      const p = V[(i - 1 + V.length) % V.length], c = V[i], q = V[(i + 1) % V.length];
+      const u = [p[0] - c[0], p[1] - c[1]], v = [q[0] - c[0], q[1] - c[1]], lu = Math.hypot(...u) || 1, lv = Math.hypot(...v) || 1;
+      const ang = Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1]) / (lu * lv))));
+      if (ang < 2.0) {
+        const cut = Math.min(S * 0.1, lu * 0.28, lv * 0.28);
+        out.push([c[0] + (u[0] / lu) * cut, c[1] + (u[1] / lu) * cut], [c[0] + (v[0] / lv) * cut, c[1] + (v[1] / lv) * cut]);
+      } else out.push(c);
+    }
+    return out;
+  }
+
+  // A stone curtain wall: a soft, slightly wobbly wash of the wall colour with darker edges, broken where roads pass.
+  function drawCurtain(ctx, doc, dense, poly, seed) {
+    const st = doc.style, S = doc.hexSize, pts = MM.densify([...poly, poly[0]], S * 0.03).slice(0, -1), n = pts.length;
+    if (n < 3) return;
+    const P = new MM.Perlin(seed), at = (i) => ((i % n) + n) % n;
+    let cx = 0, cy = 0;
+    for (const p of pts) { cx += p[0]; cy += p[1]; }
+    cx /= n; cy /= n;
+    const gap = (st.roadWidth * S) / 2 + S * 0.06;
+    const open = pts.map((p) => dense.roads.every((rd) => MM.nearestOnPath(rd.pts, p[0], p[1]).d > gap));
+    const runs = [];
+    if (open.every(Boolean)) runs.push([...Array(n + 1).keys()]);
+    else {
+      const s0 = open.indexOf(false);
+      for (let k = 1, cur = null; k <= n; k++) { const i = s0 + k; if (open[at(i)]) { if (!cur) runs.push((cur = [])); cur.push(i); } else cur = null; }
+    }
+    // wobble along the radial direction (fine for a convex enclosure)
+    const off = (i, d, ch) => {
+      const p = pts[at(i)], dx = p[0] - cx, dy = p[1] - cy, L = Math.hypot(dx, dy) || 1, w = d + P.noise(p[0] / (S * 0.2) + ch, p[1] / (S * 0.2)) * S * 0.008;
+      return [p[0] + (dx / L) * w, p[1] + (dy / L) * w];
+    };
+    const path = (run, d, ch) => { ctx.beginPath(); run.forEach((i, j) => { const q = off(i, d, ch); j ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }); };
+    const W = S * 0.105;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = st.wallColor;
+    for (const [lw, a, ch] of [[1, 0.42, 0], [0.8, 0.3, 3.1], [0.55, 0.25, 6.7]]) {
+      ctx.globalAlpha = a;
+      ctx.lineWidth = W * lw;
+      for (const run of runs) if (run.length > 1) { path(run, 0, ch); ctx.stroke(); }
+    }
+    const ec = MM.hexToRgb(st.wallColor).map((c) => Math.round(c * 255 * 0.7));
+    ctx.strokeStyle = `rgb(${ec[0]},${ec[1]},${ec[2]})`;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = S * 0.008;
+    for (const sg of [-1, 1]) for (const run of runs) if (run.length > 1) { path(run, (sg * W) / 2, 9.3); ctx.stroke(); }
+    ctx.restore();
+  }
+
+  // Bastioned village walls: convex hull of the buildings, simplified to 4-6 corners, each made a bastion.
+  function townTrace(buildings, S) {
+    let H = buildingHull(buildings);
+    const cross = cross2;
+    const tri = (a, b, c) => Math.abs(cross(a, b, c)) / 2;
+    while (H.length > 4) {
+      let bi = 0, ba = Infinity;
+      for (let i = 0; i < H.length; i++) { const a = tri(H[(i - 1 + H.length) % H.length], H[i], H[(i + 1) % H.length]); if (a < ba) { ba = a; bi = i; } }
+      if (H.length <= 6 && ba > S * S * 0.06) break;
+      H.splice(bi, 1);
+    }
+    let cx = 0, cy = 0;
+    for (const p of H) { cx += p[0]; cy += p[1]; }
+    cx /= H.length; cy /= H.length;
+    H = H.map(([x, y]) => { const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1, r = Math.max(d + S * 0.22, S * 0.5); return [cx + (dx / d) * r, cy + (dy / d) * r]; });
+    return MM.bastionTrace(H, S * 0.075, S * 0.24, 0.28);
+  }
+
+  // A village's walls: its buildings, the wall kind and the outline the wall follows (map units).
+  // 'wall' is a rounded rectangle round the buildings, 'bastion' a bastioned trace round their hull.
+  function townWalls(town, doc, dense) {
+    const S = doc.hexSize, { buildings, baseAng } = MM.townBuildings(town, doc, dense);
+    const walls = buildings.length ? town.walls || (town.walled ? 'wall' : 'none') : 'none';
+    const out = { buildings, baseAng, walls, poly: null };
+    if (walls === 'bastion') out.poly = townTrace(buildings, S);
+    if (walls === 'wall') out.poly = townCurtain(buildings, S);
+    if (!out.poly) out.walls = walls === 'bastion' ? 'bastion' : 'none';
+    return out;
+  }
+
+  // Ground inside walled villages, under roads and rivers: 'pale' (the fort parade-ground tint) or
+  // 'grey' (a stone-grey town wash with a faint lighter glacis round it, the old fortress-plan look).
+  function drawTownGrounds(ctx, doc, dense) {
+    const st = doc.style, S = doc.hexSize, k = ctx.getTransform().a || 1;
+    for (const town of doc.towns) {
+      const g = town.ground || 'none';
+      if (g === 'none') continue;
+      const w = townWalls(town, doc, dense);
+      if (!w.poly) continue;
+      ctx.save();
+      ctx.lineJoin = 'round';
+      if (g === 'grey') {
+        ctx.filter = `blur(${(S * 0.05 * k).toFixed(1)}px)`;
+        ctx.fillStyle = ctx.strokeStyle = st.townGlacis;
+        ctx.globalAlpha = 0.45;
+        polyPath(ctx, w.poly); ctx.closePath();
+        ctx.lineWidth = S * (w.walls === 'bastion' ? 0.36 : 0.2);
+        ctx.stroke(); ctx.fill();
+        ctx.filter = `blur(${(S * 0.012 * k).toFixed(1)}px)`;
+        ctx.fillStyle = st.townStone;
+        ctx.globalAlpha = 0.82;
+      } else {
+        ctx.filter = `blur(${(S * 0.02 * k).toFixed(1)}px)`;
+        ctx.fillStyle = st.fortGround;
+        ctx.globalAlpha = 0.45;
+      }
+      polyPath(ctx, w.poly); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawTowns(ctx, doc, dense) {
+    const st = doc.style, S = doc.hexSize;
+    for (const town of doc.towns) {
+      const { buildings, walls, poly } = townWalls(town, doc, dense);
+      const col = townColor(town, st);
+      const rnd = MM.rng((town.seed >>> 0) + 17);
+      if (walls === 'bastion') {
+        // a stone rampart is the same hand-drawn work in greys, with the wall colour for the parapet
+        const d = town.rampart === 'stone' ? Object.assign({}, doc, { style: Object.assign({}, st, { worksEarth: st.townRampart, worksColor: st.wallColor }) }) : doc;
+        handWork(ctx, d, dense, closedDense(townTrace(buildings, S), S * 0.04), true, { seed: (town.seed >>> 0) + 101, mid: 0.04, band: 0.12, inner: true, bridges: true });
+      }
+      if (walls === 'wall') drawCurtain(ctx, doc, dense, poly, (town.seed >>> 0) + 202);
+      for (const b of buildings) {
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.ang);
+        ctx.fillStyle = col;
+        ctx.globalAlpha = 0.9 + rnd() * 0.08;
+        ctx.beginPath();
+        ctx.rect(-b.w / 2, -b.h / 2, b.w, b.h);
+        if (b.L) ctx.rect(b.L.dx - b.L.w / 2, b.L.dy - b.L.h / 2 - b.h * 0.1, b.L.w, b.L.h);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    // lone buildings: farms and houses without a label
+    for (const h of doc.houses || []) {
+      const g = MM.housePlace(h, doc, dense);
+      ctx.save();
+      ctx.translate(g.x, g.y);
+      ctx.rotate(g.ang);
+      ctx.scale(1, g.flip);
+      ctx.fillStyle = townColor(h, st);
+      ctx.globalAlpha = 0.92;
+      ctx.beginPath();
+      for (const r of g.rects) ctx.rect(r[0], r[1], r[2], r[3]);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  /* Hex grid in ink. Each edge (or tick) is its own pen stroke: with style.gridHand > 0 the ends wander a little,
+     the line bows slightly, the weight varies from stroke to stroke and a faint second pass sits just beside it,
+     like a grid ruled by hand with a dip pen. All jitter is seeded by the edge's position, so it is stable. */
+  function drawGrid(ctx, doc) {
+    const st = doc.style, S = doc.hexSize;
+    if (st.gridMode === 'none') return;
+    const hand = st.gridHand ?? 0, lw = st.gridWidth * S, seed = doc.seed | 0;
+    ctx.save();
+    ctx.strokeStyle = st.gridColor;
+    ctx.lineCap = hand > 0 ? 'round' : 'butt';
+    const seen = new Set(), t = st.gridMode === 'lines' ? 1 : st.gridTick;
+    // strokes go into a few weight buckets so the whole grid is still only a handful of stroke() calls
+    const NB = hand > 0 ? 4 : 1, main = [], ghost = [];
+    for (let i = 0; i < NB; i++) { main.push(new Path2D()); ghost.push(new Path2D()); }
+    for (const [q, r] of MM.Hex.cover(doc)) {
+      const [cx, cy] = MM.Hex.center(q, r, doc), c = MM.Hex.corners(cx, cy, S, doc.orient);
+      for (let e = 0; e < 6; e++) {
+        const a = c[e], b = c[(e + 1) % 6], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+        const key = Math.round(mx * 2) + ',' + Math.round(my * 2);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const dx = ((b[0] - a[0]) * t) / 2, dy = ((b[1] - a[1]) * t) / 2;
+        if (!hand) { main[0].moveTo(mx - dx, my - dy); main[0].lineTo(mx + dx, my + dy); continue; }
+        const rnd = MM.rng(MM.hashStr(key) ^ seed), j = (v) => (rnd() * 2 - 1) * v;
+        const L = Math.hypot(dx, dy) * 2, ux = (dx * 2) / L, uy = (dy * 2) / L, nx = -uy, ny = ux;
+        // ends: a little short or long along the edge, a little off it across; bow: a gentle curve in the middle
+        const e0 = j(0.05) * L * hand, e1 = j(0.05) * L * hand, s0 = j(0.025) * L * hand, s1 = j(0.025) * L * hand;
+        const bow = j(0.035) * L * hand, slide = j(0.15) * L * hand;
+        const x0 = mx - dx - ux * e0 + nx * s0, y0 = my - dy - uy * e0 + ny * s0;
+        const x1 = mx + dx + ux * e1 + nx * s1, y1 = my + dy + uy * e1 + ny * s1;
+        const kx = (x0 + x1) / 2 + nx * bow + ux * slide, ky = (y0 + y1) / 2 + ny * bow + uy * slide;
+        const bi = Math.min(NB - 1, (rnd() * NB) | 0);
+        main[bi].moveTo(x0, y0); main[bi].quadraticCurveTo(kx, ky, x1, y1);
+        // second, lighter pass: starts a touch later, ends a touch sooner, drifts to one side
+        const g = (0.4 + rnd() * 0.6) * lw * hand, f0 = 0.04 + rnd() * 0.12, f1 = 0.96 - rnd() * 0.12;
+        const qp = (u) => { const w = 1 - u; return [w * w * x0 + 2 * w * u * kx + u * u * x1 + nx * g, w * w * y0 + 2 * w * u * ky + u * u * y1 + ny * g]; };
+        const p0 = qp(f0), p1 = qp(f1), pm = qp((f0 + f1) / 2);
+        ghost[bi].moveTo(p0[0], p0[1]); ghost[bi].quadraticCurveTo(2 * pm[0] - (p0[0] + p1[0]) / 2, 2 * pm[1] - (p0[1] + p1[1]) / 2, p1[0], p1[1]);
+      }
+    }
+    for (let i = 0; i < NB; i++) {
+      const wf = NB > 1 ? 1 + hand * (i / (NB - 1) - 0.5) * 0.7 : 1;
+      ctx.globalAlpha = st.gridAlpha;
+      ctx.lineWidth = lw * wf;
+      ctx.stroke(main[i]);
+      if (hand > 0) { ctx.globalAlpha = st.gridAlpha * 0.35 * hand; ctx.lineWidth = lw * wf * 0.55; ctx.stroke(ghost[i]); }
+    }
+    ctx.restore();
+  }
+
+  function drawMarkers(ctx, doc) {
+    const st = doc.style, S = doc.hexSize;
+    for (const m of doc.markers) {
+      const R = S * 0.24 * (m.scale ?? 1);
+      const c = MM.Hex.corners(m.x, m.y, R, doc.orient);
+      ctx.save();
+      ctx.fillStyle = st.markerFill;
+      ctx.globalAlpha = 0.88;
+      polyPath(ctx, c);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = st.markerText;
+      ctx.font = `700 ${R * 1.05}px "${st.titleFont}", Georgia, serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.text || '', m.x, m.y + R * 0.06);
+      ctx.restore();
+    }
+  }
+
+  function drawText(ctx, st, l) {
+    ctx.save();
+    ctx.translate(l.x, l.y);
+    ctx.rotate((l.rot || 0) * RAD);
+    ctx.font = MM.labelFont(l, st);
+    if ('letterSpacing' in ctx) ctx.letterSpacing = ((l.spacing ?? st.labelSpacing) * l.size * 0.1).toFixed(2) + 'px';
+    ctx.fillStyle = l.color || st.labelColor;
+    ctx.globalAlpha = l.alpha ?? 0.95;
+    ctx.textAlign = l.align || 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(l.text, 0, 0);
+    ctx.restore();
+  }
+
+  MM.townLabel = function (town, doc) {
+    const st = doc.style;
+    return {
+      text: st.labelUpper ? (town.name || '').toUpperCase() : town.name || '', x: town.x + (town.labelDx ?? 0), y: town.y + (town.labelDy ?? doc.hexSize * 0.42),
+      size: (town.labelSize ?? st.labelSize) * doc.hexSize, rot: town.labelRot ?? st.labelRot,
+      font: st.labelFont, weight: st.labelWeight,
+    };
+  };
+
+  // cheap stand-ins the editor draws on the view while a village or label is dragged (no walls, grounds or grain)
+  MM.drawLabelPreview = function (ctx, doc, l) { if (l.text) drawText(ctx, doc.style, l); };
+  MM.drawTownPreview = function (ctx, doc, town, dense) {
+    ctx.save();
+    ctx.fillStyle = townColor(town, doc.style);
+    ctx.globalAlpha = 0.9;
+    for (const b of MM.townBuildings(town, doc, dense).buildings) {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.ang);
+      ctx.beginPath();
+      ctx.rect(-b.w / 2, -b.h / 2, b.w, b.h);
+      if (b.L) ctx.rect(b.L.dx - b.L.w / 2, b.L.dy - b.L.h / 2 - b.h * 0.1, b.L.w, b.L.h);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+    if (town.name) drawText(ctx, doc.style, MM.townLabel(town, doc));
+  };
+
+  function drawLabels(ctx, doc) {
+    const st = doc.style;
+    for (const t of doc.towns) if (t.name) drawText(ctx, st, MM.townLabel(t, doc));
+    for (const l of doc.labels) drawText(ctx, st, l);
+  }
+
+  function drawSpeckles(ctx, doc) {
+    const st = doc.style;
+    if (st.speckle <= 0) return;
+    const rnd = MM.rng(doc.seed * 3 + 1), n = Math.floor(((doc.width * doc.height) / 2500) * st.speckle);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    for (let i = 0; i < n; i++) {
+      const x = rnd() * doc.width, y = rnd() * doc.height, ci = rnd();
+      const col = st.speckleColors[ci < 0.6 ? 0 : ci < 0.9 ? 1 : 2];
+      const rr = 0.4 + Math.pow(rnd(), 3) * 1.8;
+      ctx.globalAlpha = 0.25 + rnd() * 0.5;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(x, y, rr, rr * (0.6 + rnd() * 0.4), rnd() * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /* ---------- stage 3 + entry point ---------- */
+  // per-pixel paper grain × vignette multiplier; depends only on size, seed and two style values
+  let finishCache = null;
+  function getFinish(W, H, k, seed, grain, vignette) {
+    const key = [W, H, k, seed, grain, vignette].join(':');
+    if (finishCache && finishCache.key === key) return finishCache.mul;
+    const gr = getGrain(W, H, k, seed), gs = grain * 0.075, mul = new Float32Array(W * H);
+    for (let y = 0, i = 0; y < H; y++) {
+      const dy = (y / H - 0.5) * 2;
+      for (let x = 0; x < W; x++, i++) {
+        const dx = (x / W - 0.5) * 2;
+        const v = Math.max(0, Math.sqrt(dx * dx * 0.85 + dy * dy * 0.85) - 0.5);
+        mul[i] = (1 + gr[i] * gs) * (1 - vignette * v * v * 1.1);
+      }
+    }
+    if (W * H <= 16e6) finishCache = { key, mul }; // don't pin a print-size buffer in memory
+    return mul;
+  }
+  /* Terrain cache keys. The terrain is built in two steps with different costs:
+     - fields (distance fields, blurs, noise): the slow part. gkey = what they depend on.
+     - painting the pixels from the fields: pkey = every other style key the terrain reads.
+     Style keys in INK_ONLY are only read by the vector ink and finish (stages 2 and 3), so changing them
+     leaves the terrain as it is. A style key in neither list counts as a paint key: a new setting can cost a
+     repaint it didn't need, but never leaves a stale terrain. */
+  const TERRAIN_GEOM = ['washScale', 'levelSmooth', 'levelWarp', 'forestSmooth', 'forestWarp', 'waterSmooth', 'waterWarp',
+    'marshSmooth', 'marshWarp', 'marshPools', 'roadWidth', 'riverWidth'];
+  const INK_ONLY = new Set(['grain', 'speckle', 'speckleColors', 'vignette', 'fieldColor', 'fieldAlpha', 'parcelTints', 'parcelInk',
+    'parcelPale', 'parcelTint', 'parcelTooth', 'marshColor', 'marshReed', 'marshAlpha', 'marshSpacing', 'marshTufts', 'waterStreaks',
+    'waterStreak', 'riverFill', 'riverEdge', 'riverOutline', 'worksColor', 'worksEarth', 'worksEarthAlpha', 'worksWidth', 'worksTicks',
+    'worksWobble', 'fortGround', 'roadColor', 'roadAlpha', 'bridgeColor', 'bridgeEdge', 'bridgeStyle', 'townRed', 'townDark', 'wallColor',
+    'buildingScale', 'townStone', 'townGlacis', 'townRampart', 'labelFont', 'labelWeight', 'labelColor', 'labelSize', 'labelSpacing',
+    'labelRot', 'labelUpper', 'titleFont', 'subFont', 'gridMode', 'gridColor', 'gridAlpha', 'gridWidth', 'gridTick', 'gridHand',
+    'markerFill', 'markerText', 'palette',
+    'waterBank', 'waterOutline']); // the last two are no longer used; older maps still carry them
+  function terrainKeys(doc) {
+    const st = doc.style, g = [doc.width, doc.height, doc.hexSize, doc.orient, doc.gridOffset, doc.gridAnchor, doc.seed, (st.levels || []).length];
+    for (const key of TERRAIN_GEOM) g.push(st[key]);
+    const p = {};
+    // the ink look's own keys (ink*, look) never touch the watercolour terrain
+    for (const key of Object.keys(st).sort()) if (!INK_ONLY.has(key) && !TERRAIN_GEOM.includes(key) && key !== 'look' && !key.startsWith('ink')) p[key] = st[key];
+    return { gkey: JSON.stringify(g), pkey: JSON.stringify(p) };
+  }
+
+  MM.renderMap = function (doc, k) {
+    if (doc.style.look === 'ink' && MM.renderInk) return MM.renderInk(doc, k);
+    const W = Math.max(1, Math.round(doc.width * k)), H = Math.max(1, Math.round(doc.height * k));
+    const { gkey, pkey } = terrainKeys(doc);
+    const hexes = new Map();
+    for (const key in doc.hexes) hexes.set(key, JSON.stringify(doc.hexes[key]));
+    // river lines and big-river outlines are part of the terrain pixels too: key -> [json, bbox]
+    const wkey = (o) => JSON.stringify([o.pts, o.size, o.taperStart, o.taperEnd, o.w0, o.w1, o.island]);
+    const waters = new Map();
+    const pad = (o) => (o.size ?? 1.2) * doc.hexSize * 1.8 + doc.hexSize;
+    for (const [pre, list] of [['r', doc.rivers], ['b', doc.bigRivers || []]])
+      list.forEach((o, i) => {
+        const xs = o.pts.map((p) => p[0]), ys = o.pts.map((p) => p[1]), m = pre === 'r' ? pad(o) : doc.hexSize * 0.5;
+        waters.set(pre + (o.id || i), [wkey(o), { x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m }]);
+      });
+    // roads too: woods and marsh keep a clear verge along them
+    doc.roads.forEach((o, i) => {
+      if (!o.pts.length) return;
+      const xs = o.pts.map((p) => p[0]), ys = o.pts.map((p) => p[1]), m = doc.hexSize * 0.5;
+      waters.set('d' + (o.id || i), [JSON.stringify([o.pts, o.w]), { x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m }]);
+    });
+    let tc = terrainCache.get(k), mode = 'cached';
+    const t0 = performance.now();
+    // hexes whose contents changed since the cached terrain was drawn
+    let dirty = null;
+    if (tc && tc.gkey === gkey) {
+      const touch = (key) => {
+        const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc);
+        if (!dirty) dirty = { x0: cx, y0: cy, x1: cx, y1: cy };
+        else { dirty.x0 = Math.min(dirty.x0, cx); dirty.y0 = Math.min(dirty.y0, cy); dirty.x1 = Math.max(dirty.x1, cx); dirty.y1 = Math.max(dirty.y1, cy); }
+      };
+      for (const [key, v] of hexes) if (tc.hexes.get(key) !== v) touch(key);
+      for (const key of tc.hexes.keys()) if (!hexes.has(key)) touch(key);
+      const box = (b) => {
+        if (!dirty) dirty = { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 };
+        else { dirty.x0 = Math.min(dirty.x0, b.x0); dirty.y0 = Math.min(dirty.y0, b.y0); dirty.x1 = Math.max(dirty.x1, b.x1); dirty.y1 = Math.max(dirty.y1, b.y1); }
+      };
+      const old = tc.waters || new Map();
+      for (const [key, v] of waters) { const o = old.get(key); if (!o || o[0] !== v[0]) { box(v[1]); if (o) box(o[1]); } }
+      for (const [key, o] of old) if (!waters.has(key)) box(o[1]);
+    }
+    if (!tc || tc.gkey !== gkey) mode = 'full';
+    // colours / strengths only: paint again from the cached fields
+    else if (tc.pkey !== pkey) mode = !dirty && tc.canvas.fields ? 'repaint' : 'full';
+    else if (dirty) {
+      // a partial redraw pays off only while the patch is small and the layer stack is unchanged
+      const S = doc.hexSize * k, M = terrainReach(doc.style, S, k) * 2 + S * 1.2;
+      const area = ((dirty.x1 - dirty.x0) * k + 2 * M) * ((dirty.y1 - dirty.y0) * k + 2 * M);
+      const sg = terrainSig(doc);
+      mode = !!tc.canvas.marsh === !!sg.marsh && !!tc.canvas.water === !!sg.water && area < W * H * 0.5 ? 'partial' : 'full';
+    }
+    if (mode === 'full') {
+      tc = { gkey, pkey, hexes, waters, canvas: renderTerrain(doc, k) };
+      if (terrainCache.size > 3) terrainCache.clear();
+      terrainCache.set(k, tc);
+      // fields are kept for one size at a time (memory)
+      if (tc.canvas.fields) for (const [kk, e] of terrainCache) if (kk !== k) e.canvas.fields = null;
+    } else if (mode === 'repaint') {
+      tc.canvas = renderTerrain(doc, k, null, null, tc.canvas.fields);
+      tc.pkey = pkey;
+    } else if (mode === 'partial') {
+      renderTerrain(doc, k, tc.canvas, dirty);
+      tc.hexes = hexes; tc.waters = waters;
+    }
+    const t1 = performance.now();
+    const out = document.createElement('canvas');
+    out.width = W; out.height = H;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(tc.canvas, 0, 0);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    const dense = MM.densePaths(doc);
+    drawFields(ctx, doc);
+    if (doc.parcels && doc.parcels.length) {
+      drawParcels(ctx, doc, k);
+      // woods sit on top of the fields
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (tc.canvas.woods) ctx.drawImage(tc.canvas.woods, 0, 0);
+      ctx.setTransform(k, 0, 0, k, 0, 0);
+    }
+    drawMarsh(ctx, doc, tc.canvas.marsh);
+    drawVerges(ctx, doc, dense, tc.canvas, k, W, H);
+    drawFortGrounds(ctx, doc);
+    drawTownGrounds(ctx, doc, dense);
+    drawStreaks(ctx, doc, dense, tc.canvas.water);
+    drawRoads(ctx, doc, dense, k, W, H);
+    drawBridges(ctx, doc, dense);
+    drawWorks(ctx, doc, dense);
+    drawForts(ctx, doc, dense);
+    drawTowns(ctx, doc, dense);
+    drawGrid(ctx, doc);
+    drawMarkers(ctx, doc);
+    drawLabels(ctx, doc);
+    drawSpeckles(ctx, doc);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    // paper grain + vignette over everything (so ink and roads sit "in" the paper)
+    const mul = getFinish(W, H, k, doc.seed | 0, doc.style.grain, doc.style.vignette);
+    const id = ctx.getImageData(0, 0, W, H), d = id.data;
+    for (let i = 0, p = 0, n = W * H; i < n; i++, p += 4) {
+      const m = mul[i];
+      d[p] *= m; d[p + 1] *= m; d[p + 2] *= m;
+    }
+    ctx.putImageData(id, 0, 0);
+    out.stats = { terrain: t1 - t0, total: performance.now() - t0, mode };
+    return out;
+  };
+
+  /* Pieces the ink look (render-ink.js) shares with this renderer. */
+  MM._render = {
+    polyPath, closedDense, getFinish, townWalls, townColor, handWork, drawCurtain, townTrace,
+    drawWorks, drawForts, drawFortGrounds, drawGrid, drawMarkers,
+  };
+})();

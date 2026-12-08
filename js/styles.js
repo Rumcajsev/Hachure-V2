@@ -1,0 +1,147 @@
+/* The map style (Rivoli look). Colours and strengths are editable; sizes are fractions of the hex radius (S). */
+(function () {
+  const MM = window.MM;
+
+  MM.DEFAULT_STYLE = {
+    // paper & watercolour wash
+    wash: ['#dcc777', '#93b066'], washAmount: 0.6, washLum: 0.35, washScale: 600, bloom: 0.8,
+    grain: 1.1, speckle: 1.4, speckleColors: ['#b5772c', '#7d5a2a', '#2b241c'], vignette: 0.25,
+    // elevation
+    levels: ['#c4b977', '#abb06b', '#90a96b', '#7c9f74', '#6c9378', '#5d8673'],
+    levelSmooth: 1.0, levelWarp: 0.45, edgeRough: 1.2,
+    slopeColor: '#335f33', slopeWidth: 0.5, slopeDensity: 1.0, slopeFalloff: 1.8,
+    slopeDotSpacing: 0.036, slopeDotSize: 0.014,
+    // woods
+    forestColors: ['#2d6a3a', '#1d6c6a'], forestTint: '#6f9a5c', forestTintAmt: 0.3,
+    forestDensity: 0.85, forestDotSpacing: 0.1, forestDotSize: 0.032, forestSmooth: 0.8, forestWarp: 0.35,
+    // fields
+    fieldColor: '#4c6c2f', fieldAlpha: 0.22,
+    // field parcels (Field tool): tints yellow-green, light green, green, deep green; ink for dark and pale lines
+    parcelTints: ['#d8c050', '#b4cc60', '#7aa848', '#5a9440'], parcelInk: '#2c4418', parcelPale: '#f6f2cf',
+    parcelTint: 1, parcelTooth: 1,
+    // marsh: mostly horizontal water dashes, a few small pools and reed tufts
+    marshColor: '#24626e', marshTint: '#86a580', marshTintAmt: 0.35, marshReed: '#3d5a2a',
+    marshAlpha: 0.75, marshSpacing: 0.075, marshPools: 0.35, marshTufts: 0.3, marshSmooth: 0.8, marshWarp: 0.3,
+    // water: lakes, big rivers and river lines share one look: even colour, soft edge; waterStreaks 0 = no flow streaks
+    waterColor: '#1e8094', waterEdge: '#13324a', waterSmooth: 0.9, waterWarp: 0.25,
+    waterStreaks: 0.35, waterStreak: '#eef6f2',
+    // riverWidth only converts old maps' river widths; the river colours are kept for bridges and old files
+    riverWidth: 0.48, riverFill: '#1f8296', riverEdge: '#162c40', riverOutline: '#5f9440',
+    // fieldworks: parapet line, earth band, ditch ticks on the front (enemy) side
+    worksColor: '#3e3224', worksEarth: '#a88d58', worksEarthAlpha: 0.5, worksWidth: 1, worksTicks: 0.85, worksWobble: 1, fortGround: '#e6dca6',
+    // roads & villages
+    roadColor: '#e8e4d0', roadWidth: 0.085, roadAlpha: 0.88, roadClearance: 0.06,
+    bridgeColor: '#cdb3a4', bridgeEdge: '#5b4038', bridgeStyle: 'stone',
+    townRed: '#9a2d26', townDark: '#3a2b28', wallColor: '#5f605a', buildingScale: 1,
+    // walled villages: grey stone ground inside, the lighter glacis round it, and the stone rampart's wash
+    townStone: '#b1b2ab', townGlacis: '#d6d6ce', townRampart: '#9b9a90',
+    // labels
+    labelFont: 'Zilla Slab', labelWeight: 700, labelColor: '#1b1915', labelSize: 0.22, labelSpacing: 0.25, labelRot: 0, labelUpper: true,
+    titleFont: 'Zilla Slab', subFont: 'Alegreya',
+    // grid
+    gridMode: 'ticks', gridColor: '#2c2c28', gridAlpha: 0.72, gridWidth: 0.026, gridTick: 0.4, gridHand: 0.6,
+    // markers
+    markerFill: '#f3f0e3', markerText: '#ada27a',
+    // Look: 'watercolour' (the Rivoli wash) or 'ink' (pen-and-ink battle plan). The ink* keys are read only by the
+    // ink look; line weights are in mm, hachure length in hex radii, the others are multipliers.
+    look: 'watercolour',
+    inkPaper: '#fcfbf6', inkColor: '#1c1b19', inkLineWeight: 0.25, inkJitter: 1, inkGrain: 0.12,
+    inkHachColor: '#2f2c28', inkHachLength: 0.25, inkHachDensity: 1, inkHachWeight: 0.15, inkFestoon: true,
+    inkTreeColors: ['#3f8b3b', '#4b9a43', '#35793a', '#5aa24a'], inkTreeOutline: '#1d3a1b', inkTreeSize: 1.4, inkTreeSpacing: 1, inkLoneTrees: 0.4,
+    inkOlive: '#adc35a', inkOliveEdge: '#4f5d22', inkParcelTints: ['#c8c75c', '#adc35a', '#93b453', '#7aa04a'],
+    inkWater: '#2350d2', inkWaterFill: '#b3d0f2', inkBrookMax: 0.2, inkMarsh: '#2b7186',
+    inkBuilding: '#1c1b19', inkRoof: '#c9452f',
+    inkLabelFont: 'Patrick Hand SC', inkLetterJitter: 1,
+  };
+
+  /* Colour presets (seasons). They only change colours; strengths, sizes and fonts stay as you set them. */
+  const COLOUR_KEYS = ['wash', 'levels', 'slopeColor', 'forestColors', 'forestTint', 'fieldColor', 'parcelTints', 'parcelInk', 'parcelPale', 'marshColor', 'marshTint', 'marshReed', 'waterColor', 'waterEdge',
+    'riverFill', 'riverEdge', 'riverOutline', 'roadColor', 'worksColor', 'worksEarth', 'fortGround', 'speckleColors'];
+  const pick = (o) => Object.fromEntries(COLOUR_KEYS.map((k) => [k, o[k]]));
+  MM.PALETTES = {
+    spring: {
+      label: 'Spring',
+      wash: ['#e0da8a', '#8cc068'], levels: ['#cac97f', '#aac170', '#8fb96f', '#79ae78', '#68a07c', '#589377'],
+      slopeColor: '#2e6b35', forestColors: ['#3c8b3c', '#2a8a72'], forestTint: '#86b56a', fieldColor: '#4c8a2b',
+      parcelTints: ['#d8d060', '#a8d060', '#78b048', '#58a040'], parcelInk: '#2c4a18', parcelPale: '#f4f4d0',
+      marshColor: '#22707a', marshTint: '#93b878', marshReed: '#3f6a2c',
+      waterColor: '#2a93a7', waterEdge: '#15405a',
+      riverFill: '#2a95a9', riverEdge: '#173a52', riverOutline: '#6ea94a', roadColor: '#eeebd8', worksColor: '#3e3424', worksEarth: '#a99a5c', fortGround: '#e8e2a6',
+      speckleColors: ['#b98a3a', '#7d6a2a', '#2b2a1c'],
+    },
+    summer: Object.assign({ label: 'Summer' }, pick(MM.DEFAULT_STYLE)),
+    autumn: {
+      label: 'Autumn',
+      // Austerlitz-like: blue-grey low ground broken by ochre washes, olive-brown heights, mixed rust and green woods
+      wash: ['#c99f50', '#8a9990'], levels: ['#a8ab97', '#bea776', '#ab935e', '#988455', '#86774c', '#766c48'],
+      slopeColor: '#55492c', forestColors: ['#8e4624', '#4c7d62'], forestTint: '#9c9466', fieldColor: '#6c5a2c',
+      parcelTints: ['#c9a04a', '#b0a65a', '#8f8a4a', '#7a6a3a'], parcelInk: '#4a3a1c', parcelPale: '#f2e6c8',
+      marshColor: '#2a5470', marshTint: '#9a9a78', marshReed: '#6a5326',
+      waterColor: '#1c5a8c', waterEdge: '#0e3457',
+      riverFill: '#245a93', riverEdge: '#163a6a', riverOutline: '#7f8a6a', roadColor: '#ece2d5', worksColor: '#3b2b20', worksEarth: '#a8875a', fortGround: '#dccb9c',
+      speckleColors: ['#c0702a', '#94501f', '#2a221a'],
+    },
+    winter: {
+      label: 'Winter',
+      wash: ['#f0f0ea', '#c6d1d5'], levels: ['#e4e2d8', '#dadfd8', '#ced6d3', '#c2ccca', '#b5c2c2', '#a9b8ba'],
+      slopeColor: '#5f727b', forestColors: ['#2c463a', '#3a564f'], forestTint: '#b5c3ba', fieldColor: '#868b82',
+      parcelTints: ['#d8d4c4', '#c8ccc0', '#aab4ac', '#93a09a'], parcelInk: '#4a5250', parcelPale: '#ffffff',
+      marshColor: '#5d7a88', marshTint: '#c9d3d2', marshReed: '#6b6a5a',
+      waterColor: '#7ea2b2', waterEdge: '#3c5969',
+      riverFill: '#84abba', riverEdge: '#395465', riverOutline: '#b3c5ca', roadColor: '#bfb3a0', worksColor: '#4a4540', worksEarth: '#9c9384', fortGround: '#f2f1ea',
+      speckleColors: ['#8a8f94', '#5d646a', '#2b2a2a'],
+    },
+  };
+  MM.DEFAULT_STYLE.palette = 'summer';
+
+  MM.applyPalette = function (style, name) {
+    const p = MM.PALETTES[name];
+    for (const k of COLOUR_KEYS) style[k] = Array.isArray(p[k]) ? p[k].slice() : p[k];
+    style.palette = name;
+  };
+
+  MM.FONTS = ['Zilla Slab', 'Oswald', 'Alegreya', 'Alegreya SC', 'IM Fell English SC', 'Patrick Hand SC', 'Architects Daughter', 'Georgia'];
+
+  /* Paper: sizes in mm. Map units are pixels at 1x, MM.PXMM per mm (5 px/mm = 127 dpi at 1x). */
+  MM.PXMM = 5;
+  MM.PAPERS = { A5: [148, 210], A4: [210, 297], A3: [297, 420], A2: [420, 594], A1: [594, 841], A0: [841, 1189] };
+  MM.defaultPaper = () => ({ size: 'A3', landscape: true, w: 420, h: 297, margin: 10, marginColor: '#ffffff' });
+  // normalise p (fills w/h from a preset + orientation) and size the map area to the sheet minus margins
+  MM.applyPaper = function (doc, p) {
+    p = Object.assign(MM.defaultPaper(), p);
+    if (MM.PAPERS[p.size]) {
+      const [a, b] = MM.PAPERS[p.size];
+      [p.w, p.h] = p.landscape ? [b, a] : [a, b];
+    } else {
+      p.size = 'custom';
+      p.w = Math.max(20, +p.w || 0); p.h = Math.max(20, +p.h || 0);
+      p.landscape = p.w >= p.h;
+    }
+    p.margin = Math.max(0, Math.min(+p.margin || 0, Math.min(p.w, p.h) / 2 - 5));
+    doc.paper = p;
+    doc.width = Math.round((p.w - 2 * p.margin) * MM.PXMM);
+    doc.height = Math.round((p.h - 2 * p.margin) * MM.PXMM);
+    return doc;
+  };
+  // maps saved before paper sizes existed: treat their pixel size as a custom sheet with no margin
+  MM.paperFromSize = (doc) => ({ size: 'custom', w: +(doc.width / MM.PXMM).toFixed(1), h: +(doc.height / MM.PXMM).toFixed(1), margin: 0, marginColor: '#ffffff' });
+
+  MM.newDoc = function (paper) {
+    const d = {
+      version: 3,
+      width: 2000, height: 1414,
+      hexSize: 90, orient: 'pointy', gridOffset: { x: 0, y: 0 }, gridAnchor: true,
+      seed: 1797,
+      style: JSON.parse(JSON.stringify(MM.DEFAULT_STYLE)),
+      hexes: {}, parcels: [], roads: [], rivers: [], bigRivers: [], works: [], forts: [], towns: [], houses: [], crossings: [], labels: [], markers: [],
+    };
+    return MM.applyPaper(d, paper || MM.defaultPaper());
+  };
+
+  /* Web fonts are only fetched once used, so request every weight up front. */
+  MM.loadFonts = function () {
+    const jobs = [];
+    for (const f of MM.FONTS) for (const w of [400, 500, 600, 700]) jobs.push(document.fonts.load(`${w} 24px "${f}"`).catch(() => null));
+    return Promise.all(jobs).then(() => document.fonts.ready);
+  };
+})();
