@@ -596,7 +596,137 @@
     return { roads, rivers, works };
   };
 
+  // world corners of an oriented box {x, y, w, h, ang}, optionally inflated by m
+  function boxCorners(b, m = 0) {
+    const c = Math.cos(b.ang), s = Math.sin(b.ang), hw = b.w / 2 + m, hh = b.h / 2 + m;
+    return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([u, v]) => [b.x + u * c - v * s, b.y + u * s + v * c]);
+  }
+  // separating-axis test for two oriented boxes, each inflated by m
+  function boxesOverlap(A, B, m) {
+    const a = boxCorners(A, m), b = boxCorners(B, m);
+    for (const P of [a, b]) for (let i = 0; i < 2; i++) {
+      const nx = -(P[i + 1][1] - P[i][1]), ny = P[i + 1][0] - P[i][0];
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (const p of a) { const d = p[0] * nx + p[1] * ny; if (d < a0) a0 = d; if (d > a1) a1 = d; }
+      for (const p of b) { const d = p[0] * nx + p[1] * ny; if (d < b0) b0 = d; if (d > b1) b1 = d; }
+      if (a1 < b0 || b1 < a0) return false;
+    }
+    return true;
+  }
+  // the boxes a building covers: its body and, if it has one, its L wing (as the renderer draws it)
+  function buildingBoxes(b) {
+    const out = [{ x: b.x, y: b.y, w: b.w, h: b.h, ang: b.ang }];
+    if (b.L) {
+      const c = Math.cos(b.ang), s = Math.sin(b.ang), u = b.L.dx, v = b.L.dy - b.h * 0.1;
+      out.push({ x: b.x + u * c - v * s, y: b.y + u * s + v * c, w: b.L.w, h: b.L.h, ang: b.ang });
+    }
+    return out;
+  }
+
+  /* Village layout that follows every road through the village, not only the nearest one.
+
+     1. Arms: every road within ~half a hex of the village point gives one or two arms, running out from the
+        point nearest the village (a road passing through gives two, a road ending there gives one).
+     2. Slots: each arm has two sides, each side a row of houses with a cursor that starts at the junction.
+     3. Round robin: every slot places one house per round, so the corners fill first and the village grows
+        outwards evenly along all its roads. A house slides along its row until it clears every road and every
+        house already placed, so the first one on each row sits snug against the crossing road.
+     4. Corner houses often get an L wing at the junction end, running back along the crossing road.
+     5. Spread sets how loose the village is, whatever its size: at low spread houses almost touch and every
+        corner is built; at high spread the gaps and empty plots widen, houses sit back from the road by varying
+        amounts and at varying angles, some stand end-on, and some rows start a way out from the junction. */
   MM.townBuildings = function (town, doc, dense) {
+    const S = doc.hexSize, st = doc.style, rnd = MM.rng(town.seed >>> 0);
+    const rw = (rd) => st.roadWidth * S * (rd.ref.w ?? 1);
+    const count = town.count ?? 6, spread = (town.spread ?? 1) * S;
+    const sc = (town.bsize ?? 1) * (st.buildingScale ?? 1);
+
+    // 1. arms
+    const arms = [];
+    for (const rd of dense.roads) {
+      const n = MM.nearestOnPath(rd.pts, town.x, town.y);
+      if (!n || n.d > S * 0.45) continue;
+      const total = rd.cum[rd.cum.length - 1], s0 = rd.cum[n.idx] + (rd.cum[n.idx + 1] - rd.cum[n.idx]) * n.t;
+      for (const dir of [1, -1]) {
+        const len = dir > 0 ? total - s0 : s0;
+        if (len > S * 0.1) arms.push({ rd, s0, dir, len, w: rw(rd), track: rd.ref.cls === 'track' });
+      }
+    }
+    if (!arms.length) return scatterTownBuildings(town, doc, dense);
+    const at = (arm, u) => MM.walkPath(arm.rd.pts, arm.rd.cum, 0, 0, arm.s0 + arm.dir * u);
+
+    // road clearance: sample the box outline and centre against every road
+    const clr = S * 0.02;
+    const hitsRoad = (b) => {
+      const P = boxCorners(b), pts = [[b.x, b.y]];
+      for (let i = 0; i < 4; i++) {
+        const p = P[i], q = P[(i + 1) % 4];
+        for (const t of [0, 0.25, 0.5, 0.75]) pts.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+      }
+      for (const rd of dense.roads) {
+        const lim = rw(rd) / 2 + clr;
+        for (const [x, y] of pts) if (MM.nearestOnPath(rd.pts, x, y).d < lim) return true;
+      }
+      return false;
+    };
+
+    // looseness from the spread slider: 0 at spread 0.5 (tight, built-up) to 1 at spread 2.5 (a straggling hamlet)
+    const loose = Math.max(0, Math.min(1, ((town.spread ?? 1) - 0.5) / 2));
+
+    // 2. slots, in a seeded shuffled order; in a loose village some rows start a way out from the junction
+    const slots = [];
+    for (const arm of arms) for (const side of [-1, 1]) {
+      const u = rnd() < loose * 0.7 ? S * (0.08 + rnd() * 0.45) * (0.5 + loose) : 0;
+      slots.push({ arm, side, u, n: 0 });
+    }
+    for (let i = slots.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [slots[i], slots[j]] = [slots[j], slots[i]]; }
+
+    const out = [], placed = [];
+    let limit = spread * 0.45;
+    const tryPlace = (sl) => {
+      const { arm, side } = sl, end = Math.min(arm.len, limit);
+      const w = S * (0.16 + rnd() * 0.16) * sc, h = S * (0.11 + rnd() * 0.07) * sc;
+      // loose villages: some houses stand end-on to the road, and they sit back from it by varying amounts
+      const endOn = rnd() < loose * 0.2, along = endOn ? h : w, depth = endOn ? w : h;
+      const corner = sl.n === 0 && sl.u === 0, wing = !endOn && (corner ? rnd() < 0.6 : rnd() < 0.12), wingEnd = corner ? -1 : rnd() < 0.5 ? -1 : 1;
+      const jit = (rnd() - 0.5) * (0.08 + loose * 0.35), back = Math.pow(rnd(), 1.5) * S * (0.015 + loose * 0.16);
+      for (let k = 0; k < 80; k++) {
+        const u = sl.u;
+        if (u + along > end) return false;
+        const a = at(arm, u), b = at(arm, u + along);
+        const ra = Math.atan2(b.y - a.y, b.x - a.x) + jit, nx = -Math.sin(ra), ny = Math.cos(ra);
+        const off = arm.w / 2 + S * 0.03 + depth / 2 + back;
+        const bld = { x: (a.x + b.x) / 2 + nx * off * side, y: (a.y + b.y) / 2 + ny * off * side, w, h, ang: ra + (endOn ? Math.PI / 2 : 0), L: null };
+        // the wing runs back from the road; at a corner it sits at the junction end, along the crossing road
+        if (wing) bld.L = { dx: wingEnd * w * 0.32, dy: side > 0 ? h * 0.75 : -h * 0.65, w: w * 0.34, h: h * 0.7 };
+        const boxes = buildingBoxes(bld);
+        if (boxes.some(hitsRoad) || boxes.some((x) => placed.some((p) => boxesOverlap(x, p, S * 0.008)))) { sl.u += S * 0.025; continue; }
+        out.push(bld); placed.push(...boxes); sl.n++;
+        // gaps between neighbours, and the odd empty plot, both grow with looseness
+        sl.u = u + along + S * (0.015 + rnd() * 0.035) * (1 + loose * 3) + (rnd() < 0.15 + loose * 0.35 ? S * (0.08 + rnd() * 0.12) * (1 + loose * 2) : 0);
+        return true;
+      }
+      return false;
+    };
+
+    // 3. round robin, reaching further out along the arms until the count is met
+    for (let pass = 0; pass < 6 && out.length < count; pass++, limit += spread * 0.3) {
+      for (let progress = true; progress && out.length < count;) {
+        progress = false;
+        for (const sl of slots) {
+          if (out.length >= count) break;
+          if (sl.arm.track && sl.n > 0 && rnd() < 0.4) { progress = true; continue; } // tracks build up more thinly
+          if (tryPlace(sl)) progress = true;
+        }
+        if (slots.every((sl) => sl.u + S * 0.16 * sc > Math.min(sl.arm.len, limit))) break;
+      }
+    }
+    const a0 = at(arms[0], 0);
+    return { buildings: out, baseAng: a0.ang };
+  };
+
+  // A village with no road through it (or only a stub): houses scattered round the point, the old way.
+  function scatterTownBuildings(town, doc, dense) {
     const S = doc.hexSize, st = doc.style, rnd = MM.rng(town.seed >>> 0);
     const roadW = st.roadWidth * S;
     let best = null, bestRoad = null;
@@ -630,7 +760,7 @@
       out.push({ x, y, w, h, ang, L });
     }
     return { buildings: out, baseAng };
-  };
+  }
 
   // Lone building (doc.houses): stored where it was placed; within ~half a hex of a road it sits on the road
   // edge on that side and turns with the road (rot is then an offset). Returns its pose and the rectangles
