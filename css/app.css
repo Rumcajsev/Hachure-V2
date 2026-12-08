@@ -99,7 +99,9 @@ details.acc[open] > summary { color: var(--accent); }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 5px 0; min-height: 24px; }
 .row > span:first-child { color: #c7c1b2; flex: 0 0 auto; }
 .row .ctl { display: flex; align-items: center; gap: 6px; }
-.row .val { width: 38px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.row .val { width: 46px; white-space: nowrap; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.row .val.changed { color: var(--accent); }
+.row > span.resettable, .row .val { cursor: default; user-select: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
 .chips button { padding: 4px 9px; }
 .chips button.active { background: var(--accent); color: #1d1c1a; border-color: var(--accent); }

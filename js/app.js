@@ -1118,8 +1118,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     s.textContent = label;
     const c = document.createElement('div');
     c.className = 'ctl';
-    c.append(...[].concat(ctl));
+    const parts = [].concat(ctl);
+    c.append(...parts);
     if (val) c.append(val);
+    // sliders with a default: double-clicking the label resets them too
+    if (parts[0] && parts[0]._reset) { s.addEventListener('dblclick', parts[0]._reset); s.title = 'Double-click to reset to the default'; s.classList.add('resettable'); }
     d.append(s, c);
     return d;
   }
@@ -1142,6 +1145,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (spec.type === 'color') {
       return el('input', { type: 'color', value: v || '#000000' }, { change: (e) => commit(e.target.value) });
     }
+    if (spec.type === 'range' && spec.def != null) return defaultSlider(v, spec, commit);
     if (spec.type === 'range') {
       const out = el('span', { className: 'val', textContent: fmt(v, spec.step) });
       const inp = el('input', { type: 'range', min: spec.min, max: spec.max, step: spec.step, value: v }, {
@@ -1167,6 +1171,57 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     return el('input', { type: 'text', value: v ?? '' }, { focus: begin, input: (e) => done(e.target.value), blur: end });
   }
   const fmt = (v, step) => (step >= 1 ? String(Math.round(v)) : (+v).toFixed(step >= 0.1 ? 1 : 2));
+
+  /* A slider with its default in the middle of the track. The left half runs from min to the default, the right
+     half from the default to max (each half logarithmic when spec.log, so ½× and 2× sit equally far out). The number
+     shows the value as a multiple of the default (1.00×), or in real units when spec.unit formats it. A default at
+     either end of the range keeps a plain linear track. Double-click (slider, number or label) resets to the default.
+     The stored value is unchanged: only the track and the number are remapped. */
+  const SLIDER_N = 1000;
+  function sliderMap(spec) {
+    const { min, max, def, step } = spec;
+    const centred = def > min && def < max, log = spec.log && min > 0;
+    const half = (a, b) => (log ? [(v) => Math.log(v / a) / Math.log(b / a), (t) => a * Math.pow(b / a, t)] : [(v) => (v - a) / (b - a), (t) => a + (b - a) * t]);
+    const [lo, loInv] = half(min, def), [hi, hiInv] = half(def, max), [all, allInv] = half(min, max);
+    const dec = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+    const snap = (v) => +Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step)).toFixed(dec);
+    const toPos = (v) => {
+      v = Math.min(max, Math.max(min, v));
+      return centred ? (v <= def ? lo(v) * 0.5 : 0.5 + hi(v) * 0.5) : all(v);
+    };
+    const fromPos = (p) => {
+      if (!centred) return snap(allInv(p));
+      if (Math.abs(p - 0.5) < 0.012) return def; // a small detent at the default
+      return snap(p < 0.5 ? loInv(p * 2) : hiInv((p - 0.5) * 2));
+    };
+    return { toPos, fromPos };
+  }
+  const isDefault = (v, spec) => Math.abs(v - spec.def) < spec.step / 2;
+  const sliderText = (v, spec) => (spec.unit ? spec.unit(v) : spec.def ? `${(v / spec.def).toFixed(2)}×` : fmt(v, spec.step));
+  function defaultSlider(v, spec, commit) {
+    const m = sliderMap(spec);
+    const out = el('span', { className: 'val' });
+    const inp = el('input', { type: 'range', min: 0, max: SLIDER_N, step: 1 });
+    const show = (val) => {
+      out.textContent = sliderText(val, spec);
+      out.classList.toggle('changed', !isDefault(val, spec));
+      inp.title = out.title = `${isDefault(val, spec) ? 'Default' : 'Changed'} · stored value ${val} (default ${spec.def}) · double-click to reset`;
+    };
+    let cur = v;
+    const set = (val) => { cur = val; inp.value = Math.round(m.toPos(val) * SLIDER_N); show(val); };
+    set(v);
+    inp.addEventListener('input', () => show(m.fromPos(inp.value / SLIDER_N)));
+    inp.addEventListener('change', () => {
+      const val = m.fromPos(inp.value / SLIDER_N), was = cur;
+      set(val);
+      if (val !== was) commit(val);
+    });
+    const reset = () => { const was = cur; set(spec.def); if (was !== spec.def) commit(spec.def); };
+    inp.addEventListener('dblclick', reset);
+    out.addEventListener('dblclick', reset);
+    inp._reset = reset;
+    return [inp, out];
+  }
 
   /* ---------- river controls (River tool options and a selected river) ---------- */
   function riverControls(box, o, onChange) {
@@ -1718,6 +1773,16 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['inkLabelFont', 'Hand lettering font', 'select', MM.FONTS], ['inkLetterJitter', 'Letter jitter', 'range', 0, 2, 0.05],
     ], 'ink'],
   ];
+  // style sliders: sizes and spacings move on a ratio scale; real units keep their units instead of 1.00×
+  const STYLE_LOG = new Set(['washScale', 'slopeWidth', 'slopeDotSize', 'slopeDotSpacing', 'forestDotSize', 'forestDotSpacing',
+    'marshSpacing', 'worksWidth', 'roadWidth', 'buildingScale', 'labelSize', 'gridWidth', 'gridTick',
+    'inkHachLength', 'inkHachDensity', 'inkTreeSize', 'inkTreeSpacing']);
+  const STYLE_UNITS = {
+    labelRot: (v) => `${Math.round(v)}°`,
+    labelSpacing: (v) => `${(v * 10).toFixed(1)}%`, // of the letter height
+    inkLineWeight: (v) => `${v.toFixed(2)} mm`, inkHachWeight: (v) => `${v.toFixed(2)} mm`,
+    inkBrookMax: (v) => `${v.toFixed(2)} hex`,
+  };
   // watercolour-only groups; the rest (fieldworks, labels, grid) serve both looks
   const WATERCOLOUR_ONLY = new Set(['Paper & watercolour', 'Elevation', 'Woods & fields', 'Field parcels', 'Marsh', 'Water', 'Roads & villages']);
   const groupLook = (group, tag) => tag || (WATERCOLOUR_ONLY.has(group) ? 'watercolour' : 'both');
@@ -1770,7 +1835,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const body = el('div', { className: 'accbody' });
       for (const [key, label, type, a, b, c] of items) {
         let spec;
-        if (type === 'range') spec = { type, min: a, max: b, step: c };
+        if (type === 'range') spec = { type, min: a, max: b, step: c, def: MM.getPath(MM.DEFAULT_STYLE, key), log: STYLE_LOG.has(key), unit: STYLE_UNITS[key] };
         else if (type === 'select') spec = { type, options: a, numeric: !!b };
         else spec = { type };
         body.append(row(label, control(doc.style, key, spec, () => { changed(); if (key.startsWith('levels') || key.startsWith('forest') || key === 'fieldColor' || key.startsWith('parcel') || key === 'waterColor' || key === 'marshColor') buildToolOptions(); })));
