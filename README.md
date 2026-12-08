@@ -53,7 +53,13 @@ Map units are 5 px per mm at 1×.
 
 ## How the look is made (js/render.js)
 1. **Paper**: watercolour washes from noise, with darker "bloom" edges.
-2. **Elevation**: each level's hexes are blurred and warped into organic contours. Slopes are drawn as a stippled hachure band that fades downhill.
+2. **Elevation**: one hill outline pipeline, after the hills on printed battle maps. Each level's hexes are blurred so the notches between hexes fill in, then shrunk and rounded so the hex tips go and the hill stays inside its hexes. Next a noise wobble adds soft lumps. Last, a jittered triangle mesh fixed to the map can re-cut the outline into short straight runs. The slope band lies inside the outline: darkest and crisp at the top of the slope, dissolving into stray dots at the foot. *Style → Elevation* sets how strong each step is with four controls:
+   - **Shape**: organic (smooth curves) … angular (straight runs).
+   - **Simplify**: follows the hexes … long, even runs.
+   - **Wobble**: none … lumpy.
+   - **Slope width**: the band's width.
+
+   Maps saved before these controls existed open with an organic Shape and their old contour wobble as Wobble.
 3. **Water**: lakes (water hexes, blurred and warped like the other terrain), big-river outlines (smoothed into curves, islands cut out) and river lines (kept crisp) make one water field, so joins and river mouths have no seams. It is all drawn one way, an even colour with a soft edge; *Style → Water* sets the colours and flow streaks. Woods painted under water only show on islands and banks.
 4. **Woods and marsh**: dot stipple using jittered dots with per-dot tone. Marsh gets a clear under-wash and a few pools, shaded exactly like lakes, here.
 5. **Field parcels**: each field is a soft blurred tint plus faint ruled lines that fade out before its edge. An orchard field gets the wood dots instead, in straight rows along its angle and kept a little inside its edge. A tileable paper-tooth mask (noise plus paper fibres) knocks holes in both, so the ink breaks up like a dry brush. Colours are under *Style → Field parcels* and follow the season. Woods and water are kept in a separate see-through layer from the terrain stage and laid back on top, so fields always sit under them.

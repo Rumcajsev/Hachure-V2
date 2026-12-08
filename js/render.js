@@ -202,6 +202,99 @@
     return { D };
   }
 
+  /* Hill outlines: one pipeline for every look, after the hills on printed battle maps. Every step always runs; four
+     style settings (0–1, sizes in hex radii) set how strong each is:
+       1. blur and cut           hillSimplify: fills the notches between hexes, irons out the hex zigzag;
+       2. opening                hillSimplify: shrink by HILL_INSET + round, grow back by round, so outward corners get
+                                 a wide radius, the hex tips go and the hill stays inside its hexes;
+       3. wobble                 hillWobble: read the field at a noise-displaced point, soft lumps about a hex across;
+       4. straight runs          hillShape: the distance field is replaced by its linear interpolation over a jittered
+                                 triangle mesh fixed to the map (so partial redraws and exports cut the same facets).
+                                 Inside each triangle every contour is straight, so the outline and the top of the
+                                 slope come out as uneven straight runs. 0 = smooth curves, 1 = all straight runs.
+     The slope band (hillSlope) is painted inside the outline in renderTerrain. Everything here is pixel-local.
+     Returns { D } like buildField: signed distance in px, > 0 inside; D = 0 is the foot of the slope. */
+  const HILL_INSET = 0.02;
+  const hillGeom = (st) => {
+    const s = st.hillSimplify ?? 0.55, c = st.hillShape ?? 0.85;
+    return {
+      blur: 0.15 + 0.3 * s, cutAt: 0.5 - 0.12 * s, // a lower cut keeps one-hex hills full size under a stronger blur
+      round: 0.3 + 0.3 * s,
+      wobble: st.hillWobble ?? 0,
+      keep: smooth(0.1, 0.8, c), facet: 0.3 + 0.35 * c, // share of straight runs; mesh spacing
+    };
+  };
+  function hashU(i, j, s) {
+    let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(s, 1442695041)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  function buildHillField(mask, W, H, doc, k, win, wx, wy) {
+    const N = W * H, S = doc.hexSize * k, G = hillGeom(doc.style);
+    // 1–2
+    MM.blur(mask, W, H, G.blur * S, 3);
+    const off = new Uint8Array(N);
+    for (let i = 0; i < N; i++) off[i] = mask[i] >= G.cutAt ? 0 : 1;
+    const depth = MM.edt(off, W, H); // inside: distance to the outside
+    const R = G.round * S, cut = HILL_INSET * S + R, core = new Uint8Array(N);
+    for (let i = 0; i < N; i++) core[i] = !off[i] && depth[i] > cut ? 1 : 0;
+    const dc = MM.edt(core, W, H);
+    let D = new Float32Array(N);
+    for (let i = 0; i < N; i++) D[i] = core[i] ? depth[i] - HILL_INSET * S : R - dc[i];
+    MM.blur(D, W, H, Math.max(1, 0.6 * k), 2); // take the pixel steps out of the distances
+    // 3
+    const amp = G.wobble * S;
+    if (amp > 0.3) {
+      const D0 = D;
+      D = new Float32Array(N);
+      for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) D[i] = MM.bilinear(D0, W, H, x + wx[i] * amp, y + wy[i] * amp);
+    }
+    // 4
+    const keep = G.keep;
+    if (keep <= 0) return { D };
+
+    // jittered triangle mesh in map units: rows `rh` apart, odd rows shifted half a step
+    const a = G.facet * doc.hexSize, rh = (a * Math.sqrt(3)) / 2, jit = 0.22 * a, seed = (doc.seed | 0) * 13 + 7;
+    const ox = win ? win.ox : 0, oy = win ? win.oy : 0;
+    const j0 = Math.floor(oy / k / rh) - 2, j1 = Math.ceil((oy + H) / k / rh) + 2;
+    const i0 = Math.floor(ox / k / a) - 2, i1 = Math.ceil((ox + W) / k / a) + 2;
+    const cols = i1 - i0 + 1, rows = j1 - j0 + 1;
+    const vx = new Float32Array(cols * rows), vy = new Float32Array(cols * rows), vv = new Float32Array(cols * rows);
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const n = (j - j0) * cols + (i - i0);
+        vx[n] = ((i + (j & 1) * 0.5) * a + (hashU(i, j, seed) * 2 - 1) * jit) * k - ox;
+        vy[n] = (j * rh + (hashU(i, j, seed + 1) * 2 - 1) * jit) * k - oy;
+        vv[n] = MM.bilinear(D, W, H, vx[n], vy[n]);
+      }
+    const L = new Float32Array(N);
+    const tri = (p, q, r) => {
+      const ax = vx[p], ay = vy[p], bx = vx[q], by = vy[q], cx = vx[r], cy = vy[r];
+      const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      if (Math.abs(area) < 1e-6) return;
+      const inv = 1 / area, eps = -1e-4;
+      const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx)));
+      const y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy)));
+      const va = vv[p], vb = vv[q], vc = vv[r];
+      for (let y = y0; y <= y1; y++)
+        for (let x = x0; x <= x1; x++) {
+          const l1 = ((cx - bx) * (y - by) - (cy - by) * (x - bx)) * inv; // weight of a
+          const l2 = ((ax - cx) * (y - cy) - (ay - cy) * (x - cx)) * inv; // weight of b
+          const l3 = 1 - l1 - l2;
+          if (l1 < eps || l2 < eps || l3 < eps) continue;
+          L[y * W + x] = l1 * va + l2 * vb + l3 * vc;
+        }
+    };
+    for (let j = j0; j < j1; j++)
+      for (let i = i0; i < i1; i++) {
+        const n = (j - j0) * cols + (i - i0), P = (di, dj) => n + dj * cols + di;
+        if (j & 1) { tri(P(0, 0), P(1, 0), P(1, 1)); tri(P(0, 0), P(1, 1), P(0, 1)); }
+        else { tri(P(0, 0), P(1, 0), P(0, 1)); tri(P(1, 0), P(1, 1), P(0, 1)); }
+      }
+    for (let i = 0; i < N; i++) D[i] += (L[i] - D[i]) * keep;
+    return { D };
+  }
+
   /* ---------- water: lakes (hexes), big rivers (outlines), islands and river lines in one field ---------- */
   // closed Catmull-Rom outline through the corners, points about `step` apart
   MM.closedSmooth = function (P, step) {
@@ -303,11 +396,14 @@
   // How far (px) a hex edit can reach: `spread` = how far blur + warp move the mask edge,
   // `reach` = the distance beyond which every use of a distance field has flattened out.
   function terrainReach(st, S, k) {
-    const blurR = Math.round(Math.max(st.levelSmooth, st.forestSmooth, st.waterSmooth, st.marshSmooth) * S * 0.5);
-    const warp = Math.max(st.levelWarp, st.forestWarp, st.waterWarp, st.marshWarp) * S * 1.4;
+    const blurR = Math.round(Math.max(st.forestSmooth, st.waterSmooth, st.marshSmooth) * S * 0.5);
+    const warp = Math.max(st.forestWarp, st.waterWarp, st.marshWarp) * S * 1.4;
     const rough = st.edgeRough * Math.max(0.5, k);
-    const spread = 3 * blurR + warp + 4;
-    const reach = Math.max(st.slopeWidth * S, S * 0.75, 4 * k + 3) + rough * 6 + 4;
+    // hills: blur, the rounding radius, the wobble, then a triangle of the facet mesh
+    const G = hillGeom(st);
+    const hill = 3 * Math.round(G.blur * S) + (G.round + HILL_INSET) * S + G.wobble * S * 1.4 + 1.3 * G.facet * S + 8;
+    const spread = Math.max(3 * blurR + warp + 4, hill);
+    const reach = Math.max((st.hillSlope ?? 0.33) * S * 1.4, S * 0.75, 4 * k + 3) + rough * 6 + 4;
     return spread + reach;
   }
 
@@ -333,7 +429,7 @@
     const N = w * h, win = { ox, oy };
     const grain = crop(getGrain(W, H, k, seed), W, ox, oy, w, h);
     const fields = (!part && reuse) || buildFields();
-    const { washA, washB, lev, forest, water, marsh, pool, roadD } = fields;
+    const { washA, washB, lev, forest, water, marsh, pool, roadD, hillVary } = fields;
 
     // everything here depends only on the hexes, paths, seed and the TERRAIN_GEOM style keys
     function buildFields() {
@@ -349,7 +445,7 @@
       const lev = [];
       for (let L = 1; L <= sig.maxE; L++) {
         const m = mask((hx) => (hx.e | 0) >= L, true);
-        lev.push(m ? buildField(m, w, h, st.levelSmooth * S * 0.5, wx, wy, st.levelWarp * S) : null);
+        lev.push(m ? buildHillField(m, w, h, doc, k, win, wx, wy) : null);
       }
       const fm = mask((hx) => hx.t === 'forest', sig.forest);
       const forest = fm ? buildField(fm, w, h, st.forestSmooth * S * 0.5, wx, wy, st.forestWarp * S) : null;
@@ -383,7 +479,9 @@
 
       // road verges: distance (px) from the nearest road edge, so woods and marsh keep clear of roads
       const roadD = (forest || marsh) ? roadEdgeDist(doc, k, w, h, win) : null;
-      return { washA, washB, lev, forest, water, marsh, pool, roadD };
+      // hills: the slope band's width wanders along the outline with this noise
+      const hillVary = lev.some(Boolean) ? wx : null;
+      return { washA, washB, lev, forest, water, marsh, pool, roadD, hillVary };
     }
 
     const clr = (st.roadClearance ?? 0.06) * S, fR = st.forestDotSize * S;
@@ -407,7 +505,10 @@
     const fc0 = hexToRgb(st.forestColors[0]), fc1 = hexToRgb(st.forestColors[1]), fTint = hexToRgb(st.forestTint);
     const waC = hexToRgb(st.waterColor), waE = hexToRgb(st.waterEdge);
     const aaW = Math.max(0.8, 0.9 * k);
-    const sw = st.slopeWidth * S, rough = st.edgeRough * Math.max(0.5, k);
+    const rough = st.edgeRough * Math.max(0.5, k);
+    // hills: the slope band lies inside the outline (D = 0 is its foot), `hsw` wide on average
+    const hsw = (st.hillSlope ?? 0.33) * S, hfz = 0.1 * S;
+    const bandW = (i) => hsw * Math.max(0.4, 1 + 0.3 * hillVary[i]);
 
     const dw = dx1 - dx0, img = new ImageData(dw, dy1 - dy0), o = img.data;
     // woods also go into a see-through layer, so stage 2 can lay them back over field parcels
@@ -435,11 +536,12 @@
       for (let x = dx0, i = (y - oy) * w + (dx0 - ox); x < dx1; x++, i++, p += 4) {
         const ga = grain[i], wa = washA[i], wb = washB[i], ro = ga * rough;
         r = levC[0][0]; g = levC[0][1]; b = levC[0][2];
-        // elevation colour ramp
+        const bw = hillVary ? bandW(i) : 0;
+        // elevation colour ramp (a hill takes its level's colour at the top of the slope, a fairly crisp line)
         for (let l = 0; l < lev.length; l++) {
           const f = lev[l];
           if (!f) continue;
-          const a = clamp01((f.D[i] + ro) / aaW + 0.5);
+          const a = clamp01((f.D[i] - bw + ro * 0.4) / aaW + 0.5);
           if (a > 0) mix(levC[l + 1], a);
         }
         // watercolour washes
@@ -449,19 +551,22 @@
         if (st.bloom > 0) lum -= (Math.exp(-((wa - 0.08) ** 2) / 0.0010) + 0.7 * Math.exp(-((wb + 0.05) ** 2) / 0.0008)) * st.bloom * 0.07;
         r *= lum; g *= lum; b *= lum;
 
-        // slopes: stippled hachure band on the downhill side of each contour
+        // slopes: stippled band inside each outline, darkest just under the top of the slope, fading to the foot,
+        // a few stray dots past it
         for (let l = 0; l < lev.length; l++) {
           const f = lev[l];
           if (!f) continue;
           const d = f.D[i] + ro * 0.6;
-          if (d < 0.5 && d > -sw) {
-            const t = 1 + Math.min(d, 0) / sw;
-            const dens = Math.pow(t, st.slopeFalloff) * st.slopeDensity;
-            mix(slopeC, dens * 0.22);
-            if (sDots.thr[i] < dens) mix(slopeC, sDots.cov[i] * 0.85);
-          }
+          if (d <= -hfz || d >= bw + aaW) continue;
+          let tone, dens;
+          if (d >= 0) {
+            const t = Math.min(1, d / bw), top = clamp01((d - bw) / aaW + 0.5);
+            tone = (0.06 + 0.42 * Math.pow(t, 1.6)) * (1 - top);
+            dens = (0.12 + 0.88 * Math.pow(t, st.slopeFalloff * 0.7)) * (1 - top);
+          } else { const u = 1 + d / hfz; tone = 0.06 * u * u; dens = 0.12 * u; }
+          mix(slopeC, tone * st.slopeDensity);
+          if (sDots.thr[i] < dens * st.slopeDensity) mix(slopeC, sDots.cov[i] * 0.85);
         }
-
         // marsh: a clear under-wash (the slider's 0..1 reaches a full-strength wash) and a few pools that
         // look just like lakes
         const vg = marsh ? verge(i) : 1;
@@ -558,7 +663,7 @@
     if (marsh) c.marsh = { D: marsh.D, pool, W, H, k };
     if (water) c.water = { D: water.D, W, H, k };
     // keep the fields for repaints, unless they would take too much memory (the large preview sizes)
-    const arrays = 2 + lev.filter(Boolean).length + [forest, water, marsh, pool, roadD].filter(Boolean).length;
+    const arrays = 2 + lev.filter(Boolean).length + [forest, water, marsh, pool, roadD, hillVary].filter(Boolean).length;
     if (W * H * 4 * arrays <= FIELD_BUDGET) c.fields = fields;
     return c;
   }
@@ -2471,7 +2576,7 @@
      Style keys in INK_ONLY are only read by the vector ink and finish (stages 2 and 3), so changing them
      leaves the terrain as it is. A style key in neither list counts as a paint key: a new setting can cost a
      repaint it didn't need, but never leaves a stale terrain. */
-  const TERRAIN_GEOM = ['washScale', 'levelSmooth', 'levelWarp', 'forestSmooth', 'forestWarp', 'waterSmooth', 'waterWarp',
+  const TERRAIN_GEOM = ['washScale', 'hillShape', 'hillSimplify', 'hillWobble', 'forestSmooth', 'forestWarp', 'waterSmooth', 'waterWarp',
     'marshSmooth', 'marshWarp', 'marshPools', 'roadWidth', 'riverWidth'];
   const INK_ONLY = new Set(['grain', 'speckle', 'speckleColors', 'vignette', 'fieldColor', 'fieldAlpha', 'parcelTints', 'parcelInk',
     'parcelPale', 'parcelTint', 'parcelTooth', 'marshColor', 'marshReed', 'marshAlpha', 'marshSpacing', 'marshTufts', 'waterStreaks',
@@ -2480,7 +2585,8 @@
     'buildingScale', 'townStone', 'townGlacis', 'townRampart', 'labelFont', 'labelWeight', 'labelColor', 'labelSize', 'labelSpacing',
     'labelRot', 'labelUpper', 'titleFont', 'subFont', 'gridMode', 'gridColor', 'gridAlpha', 'gridWidth', 'gridTick', 'gridHand',
     'markerFill', 'markerText', 'palette',
-    'waterBank', 'waterOutline']); // the last two are no longer used; older maps still carry them
+    'waterBank', 'waterOutline', // no longer used; older maps still carry them
+    'levelSmooth', 'levelWarp', 'slopeWidth']); // the old hill outline: only the ink look's ridges read the first two now
   function terrainKeys(doc) {
     const st = doc.style, g = [doc.width, doc.height, doc.hexSize, doc.orient, doc.gridOffset, doc.gridAnchor, doc.seed, (st.levels || []).length];
     for (const key of TERRAIN_GEOM) g.push(st[key]);

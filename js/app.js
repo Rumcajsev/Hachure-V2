@@ -1719,9 +1719,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     ['Elevation', [
       ['levels.0', 'Level 0', 'color'], ['levels.1', 'Level 1', 'color'], ['levels.2', 'Level 2', 'color'],
       ['levels.3', 'Level 3', 'color'], ['levels.4', 'Level 4', 'color'], ['levels.5', 'Level 5', 'color'],
-      ['levelSmooth', 'Contour smoothing', 'range', 0, 1.4, 0.01], ['levelWarp', 'Contour wobble', 'range', 0, 0.8, 0.01],
+      ['hillShape', 'Shape (organic … angular)', 'range', 0, 1, 0.01], ['hillSimplify', 'Simplify (follow hexes … long runs)', 'range', 0, 1, 0.01],
+      ['hillWobble', 'Wobble', 'range', 0, 0.8, 0.01], ['hillSlope', 'Slope width', 'range', 0.15, 0.6, 0.01],
       ['edgeRough', 'Edge roughness', 'range', 0, 4, 0.05],
-      ['slopeColor', 'Stipple colour', 'color'], ['slopeWidth', 'Stipple width', 'range', 0.05, 1, 0.01],
+      ['slopeColor', 'Stipple colour', 'color'],
       ['slopeDensity', 'Stipple density', 'range', 0, 1, 0.01], ['slopeFalloff', 'Stipple falloff', 'range', 0.3, 4, 0.05],
       ['slopeDotSize', 'Stipple dot size', 'range', 0.005, 0.04, 0.001], ['slopeDotSpacing', 'Stipple spacing', 'range', 0.02, 0.12, 0.001],
     ]],
@@ -1818,6 +1819,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     labelSpacing: (v) => `${(v * 10).toFixed(1)}%`, // of the letter height
     inkLineWeight: (v) => `${v.toFixed(2)} mm`, inkHachWeight: (v) => `${v.toFixed(2)} mm`,
     inkBrookMax: (v) => `${v.toFixed(2)} hex`,
+    hillShape: (v) => v.toFixed(2), hillSimplify: (v) => v.toFixed(2), hillWobble: (v) => v.toFixed(2),
   };
   // watercolour-only groups; the rest (fieldworks, labels, grid) serve both looks
   const WATERCOLOUR_ONLY = new Set(['Paper & watercolour', 'Elevation', 'Woods & fields', 'Field parcels', 'Marsh', 'Water', 'Roads & villages']);
@@ -1848,7 +1850,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const more = el('button', { className: 'icon', title: 'Style file: reset, export, import', innerHTML: '⋯' });
     menuButton(more, [
       ['Export style…', () => download(new Blob([JSON.stringify(doc.style, null, 2)], { type: 'application/json' }), 'map-style.json')],
-      ['Import style…', () => pickFile((txt) => { snapshot(); doc.style = Object.assign({}, MM.DEFAULT_STYLE, JSON.parse(txt)); buildStyleForm(); buildToolOptions(); changed(); })],
+      ['Import style…', () => pickFile((txt) => { snapshot(); doc.style = Object.assign({}, MM.DEFAULT_STYLE, MM.migrateHillStyle(JSON.parse(txt))); buildStyleForm(); buildToolOptions(); changed(); })],
       '-',
       ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(MM.DEFAULT_STYLE)); buildStyleForm(); buildToolOptions(); changed(); }],
     ]);
@@ -1911,7 +1913,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const d = JSON.parse(txt);
     const def = MM.newDoc();
     delete d.preset;
-    d.style = Object.assign({}, def.style, d.style || {});
+    d.style = Object.assign({}, def.style, MM.migrateHillStyle(d.style || {}));
     for (const k of ['hexes', 'parcels', 'roads', 'rivers', 'bigRivers', 'works', 'forts', 'towns', 'houses', 'crossings', 'labels', 'markers']) d[k] = d[k] || def[k];
     d.gridOffset = d.gridOffset || { x: 0, y: 0 };
     for (const r of d.rivers) MM.migrateRiver(r, d.style);

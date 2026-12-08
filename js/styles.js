@@ -8,6 +8,11 @@
     grain: 1.1, speckle: 1.4, speckleColors: ['#b5772c', '#7d5a2a', '#2b241c'], vignette: 0.25,
     // elevation
     levels: ['#c4b977', '#abb06b', '#90a96b', '#7c9f74', '#6c9378', '#5d8673'],
+    // hill outline (one pipeline, see buildHillField in render.js): hillShape 0 = smooth curves … 1 = straight runs,
+    // hillSimplify 0 = follows the hexes … 1 = long even runs, hillWobble = soft lumps (hex radii), hillSlope = the
+    // slope band's width inside the outline (hex radii). levelSmooth / levelWarp now only shape the ink look's ridges;
+    // slopeWidth is no longer used.
+    hillShape: 0.85, hillSimplify: 0.55, hillWobble: 0, hillSlope: 0.33,
     levelSmooth: 1.0, levelWarp: 0.45, edgeRough: 1.2,
     slopeColor: '#335f33', slopeWidth: 0.5, slopeDensity: 1.0, slopeFalloff: 1.8,
     slopeDotSpacing: 0.036, slopeDotSize: 0.014,
@@ -52,6 +57,15 @@
     inkWater: '#2350d2', inkWaterFill: '#b3d0f2', inkBrookMax: 0.2, inkMarsh: '#2b7186',
     inkBuilding: '#1c1b19', inkRoof: '#c9452f',
     inkLabelFont: 'Patrick Hand SC', inkLetterJitter: 1,
+  };
+
+  /* A style saved before the hill controls existed (it carries the old contour keys but no hillShape) opens close to
+     how it looked: smooth curves, its contour wobble as Wobble. Works on the raw saved style, before defaults merge in. */
+  MM.migrateHillStyle = function (st) {
+    if (!st || st.hillShape != null || (st.levelWarp == null && st.levelSmooth == null)) return st;
+    st.hillShape = 0;
+    st.hillWobble = st.levelWarp ?? 0.45;
+    return st;
   };
 
   /* Colour presets (seasons). They only change colours; strengths, sizes and fonts stay as you set them. */
