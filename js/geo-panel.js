@@ -9,7 +9,7 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6 } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6 }, elev: { on: false, opacity: 0.75 } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
@@ -23,6 +23,7 @@
     if (!api) return;
     const { el, row } = api, doc = api.doc(), box = document.querySelector('#geoForm');
     box.innerHTML = '';
+    elevStatus = null;
     const g = located() ? doc.geo : null;
     if (g) {
       const [lat, lon] = Geo.centre(doc), [gw, gh] = Geo.groundSize(doc);
@@ -92,12 +93,25 @@
     box.append(el('p', { className: 'help', textContent: 'Raw data drawn over the map to check it. Only shown while editing, never exported.' }));
     layerRows(box, 'base', 'Base map');
     box.append(el('p', { className: 'help', textContent: 'Base map © OpenStreetMap contributors.' }));
+    layerRows(box, 'elev', 'Elevation', () => { if (!layers.elev.on) stopElev(); ensureElev(); build(); });
+    if (layers.elev.on) {
+      elevStatus = el('p', { className: 'help' + (elev.err ? ' warn' : '') });
+      box.append(elevStatus);
+      updateElevStatus();
+      if (elev.err) {
+        const br = el('div', { className: 'btnrow' });
+        br.append(el('button', { type: 'button', textContent: 'Try again' }, { click: () => { elev.key = null; ensureElev(); build(); } }));
+        box.append(br);
+      }
+    }
+    box.append(el('p', { className: 'help', textContent: 'Elevation: AWS Terrain Tiles (Mapzen Terrarium: SRTM, GMTED2010, ETOPO1, EU-DEM and others).' }));
+    ensureElev();
   }
 
-  // Show + opacity rows for one check layer
-  function layerRows(box, key, label) {
+  // Show + opacity rows for one check layer; toggled() after the Show box changes
+  function layerRows(box, key, label, toggled) {
     const { el, row } = api, L = layers[key];
-    box.append(row(label, el('input', { type: 'checkbox', checked: L.on }, { change: (e) => { L.on = e.target.checked; saveLayers(); api.drawView(); } })));
+    box.append(row(label, el('input', { type: 'checkbox', checked: L.on }, { change: (e) => { L.on = e.target.checked; saveLayers(); if (toggled) toggled(); api.drawView(); } })));
     const out = el('span', { className: 'val', textContent: L.opacity.toFixed(2) });
     box.append(row('Opacity', [el('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: L.opacity }, {
       input: (e) => { L.opacity = +e.target.value; out.textContent = L.opacity.toFixed(2); api.drawView(); },
@@ -120,6 +134,62 @@
     api.drawView();
   }
 
+  /* ---------- elevation: fetched while the layer is on, again whenever the location or the map area changes ---------- */
+  const elev = { key: null, grid: null, img: null, loading: null, err: '' };
+  let elevStatus = null;
+  const elevKey = (doc) => JSON.stringify([doc.geo, doc.width, doc.height, doc.hexSize]);
+  function ensureElev() {
+    const doc = api.doc();
+    if (!layers.elev.on || !located()) return;
+    const key = elevKey(doc);
+    if (elev.key === key) return;
+    stopElev();
+    const ac = new AbortController(), job = { done: 0, total: 0, ac };
+    Object.assign(elev, { key, grid: null, img: null, err: '', loading: job });
+    MM.Sources.elevation(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateElevStatus(); } })
+      .then((grid) => { if (elev.loading === job) { elev.grid = grid; elev.img = shade(grid); } })
+      .catch((e) => { if (elev.loading === job) elev.err = 'Could not fetch elevation: ' + e.message; })
+      .finally(() => { if (elev.loading === job) { elev.loading = null; build(); api.drawView(); } });
+  }
+  // cancel a fetch in progress (a finished grid is kept, so switching the layer back on shows it at once)
+  function stopElev() {
+    if (!elev.loading) return;
+    elev.loading.ac.abort();
+    Object.assign(elev, { key: null, loading: null });
+  }
+  function updateElevStatus() {
+    if (!elevStatus) return;
+    const g = elev.grid, j = elev.loading;
+    elevStatus.textContent = j ? `Fetching elevation… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
+      : elev.err ? elev.err
+      : g ? `${Math.round(g.min)}–${Math.round(g.max)} m on the map. Zoom ${g.z}, ${g.tiles} tiles, a sample every ${g.mPerSample.toFixed(1)} m. Point at the map to read the height.`
+      : '';
+  }
+
+  /* Greyscale from the map's lowest (dark) to highest (light) point, times a hillshade lit from the north-west.
+     Heights are exaggerated 3× in the shading so gentle ground still reads. */
+  function shade(gr) {
+    const { w, h, data, min, max } = gr, c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const cx = c.getContext('2d'), im = cx.createImageData(w, h), px = im.data;
+    const span = Math.max(1, max - min), k = 3 / (2 * gr.mPerSample);
+    const alt = Math.PI / 4, lx = -Math.cos(alt) * Math.SQRT1_2, ly = -Math.cos(alt) * Math.SQRT1_2, lz = Math.sin(alt);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const idx = j * w + i, v = data[idx];
+      if (v !== v) continue; // no data: see-through
+      const at = (ii, jj) => { const u = data[Math.min(h - 1, Math.max(0, jj)) * w + Math.min(w - 1, Math.max(0, ii))]; return u === u ? u : v; };
+      // surface normal (x east, y south, z up) from central differences
+      const nx = -(at(i + 1, j) - at(i - 1, j)) * k, ny = -(at(i, j + 1) - at(i, j - 1)) * k;
+      const s = Math.max(0, (nx * lx + ny * ly + lz) / Math.hypot(nx, ny, 1)) / lz; // 1 on level ground
+      const t = Math.min(1, Math.max(0, (v - min) / span));
+      const g = Math.min(255, Math.max(0, 255 * (0.12 + 0.76 * t) * (0.5 + 0.5 * s)));
+      px[idx * 4] = px[idx * 4 + 1] = px[idx * 4 + 2] = g;
+      px[idx * 4 + 3] = 255;
+    }
+    cx.putImageData(im, 0, 0);
+    return c;
+  }
+
   /* ---------- check layers on the view ---------- */
   // v: { x, y, z, w, h, dpr } — the view's top-left in map units, its zoom (screen px per map unit) and size in css px
   function draw(ctx, v) {
@@ -131,7 +201,27 @@
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, doc.width, doc.height); ctx.clip();
     if (layers.base.on) drawBase(ctx, doc, v, [x0, y0, x1, y1]);
+    const gr = elev.grid;
+    if (layers.elev.on && gr && elev.key === elevKey(doc)) {
+      ctx.globalAlpha = layers.elev.opacity;
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(elev.img, gr.x0, gr.y0, gr.w * gr.step, gr.h * gr.step);
+      ctx.globalAlpha = 1;
+    }
     ctx.restore();
+    // the height under the cursor
+    if (layers.elev.on && gr && elev.key === elevKey(doc) && v.hover) {
+      const [mx, my] = v.hover, hm = Geo.heightAt(gr, mx, my);
+      if (hm === hm && mx >= 0 && my >= 0 && mx <= doc.width && my <= doc.height) {
+        const px = 1 / v.z, text = `${hm.toFixed(hm < 100 ? 1 : 0)} m`;
+        ctx.font = `600 ${12 * px}px system-ui`;
+        const tw = ctx.measureText(text).width, bx = mx + 14 * px, by = my + 10 * px;
+        ctx.fillStyle = 'rgba(28,22,14,.82)';
+        ctx.fillRect(bx - 5 * px, by - 2 * px, tw + 10 * px, 18 * px);
+        ctx.fillStyle = '#f3ecd8'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText(text, bx, by + 1.5 * px);
+      }
+    }
   }
 
   /* Base map: OpenStreetMap tiles at the zoom whose pixels best match the screen. A tile is a Mercator square, drawn

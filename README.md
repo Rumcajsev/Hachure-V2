@@ -44,6 +44,7 @@ Load a scan or screenshot of a real or historical map under *Trace image* on the
 * The location is saved with the map and can be undone. Extend map and paper changes keep the ground under the drawing. Changing the hex size keeps the ground scale, so only the metres per hex change.
 * **Check layers** draw real-world data raw over the map, so you can see it before anything is turned into hexes. They are only shown while editing, never exported. Whether each one is on is remembered by the browser, not saved with the map.
   * *Base map*: OpenStreetMap tiles (© OpenStreetMap contributors), to check the location and scale.
+  * *Elevation*: real heights from the AWS Terrain Tiles (Mapzen Terrarium: SRTM, GMTED2010, ETOPO1, EU-DEM and others), as greyscale from the map's lowest point (dark) to its highest (light), with hill shading lit from the north-west. While the layer is on, the height in metres under the cursor is shown next to it. The panel gives the lowest and highest point. About 64 samples are taken across each hex (zoom 14 at 450 m a hex). The heights are fetched when you switch the layer on, and again when the location or the map area changes. They are kept for this session only, so after a reload they are fetched again, mostly from the browser cache.
 
 The plan for importing elevation, land cover, roads, rivers and settlements is in `docs/geo-import-plan.md`.
 

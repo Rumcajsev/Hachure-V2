@@ -330,7 +330,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       vctx.drawImage(S.rendered, 0, 0, doc.width, doc.height);
     }
     drawTrace(vctx, z);
-    MM.GeoPanel.draw(vctx, { x: S.view.x, y: S.view.y, z, w: canvas.width / dpr, h: canvas.height / dpr, dpr });
+    MM.GeoPanel.draw(vctx, { x: S.view.x, y: S.view.y, z, w: canvas.width / dpr, h: canvas.height / dpr, dpr, hover: S.hover });
     drawOverlay(vctx, z);
   }
 

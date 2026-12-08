@@ -94,6 +94,64 @@
         return list;
       },
     },
+
+    /* ---------- elevation ---------- */
+    // Terrarium tile (RGBA bytes, 256 × 256) -> metres: R × 256 + G + B / 256 − 32768
+    terrarium(rgba) {
+      const out = new Float32Array(rgba.length / 4);
+      for (let i = 0, j = 0; j < out.length; i += 4, j++) out[j] = rgba[i] * 256 + rgba[i + 1] + rgba[i + 2] / 256 - 32768;
+      return out;
+    },
+    /* What to fetch for a height grid over the map plus one hex on every side, at about `perHex` samples per hex
+       (across flats). The zoom is the lowest whose pixels are no bigger than a sample, capped at maxZoom and lowered
+       while more than maxTiles tiles would be needed. Returns { z, tiles, area, step } with area in map units and
+       step = map units per sample. */
+    elevPlan(doc, o = {}) {
+      const perHex = o.perHex || 64, maxZoom = o.maxZoom ?? 15, maxTiles = o.maxTiles || 200, maxSide = o.maxSide || 2048;
+      const g = doc.geo, hexW = doc.hexSize * SQ3, m = hexW;
+      const area = { x0: -m, y0: -m, x1: doc.width + m, y1: doc.height + m };
+      const step = Math.max(hexW / perHex, Math.max(area.x1 - area.x0, area.y1 - area.y0) / maxSide);
+      const b = Geo.bbox(doc, m);
+      let z = Math.max(0, Math.min(maxZoom, Math.ceil(Math.log2(Geo.merc.res(g.lat, 0) / (step * g.mpu)))));
+      let tiles = Geo.merc.tiles(b, z);
+      while (tiles.length > maxTiles && z > 0) tiles = Geo.merc.tiles(b, --z);
+      return { z, tiles, area, step };
+    },
+    /* Resample decoded tiles (Map 'z/x/y' -> Float32Array of 256², null for a missing tile) into a grid over
+       plan.area, bilinearly in Mercator pixels, through the local projection. Missing data stays NaN.
+       min / max are taken over the map area only (not the one-hex margin). */
+    heightGrid(doc, plan, tiles) {
+      const { z, area, step } = plan, g = doc.geo, n = 2 ** z, M = Geo.merc;
+      const w = Math.ceil((area.x1 - area.x0) / step), h = Math.ceil((area.y1 - area.y0) / step);
+      const data = new Float32Array(w * h);
+      const px = (ix, iy) => {
+        const tx = Math.floor(ix / 256), ty = Math.floor(iy / 256);
+        const t = tiles.get(z + '/' + (((tx % n) + n) % n) + '/' + ty);
+        return t ? t[(iy - ty * 256) * 256 + (ix - tx * 256)] : NaN;
+      };
+      let min = Infinity, max = -Infinity;
+      for (let j = 0; j < h; j++) {
+        const y = area.y0 + (j + 0.5) * step;
+        for (let i = 0; i < w; i++) {
+          const x = area.x0 + (i + 0.5) * step, [lat, lon] = Geo.toLatLon(g, x, y);
+          // global pixel coordinates, pixel centres at .5
+          const gx = M.x(lon, z) * 256 - 0.5, gy = M.y(lat, z) * 256 - 0.5;
+          const ix = Math.floor(gx), iy = Math.floor(gy), fx = gx - ix, fy = gy - iy;
+          const v = (px(ix, iy) * (1 - fx) + px(ix + 1, iy) * fx) * (1 - fy) + (px(ix, iy + 1) * (1 - fx) + px(ix + 1, iy + 1) * fx) * fy;
+          data[j * w + i] = v;
+          if (x >= 0 && y >= 0 && x <= doc.width && y <= doc.height && v === v) { if (v < min) min = v; if (v > max) max = v; }
+        }
+      }
+      return { x0: area.x0, y0: area.y0, step, w, h, data, min, max, z, mPerSample: step * g.mpu };
+    },
+    // height in metres at map position (x, y), bilinear; NaN off the grid
+    heightAt(grid, x, y) {
+      const gx = (x - grid.x0) / grid.step - 0.5, gy = (y - grid.y0) / grid.step - 0.5;
+      const i = Math.floor(gx), j = Math.floor(gy), fx = gx - i, fy = gy - j;
+      if (i < 0 || j < 0 || i + 1 >= grid.w || j + 1 >= grid.h) return NaN;
+      const d = grid.data, k = j * grid.w + i;
+      return (d[k] * (1 - fx) + d[k + 1] * fx) * (1 - fy) + (d[k + grid.w] * (1 - fx) + d[k + grid.w + 1] * fx) * fy;
+    },
   };
   MM.Geo = Geo;
 })();
