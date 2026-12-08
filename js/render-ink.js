@@ -544,7 +544,7 @@
         olive(ctx, p.pts, st.inkParcelTints[ti]); ctx.restore();
       }
       const tex = p.texture || 'none', str = p.strength ?? 0.5;
-      if (tex !== 'none' && str > 0) { // ruled lines as thin pen strokes, clipped to the parcel
+      if (tex !== 'none' && tex !== 'orchard' && str > 0) { // ruled lines as thin pen strokes, clipped to the parcel (orchards: watercolour only for now)
         ctx.save();
         ctx.beginPath(); p.pts.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath(); ctx.clip();
         const lines = newInk(), rnd = MM.rng(((p.seed | 0) * 7919 + 3) >>> 0);

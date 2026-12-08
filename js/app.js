@@ -1267,7 +1267,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
 
   /* ---------- field controls (Field tool options and a selected field) ---------- */
   const FIELD_TINTS = [['yellow', 'Yellow-green'], ['light', 'Light green'], ['green', 'Green'], ['deep', 'Deep green'], ['none', 'Paper']];
-  const FIELD_TEXTURES = [['none', 'None'], ['lines', 'Lines'], ['pale', 'Pale lines'], ['cross', 'Cross-hatch']];
+  const FIELD_TEXTURES = [['none', 'None'], ['lines', 'Lines'], ['pale', 'Pale lines'], ['cross', 'Cross-hatch'], ['orchard', 'Orchard']];
   function fieldControls(box, o, onChange) {
     const rebuild = () => (onChange ? buildSelection() : buildToolOptions());
     const chipRow = (label, key, opts, swatch) => {
@@ -1284,9 +1284,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (o.tintStrength == null) o.tintStrength = 1;
     if (o.tint !== 'none') box.append(row('Tint strength', control(o, 'tintStrength', { type: 'range', min: 0, max: 2, step: 0.05 }, onChange)));
     chipRow('Texture', 'texture', FIELD_TEXTURES);
-    box.append(row('Angle', control(o, 'angle', { type: 'range', min: -90, max: 90, step: 5 }, onChange)));
-    box.append(row('Thickness', control(o, 'thickness', { type: 'range', min: 0.3, max: 4, step: 0.1 }, onChange)));
-    box.append(row('Line strength', control(o, 'strength', { type: 'range', min: 0, max: 1, step: 0.05 }, onChange)));
+    // an orchard reuses the same three settings: row angle, tree size, strength
+    const orchard = o.texture === 'orchard';
+    box.append(row(orchard ? 'Row angle' : 'Angle', control(o, 'angle', { type: 'range', min: -90, max: 90, step: 5 }, onChange)));
+    box.append(row(orchard ? 'Tree size' : 'Thickness', control(o, 'thickness', { type: 'range', min: 0.3, max: 4, step: 0.1 }, onChange)));
+    box.append(row(orchard ? 'Strength' : 'Line strength', control(o, 'strength', { type: 'range', min: 0, max: 1, step: 0.05 }, onChange)));
   }
 
   /* ---------- tool options ---------- */
@@ -1486,11 +1488,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(row('Walls', control(o, 'walls', { type: 'select', options: [['none', 'None'], ['wall', 'Wall (farm / church)'], ['bastion', 'Bastioned']] }, updWalls)));
       if (o.walls !== 'none') {
         if (!o.ground) o.ground = 'none';
-        box.append(row('Inside walls', control(o, 'ground', { type: 'select', options: [['none', 'Plain'], ['pale', 'Pale ground'], ['grey', 'Grey stone']] }, upd)));
+        box.append(row('Inside walls', control(o, 'ground', { type: 'select', options: [['none', 'Plain'], ['pale', 'Pale ground'], ['grey', 'Grey stone'], ['ochre', 'Try 1: ochre sand'], ['rose', 'Try 2: rose plan wash'], ['mottled', 'Try 3: mottled stone'], ['shade', 'Try 4: shaded by the walls'], ['streets', 'Try 5: paler streets'], ['cobbles', 'Try 6: cobbled speckle'], ['hatch', 'Try 7: pencil hatching'], ['garden', 'Try 8: garden green'], ['glacis', 'Try 9: glacis only'], ['bastions', 'Try 10: tinted bastions']] }, upd)));
       }
       if (o.walls === 'bastion') {
         if (!o.rampart) o.rampart = 'earth';
-        box.append(row('Rampart', control(o, 'rampart', { type: 'select', options: [['earth', 'Earthwork'], ['stone', 'Stone (grey)'], ['masonry', 'Stone A: solid masonry'], ['solid-face', 'Stone A1: + shadowed face'], ['solid-relief', 'Stone A2: + lit top'], ['solid-cast', 'Stone A3: + cast shadow'], ['solid-moat', 'Stone A4: + ditch line'], ['shaded', 'Stone C: shaded, with ditch'], ['plan', 'Stone B: engraved plan']] }, upd)));
+        box.append(row('Rampart', control(o, 'rampart', { type: 'select', options: [['earth', 'Earthwork'], ['stone', 'Stone (grey)']] }, upd)));
       }
       if (o.labelSize == null) o.labelSize = doc.style.labelSize;
       box.append(row('Label size', control(o, 'labelSize', { type: 'range', min: 0.08, max: 0.6, step: 0.01 }, upd)));
