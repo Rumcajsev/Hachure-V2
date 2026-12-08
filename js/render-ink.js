@@ -25,7 +25,7 @@
     memo.set(name, { key, val });
     return val;
   }
-  const gridKey = (doc) => [doc.width, doc.height, doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor, doc.seed].join('|');
+  const gridKey = (doc) => [doc.width, doc.height, doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor, doc.seed, JSON.stringify(doc.texShift || 0)].join('|');
   const hexKey = (doc, f) => { const a = []; for (const key in doc.hexes) { const v = f(doc.hexes[key]); if (v) a.push(key + ':' + v); } return a.sort().join(';'); };
 
   /* ---------- path helpers ---------- */
@@ -122,10 +122,10 @@
   function shapeField(doc, g, F, blur, rough, seed) {
     if (blur >= 1) MM.blur(F, g.gw, g.gh, blur / g.step, 3);
     if (rough > 0) {
-      const S = doc.hexSize, P1 = new MM.Perlin(seed), P2 = new MM.Perlin(seed + 9), f1 = 1 / (S * 0.75), f2 = 1 / (S * 0.17);
+      const S = doc.hexSize, P1 = new MM.Perlin(seed), P2 = new MM.Perlin(seed + 9), f1 = 1 / (S * 0.75), f2 = 1 / (S * 0.17), ts = MM.Hex.texShift(doc);
       for (let j = 0, i = 0; j < g.gh; j++) for (let x = 0; x < g.gw; x++, i++) {
         if (F[i] < 0.01) continue;
-        const mx = g.ox + x * g.step, my = g.oy + j * g.step;
+        const mx = g.ox + x * g.step - ts.x, my = g.oy + j * g.step - ts.y;
         F[i] += P1.fbm(mx * f1, my * f1, 2) * rough + P2.noise(mx * f2, my * f2) * rough * 0.3;
       }
     }
@@ -443,8 +443,8 @@
   /* ---------- trees ---------- */
   // A lumpy crown washed in one of a few greens that sits a touch off its ink line (a wash never quite registers
   // with the pen), an outline loop that may not close, and a short leaning trunk. Seeded by position.
-  function drawTree(ctx, x, y, r, st, J) {
-    const rand = MM.rng((Math.round(x * 3.1) * 7919 + Math.round(y * 1.7)) >>> 0), j = (v) => (rand() * 2 - 1) * v;
+  function drawTree(ctx, x, y, r, st, J, ts) {
+    const rand = MM.rng((Math.round((x - ts.x) * 3.1) * 7919 + Math.round((y - ts.y) * 1.7)) >>> 0), j = (v) => (rand() * 2 - 1) * v;
     const cx = x + j(0.2 * U * J), cy = y - r * 0.8, n = 6 + Math.floor(rand() * 3), a0 = rand() * 6.283, pts = [];
     for (let k = 0; k < n; k++) { const a = a0 + ((k + j(0.25 * J)) / n) * 6.283, rr = r * (0.86 + j(0.18 * J)); pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * 0.95]); }
     const loop = (dx, dy, to) => {
@@ -519,7 +519,7 @@
     const S = doc.hexSize, out = [];
     for (const key in doc.hexes) {
       if (doc.hexes[key].t !== 'field') continue;
-      const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc), rnd = MM.rng(MM.hashStr(key) + doc.seed);
+      const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc), rnd = MM.rng(MM.hashStr(MM.Hex.texKey(doc, q, r)) + doc.seed);
       const n = 3 + Math.floor(rnd() * 2);
       for (let j = 0; j < n; j++) {
         const w = S * (0.3 + rnd() * 0.4), h = S * (0.22 + rnd() * 0.35), px = cx + (rnd() - 0.5) * S * 0.8, py = cy + (rnd() - 0.5) * S * 0.8;
@@ -585,7 +585,7 @@
   function drawBridges(ctx, doc, dense, J) {
     const st = doc.style, S = doc.hexSize, lw = (st.inkLineWeight ?? 0.25) * MM.PXMM;
     for (const b of MM.bridges(doc, dense)) {
-      const rnd = MM.rng((Math.round(b.x) * 31 + Math.round(b.y)) >>> 0), j = (v) => (rnd() * 2 - 1) * v;
+      const ts = MM.Hex.texShift(doc), rnd = MM.rng((Math.round(b.x - ts.x) * 31 + Math.round(b.y - ts.y)) >>> 0), j = (v) => (rnd() * 2 - 1) * v;
       const half = b.w / 2 + 2 * U, off = (st.roadWidth * S * Math.max(0.8, b.rw ?? 1)) / 2 + 1.2 * U;
       ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.ang);
       ctx.strokeStyle = st.inkColor; ctx.lineCap = 'round';
@@ -707,7 +707,7 @@
       }
     }
 
-    for (const [x, y, r] of treeLayer(doc, dense, blocked, depKey)) drawTree(ctx, x, y, r, st, J);
+    { const ts = MM.Hex.texShift(doc); for (const [x, y, r] of treeLayer(doc, dense, blocked, depKey)) drawTree(ctx, x, y, r, st, J, ts); }
 
     R.drawMarkers(ctx, doc);
     for (const t of doc.towns) if (t.name) drawText(ctx, st, MM.townLabel(t, doc));
@@ -716,7 +716,7 @@
 
     // a whisper of paper grain, so the ink sits in the paper
     if ((st.inkGrain ?? 0) > 0) {
-      const mul = R.getFinish(W, H, k, doc.seed | 0, st.inkGrain, 0), id = ctx.getImageData(0, 0, W, H), d = id.data;
+      const mul = R.getFinish(W, H, k, doc.seed | 0, st.inkGrain, 0, MM.Hex.texShift(doc)), id = ctx.getImageData(0, 0, W, H), d = id.data;
       for (let i = 0, p = 0, n = W * H; i < n; i++, p += 4) { const m = mul[i]; d[p] *= m; d[p + 1] *= m; d[p + 2] *= m; }
       ctx.putImageData(id, 0, 0);
     }

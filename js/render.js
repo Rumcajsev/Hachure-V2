@@ -98,12 +98,12 @@
   }
 
   // paper grain: unit-variance-ish noise (fine tooth + medium mottling)
-  function getGrain(W, H, k, seed) {
-    const key = W + 'x' + H + ':' + seed;
+  function getGrain(W, H, k, seed, ts) {
+    const tx = -ts.x * k, ty = -ts.y * k, key = W + 'x' + H + ':' + seed + ':' + tx + ',' + ty;
     if (grainCache.has(key)) return grainCache.get(key);
     const N = W * H, g = toothField(W, H, k, seed * 7 + 99, new Float32Array(N));
     const P = new MM.Perlin(seed + 5), f = 1 / (16 * k), P2 = new MM.Perlin(seed + 6), f2 = 1 / (55 * k);
-    const mott = upsample(lowField(W, H, Math.max(2, Math.round(4 * k)), (x, y) => P.fbm(x * f, y * f, 3) * 1.6 + P2.fbm(x * f2, y * f2, 2) * 1.2), W, H);
+    const mott = upsample(lowField(W, H, Math.max(2, Math.round(4 * k)), (x, y) => P.fbm(x * f, y * f, 3) * 1.6 + P2.fbm(x * f2, y * f2, 2) * 1.2, tx, ty), W, H);
     for (let i = 0; i < N; i++) g[i] = g[i] * 0.6 + mott[i] * 1.1;
     if (grainCache.size > 4) grainCache.clear();
     grainCache.set(key, g);
@@ -331,17 +331,19 @@
       w = Math.min(W, Math.ceil(dx1 + M)) - ox; h = Math.min(H, Math.ceil(dy1 + M)) - oy;
     }
     const N = w * h, win = { ox, oy };
-    const grain = crop(getGrain(W, H, k, seed), W, ox, oy, w, h);
+    // noise is read at (position - texShift), so a map that grew left or up keeps its washes and outlines
+    const ts = MM.Hex.texShift(doc), nx = ox - ts.x * k, ny = oy - ts.y * k;
+    const grain = crop(getGrain(W, H, k, seed, ts), W, ox, oy, w, h);
     const fields = (!part && reuse) || buildFields();
     const { washA, washB, lev, forest, water, marsh, pool, roadD } = fields;
 
     // everything here depends only on the hexes, paths, seed and the TERRAIN_GEOM style keys
     function buildFields() {
       const wf = 1 / (st.washScale * k), ff = 1 / (S * 1.25);
-      const washA = upsample(lowField(w, h, step, (x, y) => P[0].fbm(x * wf, y * wf, 5), ox, oy), w, h);
-      const washB = upsample(lowField(w, h, step, (x, y) => P[1].fbm(x * wf * 1.9 + 5.2, y * wf * 1.9 + 1.3, 4), ox, oy), w, h);
-      const wx = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * ff, y * ff, 3) * 1.4, ox, oy), w, h);
-      const wy = upsample(lowField(w, h, step, (x, y) => P[3].fbm(x * ff, y * ff, 3) * 1.4, ox, oy), w, h);
+      const washA = upsample(lowField(w, h, step, (x, y) => P[0].fbm(x * wf, y * wf, 5), nx, ny), w, h);
+      const washB = upsample(lowField(w, h, step, (x, y) => P[1].fbm(x * wf * 1.9 + 5.2, y * wf * 1.9 + 1.3, 4), nx, ny), w, h);
+      const wx = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
+      const wy = upsample(lowField(w, h, step, (x, y) => P[3].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
 
       const sig = terrainSig(doc);
       // in a partial render a field that exists anywhere on the map is built even if this window holds none of it
@@ -369,7 +371,7 @@
       let pool = null;
       if (marsh && st.marshPools > 0) {
         const PP = new MM.Perlin(seed * 53 + 4421), pf = 1 / (S * 1.25), thr = 0.33 - st.marshPools * 0.3;
-        const pn = upsample(lowField(w, h, pstep, (x, y) => PP.fbm(x * pf, y * pf * 1.7, 3), ox, oy), w, h);
+        const pn = upsample(lowField(w, h, pstep, (x, y) => PP.fbm(x * pf, y * pf * 1.7, 3), nx, ny), w, h);
         const pv = new Float32Array(N);
         for (let i = 0; i < N; i++) pv[i] = pn[i] - thr - (1 - smooth(S * 0.15, S * 0.5, marsh.D[i])) * 0.3;
         // value / slope = distance to the zero line (good near the bank, which is all that matters)
@@ -916,7 +918,7 @@
     for (const key in doc.hexes) {
       if (doc.hexes[key].t !== 'field') continue;
       const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc);
-      const rnd = MM.rng(MM.hashStr(key) + doc.seed);
+      const rnd = MM.rng(MM.hashStr(MM.Hex.texKey(doc, q, r)) + doc.seed);
       const n = 2 + Math.floor(rnd() * 2);
       for (let j = 0; j < n; j++) {
         const w = S * (0.3 + rnd() * 0.45), hh = S * (0.22 + rnd() * 0.4);
@@ -1702,7 +1704,7 @@
   function drawCurtain(ctx, doc, dense, poly, seed) {
     const st = doc.style, S = doc.hexSize, pts = MM.densify([...poly, poly[0]], S * 0.03).slice(0, -1), n = pts.length;
     if (n < 3) return;
-    const P = new MM.Perlin(seed), at = (i) => ((i % n) + n) % n;
+    const P = new MM.Perlin(seed), at = (i) => ((i % n) + n) % n, ts = MM.Hex.texShift(doc);
     let cx = 0, cy = 0;
     for (const p of pts) { cx += p[0]; cy += p[1]; }
     cx /= n; cy /= n;
@@ -1716,7 +1718,7 @@
     }
     // wobble along the radial direction (fine for a convex enclosure)
     const off = (i, d, ch) => {
-      const p = pts[at(i)], dx = p[0] - cx, dy = p[1] - cy, L = Math.hypot(dx, dy) || 1, w = d + P.noise(p[0] / (S * 0.2) + ch, p[1] / (S * 0.2)) * S * 0.008;
+      const p = pts[at(i)], dx = p[0] - cx, dy = p[1] - cy, L = Math.hypot(dx, dy) || 1, w = d + P.noise((p[0] - ts.x) / (S * 0.2) + ch, (p[1] - ts.y) / (S * 0.2)) * S * 0.008;
       return [p[0] + (dx / L) * w, p[1] + (dy / L) * w];
     };
     const path = (run, d, ch) => { ctx.beginPath(); run.forEach((i, j) => { const q = off(i, d, ch); j ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }); };
@@ -1846,7 +1848,7 @@
   function drawGrid(ctx, doc) {
     const st = doc.style, S = doc.hexSize;
     if (st.gridMode === 'none') return;
-    const hand = st.gridHand ?? 0, lw = st.gridWidth * S, seed = doc.seed | 0;
+    const hand = st.gridHand ?? 0, lw = st.gridWidth * S, seed = doc.seed | 0, ts = MM.Hex.texShift(doc);
     ctx.save();
     ctx.strokeStyle = st.gridColor;
     ctx.lineCap = hand > 0 ? 'round' : 'butt';
@@ -1858,7 +1860,7 @@
       const [cx, cy] = MM.Hex.center(q, r, doc), c = MM.Hex.corners(cx, cy, S, doc.orient);
       for (let e = 0; e < 6; e++) {
         const a = c[e], b = c[(e + 1) % 6], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
-        const key = Math.round(mx * 2) + ',' + Math.round(my * 2);
+        const key = Math.round((mx - ts.x) * 2) + ',' + Math.round((my - ts.y) * 2);
         if (seen.has(key)) continue;
         seen.add(key);
         const dx = ((b[0] - a[0]) * t) / 2, dy = ((b[1] - a[1]) * t) / 2;
@@ -1982,10 +1984,10 @@
   /* ---------- stage 3 + entry point ---------- */
   // per-pixel paper grain × vignette multiplier; depends only on size, seed and two style values
   let finishCache = null;
-  function getFinish(W, H, k, seed, grain, vignette) {
-    const key = [W, H, k, seed, grain, vignette].join(':');
+  function getFinish(W, H, k, seed, grain, vignette, ts) {
+    const key = [W, H, k, seed, grain, vignette, ts.x, ts.y].join(':');
     if (finishCache && finishCache.key === key) return finishCache.mul;
-    const gr = getGrain(W, H, k, seed), gs = grain * 0.075, mul = new Float32Array(W * H);
+    const gr = getGrain(W, H, k, seed, ts), gs = grain * 0.075, mul = new Float32Array(W * H);
     for (let y = 0, i = 0; y < H; y++) {
       const dy = (y / H - 0.5) * 2;
       for (let x = 0; x < W; x++, i++) {
@@ -2014,7 +2016,7 @@
     'markerFill', 'markerText', 'palette',
     'waterBank', 'waterOutline']); // the last two are no longer used; older maps still carry them
   function terrainKeys(doc) {
-    const st = doc.style, g = [doc.width, doc.height, doc.hexSize, doc.orient, doc.gridOffset, doc.gridAnchor, doc.seed, (st.levels || []).length];
+    const st = doc.style, g = [doc.width, doc.height, doc.hexSize, doc.orient, doc.gridOffset, doc.gridAnchor, doc.seed, doc.texShift || 0, (st.levels || []).length];
     for (const key of TERRAIN_GEOM) g.push(st[key]);
     const p = {};
     // the ink look's own keys (ink*, look) never touch the watercolour terrain
@@ -2118,7 +2120,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     // paper grain + vignette over everything (so ink and roads sit "in" the paper)
-    const mul = getFinish(W, H, k, doc.seed | 0, doc.style.grain, doc.style.vignette);
+    const mul = getFinish(W, H, k, doc.seed | 0, doc.style.grain, doc.style.vignette, MM.Hex.texShift(doc));
     const id = ctx.getImageData(0, 0, W, H), d = id.data;
     for (let i = 0, p = 0, n = W * H; i < n; i++, p += 4) {
       const m = mul[i];
