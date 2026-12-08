@@ -208,7 +208,7 @@
     const ac = new AbortController(), job = { done: 0, total: 0, ac };
     Object.assign(st, { key, grid: null, img: null, err: '', loading: job });
     D.fetch(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateStatus(name); }, onMirror: (h) => { job.host = h; updateStatus(name); } })
-      .then((grid) => { if (st.loading === job) { st.grid = grid; st.img = D.image ? D.image(grid) : null; } })
+      .then((grid) => { if (st.loading === job) { st.grid = grid; st.img = D.image ? D.image(grid) : null; dataRev++; } })
       .catch((e) => { if (st.loading === job) { console.error(e); st.err = `Could not fetch ${D.what}: ${e.message}`; } })
       .finally(() => { if (st.loading === job) { st.loading = null; build(); api.drawView(); } });
   }
@@ -283,17 +283,26 @@
 
   /* Rivers and roads: the raw OSM ways, coloured and sized by type (MM.Osm.TYPES), a fixed width on screen.
      Intermittent streams are dashed, tunnels faint. */
-  function drawOsm(ctx, g, v) {
-    const px = 1 / v.z, T = MM.Osm.TYPES, a = ctx.globalAlpha;
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // the ways grouped into one Path2D per look (kind, dashed, tunnel, bridge), in drawing order; built once per answer
+  function osmGroups(g) {
+    if (g.groups) return g.groups;
+    const T = MM.Osm.TYPES, by = new Map();
     for (const w of g.ways) {
-      const t = T[w.type], dash = t.dash || (w.intermittent ? [4, 3] : null);
-      ctx.beginPath();
-      w.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
-      ctx.globalAlpha = a * (w.tunnel ? 0.35 : 1);
-      ctx.setLineDash(dash ? dash.map((d) => d * px) : []);
-      if (w.bridge) { ctx.strokeStyle = '#1b1915'; ctx.lineWidth = (t.w + 2) * px; ctx.stroke(); }
-      ctx.strokeStyle = t.color; ctx.lineWidth = t.w * px; ctx.stroke();
+      const t = T[w.type], dash = t.dash || (w.intermittent ? [4, 3] : null), k = [w.type, !!dash, w.tunnel, w.bridge].join('|');
+      if (!by.has(k)) by.set(k, { t, dash, tunnel: w.tunnel, bridge: w.bridge, path: new Path2D() });
+      const p = by.get(k).path;
+      w.pts.forEach((q, i) => (i ? p.lineTo(q[0], q[1]) : p.moveTo(q[0], q[1])));
+    }
+    return (g.groups = [...by.values()]);
+  }
+  function drawOsm(ctx, g, v) {
+    const px = 1 / v.z, a = ctx.globalAlpha;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const G of osmGroups(g)) {
+      ctx.globalAlpha = a * (G.tunnel ? 0.35 : 1);
+      ctx.setLineDash(G.dash ? G.dash.map((d) => d * px) : []);
+      if (G.bridge) { ctx.strokeStyle = '#1b1915'; ctx.lineWidth = (G.t.w + 2) * px; ctx.stroke(G.path); }
+      ctx.strokeStyle = G.t.color; ctx.lineWidth = G.t.w * px; ctx.stroke(G.path);
     }
     ctx.setLineDash([]); ctx.globalAlpha = a;
   }
@@ -376,24 +385,44 @@
 
   /* ---------- check layers on the view ---------- */
   // v: { x, y, z, w, h, dpr } — the view's top-left in map units, its zoom (screen px per map unit) and size in css px
+  /* The view is redrawn on every mouse move (for the cursor readouts), so the layers are drawn once into a
+     screen-sized canvas and only copied while nothing they show has changed: the view, the layers' settings,
+     a fetched grid, a newly loaded base-map tile. */
+  let cache = null, dataRev = 0, tileRev = 0;
   function draw(ctx, v) {
     if (!api || !located()) return;
     const doc = api.doc();
     // only the part of the map area on screen
     const x0 = Math.max(0, v.x), y0 = Math.max(0, v.y), x1 = Math.min(doc.width, v.x + v.w / v.z), y1 = Math.min(doc.height, v.y + v.h / v.z);
     if (x1 <= x0 || y1 <= y0) return;
-    ctx.save();
-    ctx.beginPath(); ctx.rect(0, 0, doc.width, doc.height); ctx.clip();
-    if (layers.base.on) drawBase(ctx, doc, v, [x0, y0, x1, y1]);
-    for (const name in DATA) {
-      if (!ready(name)) continue;
-      const gr = state[name].grid;
-      ctx.globalAlpha = layers[name].opacity;
-      if (DATA[name].draw) { DATA[name].draw(ctx, gr, v); ctx.globalAlpha = 1; continue; }
-      ctx.imageSmoothingEnabled = !DATA[name].crisp; ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(state[name].img, gr.x0, gr.y0, gr.w * gr.step, gr.h * gr.step);
-      ctx.globalAlpha = 1;
+    const W = ctx.canvas.width, H = ctx.canvas.height;
+    const key = [v.x, v.y, v.z, W, H, dataKey(doc), JSON.stringify(layers), dataRev, layers.base.on ? tileRev : 0].join('|');
+    if (!cache || cache.key !== key) {
+      if (!cache || cache.canvas.width !== W || cache.canvas.height !== H) cache = { canvas: Object.assign(document.createElement('canvas'), { width: W, height: H }) };
+      const c = cache.canvas.getContext('2d');
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.clearRect(0, 0, W, H);
+      c.setTransform(ctx.getTransform());
+      c.save();
+      c.beginPath(); c.rect(0, 0, doc.width, doc.height); c.clip();
+      if (layers.base.on) drawBase(c, doc, v, [x0, y0, x1, y1]);
+      for (const name in DATA) {
+        if (!ready(name)) continue;
+        const gr = state[name].grid;
+        c.globalAlpha = layers[name].opacity;
+        if (DATA[name].draw) DATA[name].draw(c, gr, v);
+        else {
+          c.imageSmoothingEnabled = !DATA[name].crisp; c.imageSmoothingQuality = 'low';
+          c.drawImage(state[name].img, gr.x0, gr.y0, gr.w * gr.step, gr.h * gr.step);
+        }
+        c.globalAlpha = 1;
+      }
+      c.restore();
+      cache.key = key;
     }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(cache.canvas, 0, 0);
     ctx.restore();
     // what each layer says under the cursor, one line per layer
     const [mx, my] = v.hover || [-1, -1];
@@ -422,7 +451,7 @@
     if (!t && load) {
       t = { img: new Image(), ok: false };
       t.img.crossOrigin = 'anonymous';
-      t.img.onload = () => { t.ok = true; redrawSoon(); };
+      t.img.onload = () => { t.ok = true; tileRev++; redrawSoon(); };
       t.img.onerror = () => { t.failed = true; };
       t.img.src = MM.Sources.baseTile(style, z, x, y);
       tiles.set(k, t);
