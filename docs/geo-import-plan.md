@@ -64,31 +64,24 @@ Implemented in `js/coverage.js` as planned. The files turned out to be classic l
 * COG reader in `js/coverage.js`: Range-read the header (IFD, tile offsets and byte counts), pick the overview level closest to the needed resolution (full 10 m for small maps), Range-read only the 1024² tiles it touches, inflate with `DecompressionStream('deflate')`, predictor 1 → raw uint8 class codes.
 * Resample by nearest neighbour into a class grid over the map. Check layer: ESA class colours, plus a legend with the % of the map each class covers.
 
-## Step 3: rivers and roads (OpenStreetMap via Overpass): done
-Implemented in `js/osm.js`, with these findings:
-* The two named mirrors (kumi.systems, private.coffee) often answer 200 with an HTML "runtime error" page while their database is down, so an answer only counts when it parses as JSON.
-* The main server can answer 502 under load, so a busy answer (429/502/503/504) is asked again after 3 s and then 8 s. lz4.overpass-api.de and maps.mail.ru are extra fallbacks.
-* A Waterloo query took 33–45 s, so answers are cached in IndexedDB (`hexmap-atelier-geo`, the 30 newest).
-* Residential streets are left out at every scale. At 450 m a hex they were half of all the ways and are of no use.
-
-**Second source, now the default: OpenFreeMap vector tiles** (`https://tiles.openfreemap.org/planet`, OpenMapTiles schema), decoded by `js/mvt.js` (a small library-free protobuf / MVT reader).
-* Speed and reliability: a CDN with no key, cached by the browser. Waterloo loads 12 tiles in about 0.2 s against 33–45 s from Overpass, and the km per kind match Overpass within a few percent.
+## Step 3: rivers and roads (OpenStreetMap via OpenFreeMap): done
+Read from **OpenFreeMap vector tiles** (`https://tiles.openfreemap.org/planet`, OpenMapTiles schema) in `js/osm.js`, decoded by `js/mvt.js` (a small library-free protobuf / MVT reader).
+* Speed and reliability: a CDN with no key, cached by the browser. Waterloo loads 12 tiles in about 0.2 s, and a 60 km map in about a second.
 * Trade-offs:
   * `minor` lumps unclassified and residential together.
   * Road names are a separate `transportation_name` layer, matched on hover.
   * Lines are cut at tile edges. They are clipped to their own tile, so nothing doubles; the later chain-joining stage will join them back up.
   * The data is a few weeks old.
-* Zoom: 14 while the map needs at most 200 tiles, so a 60 km map runs at zoom 12. At zoom 11 and below the tiles leave canals out.
-* Overpass stays as the *full detail* source.
+* Kinds menu and tile budget. Each kind has the lowest tile zoom that carries it, probed: motorway and river z4, trunk z6, primary z7, secondary z9, tertiary z11, minor, track, path and canal z12, service, stream, ditch and drain z13. `plan()` finds the most detailed zoom with at most 250 tiles over the map (zMax), and kinds above it are unavailable. The read zoom is max(scale zoom, the chosen kinds' minZ), capped at zMax.
+  * Service = class service with no `service` subtag (no driveways or parking aisles).
+  * Path = path, footway and bridleway.
+* Residential streets cannot be left out (they are inside `minor`).
 
-**Kinds menu and tile budget.** Each kind has the lowest OpenFreeMap zoom that carries it, probed: motorway and river z4, trunk z6, primary z7, secondary z9, tertiary z11, minor, track, path and canal z12, service, stream, ditch and drain z13. `plan()` finds the most detailed zoom with at most 250 tiles over the map (zMax). Kinds above it are unavailable, and the read zoom is max(scale zoom, the chosen kinds' minZ), capped at zMax. Overpass uses the same availability, and refuses maps whose zMax is below 8.
-* Service = `highway=service` with no `service=*` subtag (no driveways or parking aisles).
-* Path = path, footway and bridleway.
-* overpass-api.de answered this machine on 2026-12-08 with HTTP 200 `{"error": "You are permanently banned…"}`. An answer without an `elements` list now counts as a failure.
-
-* One `out geom` query over the bbox, trying `overpass-api.de`, then `overpass.kumi.systems`, then `overpass.private.coffee`.
-* The filters depend on the scale: at about 450 m/hex, all waterways (river, stream, canal, ditch?) and highways down to track. At large scales (km per hex), only rivers and canals, and motorway/trunk/primary/secondary roads.
-* Check layer: the raw ways, coloured by type, with a legend.
+**Overpass was tried first and dropped.** The planned source, the Overpass API (one `out geom` query with mirror fallback), was implemented and then removed:
+* A Waterloo query took 33–45 s.
+* The mirrors kumi.systems and private.coffee answered 200 with an HTML "runtime error" page while their database was down.
+* The main server answered 502 under load, and then this machine with HTTP 200 `{"error": "You are permanently banned…"}`.
+* The browser database `hexmap-atelier-geo`, where its answers were cached, is deleted on load.
 
 ## Step 4: settlements (GeoNames, saved locally): done
 Implemented as planned: `maps/geonames.js` builds the tiles, and `js/places.js` loads them for the *Settlements* layer. Each record is stored as its own JSON text as it is read. Keeping slices of each line would keep every whole line in memory, and the first run ran out of memory at 4M places. GeoNames flags only about 42,000 alternate names as historic, so few places have one.

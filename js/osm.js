@@ -1,24 +1,12 @@
-/* Rivers and roads from OpenStreetMap (© OpenStreetMap contributors, ODbL), from one of two sources:
-   * OpenFreeMap vector tiles (riversRoadsOfm, the default): fast and reliable (a CDN, about 0.1 s a tile, cached by
-     the browser), a few weeks old. OpenMapTiles classes: village streets and country lanes are one "minor" class,
-     and road names come in a separate layer (names[]).
-   * the Overpass API (riversRoads): live OSM with every tag, but a shared service that can take a minute or fail.
-     One query with `out geom`, trying the mirrors in turn; answers are kept in the browser (IndexedDB).
-   Which kinds are fetched is chosen per kind (KINDS), or by the scale (autoKinds). The map's size sets a tile budget
-   (plan): a kind that only exists in more detailed tiles than the budget allows is not available on that map, so a
-   map of half a continent cannot pull in every footpath. No other DOM. */
+/* Rivers and roads from OpenStreetMap (© OpenStreetMap contributors, ODbL), from OpenFreeMap's vector tiles
+   (© OpenMapTiles): a CDN with no key, about 0.1 s a tile and cached by the browser, OSM data a few weeks old.
+   OpenMapTiles classes: village streets and country lanes are one "minor" class, and road names come in a separate
+   layer (names[]). Which kinds are fetched is chosen per kind (KINDS), or by the scale (autoKinds). The map's size
+   sets a tile budget (plan): a kind that only exists in more detailed tiles than the budget allows is not available
+   on that map, so a map of half a continent cannot pull in every footpath. No other DOM. */
 (function () {
   const MM = window.MM;
   const Geo = MM.Geo;
-  // the main server, its second front door, then independent mirrors (the last is slow but often up)
-  const MIRRORS = ['https://overpass-api.de/api/interpreter', 'https://lz4.overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter',
-    'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const BUSY = new Set([429, 502, 503, 504]); // overloaded for now: worth asking again in a few seconds
-  const sleep = (ms, signal) => new Promise((res, rej) => {
-    const t = setTimeout(res, ms);
-    if (signal) signal.addEventListener('abort', () => { clearTimeout(t); rej(new DOMException('aborted', 'AbortError')); }, { once: true });
-  });
-
   // the kinds drawn, by our own type name: label, colour, line width (screen px), dash, and minZ, the lowest
   // OpenFreeMap tile zoom that carries the kind (probed over Brussels, Waterloo and Cologne)
   const TYPES = {
@@ -42,7 +30,7 @@
      steps or pedestrian squares. Ditch also brings drains. */
   const KINDS = ['river', 'canal', 'stream', 'ditch', 'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'track', 'service', 'path'];
   const HINT = {
-    unclassified: 'Country lanes (with OpenFreeMap also village streets)', track: 'Farm and forest tracks', service: 'Access lanes to farms and estates (not driveways or car parks)',
+    unclassified: 'Country lanes and village streets', track: 'Farm and forest tracks', service: 'Access lanes to farms and estates (not driveways or car parks)',
     path: 'Footpaths and bridleways (often old cart roads)', ditch: 'Ditches and drains',
   };
   const expand = (kinds) => { const k = new Set(kinds); if (k.has('ditch')) k.add('drain'); return k; };
@@ -69,111 +57,6 @@
     const zScale = Math.floor(Math.log2((Geo.merc.res(doc.geo.lat, 0) * 256) / (2 * mph)));
     const zFetch = Math.max(4, Math.min(zMax, Math.max(zScale, ...kinds.map((k) => TYPES[k].minZ), 4)));
     return { kinds, auto: !chosen, unavailable, zMax, zFetch, bbox };
-  }
-
-  // the Overpass query for a set of kinds
-  function query(b, kinds) {
-    const box = `(${b.s.toFixed(5)},${b.w.toFixed(5)},${b.n.toFixed(5)},${b.e.toFixed(5)})`, k = expand(kinds), parts = [];
-    const roads = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'track'].filter((t) => k.has(t));
-    if (roads.length) parts.push(`way["highway"~"^(${roads.join('|')})$"]${box};`);
-    if (k.has('service')) parts.push(`way["highway"="service"][!"service"]${box};`);
-    if (k.has('path')) parts.push(`way["highway"~"^(path|footway|bridleway)$"]${box};`);
-    const water = ['river', 'canal', 'stream', 'ditch', 'drain'].filter((t) => k.has(t));
-    if (water.length) parts.push(`way["waterway"~"^(${water.join('|')})$"]${box};`);
-    return `[out:json][timeout:120];(${parts.join('')});out geom;`;
-  }
-  // an OSM way's tags -> our type (or null)
-  function osmType(t) {
-    const h = t.highway;
-    if (h === 'service') return t.service ? null : 'service';
-    if (h === 'path' || h === 'footway' || h === 'bridleway') return 'path';
-    if (h && TYPES[h] && TYPES[h].kind === 'road') return h;
-    if (t.waterway && TYPES[t.waterway] && TYPES[t.waterway].kind === 'water') return t.waterway;
-    return null;
-  }
-
-  /* ---------- browser cache of answers (IndexedDB), keyed by the query text ---------- */
-  const idb = typeof indexedDB !== 'undefined';
-  let dbp = null;
-  const db = () => dbp || (dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('hexmap-atelier-geo', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('overpass');
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  }));
-  async function cacheGet(key) {
-    if (!idb) return null;
-    try {
-      const d = await db();
-      return await new Promise((res) => { const q = d.transaction('overpass').objectStore('overpass').get(key); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); });
-    } catch (e) { return null; }
-  }
-  async function cachePut(key, val) {
-    if (!idb) return;
-    try {
-      const d = await db(), t = d.transaction('overpass', 'readwrite'), st = t.objectStore('overpass');
-      st.put({ at: Date.now(), val }, key);
-      // keep the 30 newest answers
-      const all = await new Promise((res) => { const q = st.getAllKeys(); q.onsuccess = () => res(q.result); q.onerror = () => res([]); });
-      if (all.length > 30) {
-        const ages = await Promise.all(all.map((k) => new Promise((res) => { const q = st.get(k); q.onsuccess = () => res([k, (q.result || {}).at || 0]); q.onerror = () => res([k, 0]); })));
-        ages.sort((a, b) => a[1] - b[1]).slice(0, all.length - 30).forEach(([k]) => st.delete(k));
-      }
-    } catch (e) { /* storage full or blocked: just do without the cache */ }
-  }
-
-  /* Ask Overpass, mirror by mirror. A mirror whose database is down still answers 200, with an HTML page, so the
-     answer only counts when it parses as JSON. A busy server (429, 502–504) is asked twice more, after 3 and 8 s.
-     Returns { json, mirror, cached }. */
-  async function overpass(q, opt = {}) {
-    const hit = await cacheGet(q);
-    if (hit) return { json: hit.val, mirror: 'browser cache', cached: true };
-    const errs = [];
-    for (const url of MIRRORS) {
-      if (opt.signal && opt.signal.aborted) throw new DOMException('aborted', 'AbortError');
-      if (opt.onMirror) opt.onMirror(new URL(url).host);
-      try {
-        let res;
-        for (let attempt = 0; ; attempt++) {
-          res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal: opt.signal });
-          if (!BUSY.has(res.status) || attempt >= 2) break;
-          if (opt.onMirror) opt.onMirror(new URL(url).host + ` (busy, asking again)`);
-          await sleep(attempt ? 8000 : 3000, opt.signal);
-        }
-        const text = await res.text();
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        let json;
-        try { json = JSON.parse(text); } catch (e) { throw new Error('not JSON (' + (text.match(/Error<\/strong>: ([^<]{0,80})/) || [, 'server error'])[1] + ')'); }
-        if (json.remark && /runtime error|timed out/i.test(json.remark)) throw new Error(json.remark.slice(0, 100));
-        // a refusal also comes as JSON with status 200, e.g. {"error": "You are permanently banned from …"}
-        if (!Array.isArray(json.elements)) throw new Error(String(json.error || 'no data in the answer').slice(0, 120));
-        await cachePut(q, json);
-        return { json, mirror: new URL(url).host, cached: false };
-      } catch (e) {
-        if (opt.signal && opt.signal.aborted) throw e;
-        errs.push(`${new URL(url).host}: ${e.message}`);
-      }
-    }
-    throw new Error('every Overpass server failed: ' + errs.join('; '));
-  }
-
-  /* The rivers and roads over the map plus one hex on every side, in map units, from Overpass.
-     Returns { ways: [{ id, kind, type, name, ref, bridge, tunnel, intermittent, pts }], stats: {type: {n, km}} for the
-     map area itself, plan, mirror, cached }. opt: { kinds (null: by scale), signal, onMirror(host) } */
-  async function riversRoads(doc, opt = {}) {
-    const pl = plan(doc, opt.kinds || null);
-    if (pl.zMax < 8) throw new Error('this map is too big to ask Overpass for. Use OpenFreeMap.');
-    if (!pl.kinds.length) return Object.assign(finish(doc, []), { plan: pl, mirror: 'nothing to fetch', cached: false, source: 'overpass' });
-    const { json, mirror, cached } = await overpass(query(pl.bbox, pl.kinds), opt);
-    const k = expand(pl.kinds), ways = [];
-    for (const e of json.elements || []) {
-      if (e.type !== 'way' || !e.geometry || e.geometry.length < 2) continue;
-      const t = e.tags || {}, type = osmType(t);
-      if (!type || !k.has(type)) continue;
-      const pts = e.geometry.map((g) => Geo.toMap(doc.geo, g.lat, g.lon));
-      ways.push({ id: e.id, kind: TYPES[type].kind, type, name: t.name || '', ref: t.ref || '', bridge: !!t.bridge && t.bridge !== 'no', tunnel: !!t.tunnel && t.tunnel !== 'no', intermittent: t.intermittent === 'yes', pts });
-    }
-    return Object.assign(finish(doc, ways), { plan: pl, mirror, cached, source: 'overpass' });
   }
 
   // km of each kind inside the map (a segment counts when its middle is on the map), and the drawing order:
@@ -225,9 +108,11 @@
     }
     return out.filter((l) => l.length > 1);
   }
-  /* The same result as riversRoads, from OpenFreeMap's tiles at plan().zFetch. Adds names: [{ type, name, ref, pts }]
-     (the road-name lines), version (OSM data date), zoom and tiles. opt: { kinds (null: by scale), signal, onProgress } */
-  async function riversRoadsOfm(doc, opt = {}) {
+  /* The rivers and roads over the map plus one hex on every side, in map units, read from the tiles at plan().zFetch.
+     Returns { ways: [{ kind, type, name, ref, bridge, tunnel, intermittent, pts }], stats: {type: {n, km}} for the map
+     area itself, names: [{ type, name, ref, pts }] (the road-name lines), plan, version (OSM data date), zoom, tiles }.
+     opt: { kinds (null: by scale), signal, onProgress(done, total) } */
+  async function riversRoads(doc, opt = {}) {
     const pl = plan(doc, opt.kinds || null), want = expand(pl.kinds), z = pl.zFetch;
     const tiles = pl.kinds.length ? Geo.merc.tiles(pl.bbox, z) : [];
     const { url, version } = await ofmTileUrl(opt.signal);
@@ -261,8 +146,11 @@
         for (const pts of lines(Object.assign(ft, { extent: d.transportation_name.extent }))) names.push({ type, name: tg.name || '', ref: tg.ref || '', pts });
       }
     }
-    return Object.assign(finish(doc, ways), { names, plan: pl, mirror: 'OpenFreeMap', source: 'ofm', version, zoom: z, tiles: tiles.length, cached: false });
+    return Object.assign(finish(doc, ways), { names, plan: pl, version, zoom: z, tiles: tiles.length });
   }
 
-  MM.Osm = { TYPES, KINDS, HINT, MIRRORS, autoKinds, plan, query, riversRoads, riversRoadsOfm };
+  // an earlier version kept Overpass answers in this browser database; it is no longer used
+  if (typeof indexedDB !== 'undefined') try { indexedDB.deleteDatabase('hexmap-atelier-geo'); } catch (e) { /* blocked: harmless */ }
+
+  MM.Osm = { TYPES, KINDS, HINT, autoKinds, plan, riversRoads };
 })();

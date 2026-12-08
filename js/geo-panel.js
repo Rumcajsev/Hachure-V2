@@ -9,11 +9,11 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, source: 'ofm', kinds: null } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
-  if (layers.osm.source !== 'overpass') layers.osm.source = 'ofm';
+  delete layers.osm.source; // there used to be a choice of source (Overpass); OpenFreeMap is the only one now
   if (!Array.isArray(layers.osm.kinds)) layers.osm.kinds = null; // null: chosen by the scale
   for (const k of ['base', 'elev', 'cover', 'osm', 'places']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
@@ -182,19 +182,17 @@
     },
     osm: {
       label: 'Rivers & roads', what: 'rivers and roads',
-      extra: () => layers.osm.source + '|' + JSON.stringify(layers.osm.kinds),
-      fetch: (doc, o) => { o.kinds = layers.osm.kinds; return layers.osm.source === 'overpass' ? MM.Osm.riversRoads(doc, o) : MM.Osm.riversRoadsOfm(doc, o); },
+      extra: () => JSON.stringify(layers.osm.kinds),
+      fetch: (doc, o) => MM.Osm.riversRoads(doc, Object.assign(o, { kinds: layers.osm.kinds })),
       controls: (box) => osmControls(box),
       draw: (ctx, g, v) => drawOsm(ctx, g, v),
       status: (g) => {
-        const from = g.source === 'ofm' ? `OpenFreeMap (OpenStreetMap data of ${g.version}, zoom ${g.zoom}, ${g.tiles} tiles)` : `${g.mirror}${g.cached ? ' (an earlier answer kept by this browser)' : ''}`;
-        const minor = g.source === 'ofm' && g.plan.kinds.includes('unclassified') ? ' Minor roads include village streets here: switch to Overpass to leave them out.' : '';
-        return `${g.ways.length} lines from ${from}.${minor} Point at a line for its name.`;
+        const minor = g.plan.kinds.includes('unclassified') ? ' Minor roads include village streets.' : '';
+        return `${g.ways.length} lines from OpenFreeMap (OpenStreetMap data of ${g.version}, zoom ${g.zoom}, ${g.tiles} tiles).${minor} Point at a line for its name.`;
       },
       hover: (g, x, y, v) => osmHover(g, x, y, v),
       legend: (g) => osmLegend(g),
-      credit: () => (layers.osm.source === 'overpass' ? 'Rivers and roads: © OpenStreetMap contributors (ODbL), via the Overpass API.'
-        : 'Rivers and roads: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors (ODbL).'),
+      credit: 'Rivers and roads: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors (ODbL).',
     },
     places: {
       label: 'Settlements', what: 'settlements',
@@ -208,7 +206,7 @@
   };
   const state = Object.fromEntries(Object.keys(DATA).map((k) => [k, { key: null, grid: null, img: null, loading: null, err: '', statusEl: null }]));
   const dataKey = (doc) => JSON.stringify([doc.geo, doc.width, doc.height, doc.hexSize]);
-  // what a layer's data depends on: the map's ground and size, plus the layer's own choices (e.g. its source)
+  // what a layer's data depends on: the map's ground and size, plus the layer's own choices (e.g. its kinds)
   const layerKey = (name) => dataKey(api.doc()) + '|' + (DATA[name].extra ? DATA[name].extra() : '');
   const ready = (name) => layers[name].on && state[name].grid && state[name].key === layerKey(name);
   function ensure(name) {
@@ -219,7 +217,7 @@
     stop(name);
     const ac = new AbortController(), job = { done: 0, total: 0, ac };
     Object.assign(st, { key, grid: null, img: null, err: '', loading: job });
-    D.fetch(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateStatus(name); }, onMirror: (h) => { job.host = h; updateStatus(name); } })
+    D.fetch(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateStatus(name); } })
       .then((grid) => { if (st.loading === job) { st.grid = grid; st.img = D.image ? D.image(grid) : null; dataRev++; } })
       .catch((e) => { if (st.loading === job) { console.error(e); st.err = `Could not fetch ${D.what}: ${e.message}`; } })
       .finally(() => { if (st.loading === job) { st.loading = null; build(); api.drawView(); } });
@@ -235,7 +233,7 @@
     const st = state[name];
     if (!st.statusEl) return;
     const g = st.grid, j = st.loading;
-    st.statusEl.textContent = j ? (j.host ? `Asking ${j.host} for ${DATA[name].what}… Overpass can take up to a minute.` : `Loading ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`)
+    st.statusEl.textContent = j ? `Loading ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
       : st.err ? st.err
       : g ? DATA[name].status(g)
       : '';
@@ -318,15 +316,11 @@
     }
     ctx.setLineDash([]); ctx.globalAlpha = a;
   }
-  /* Source, and which kinds to fetch: Auto follows the scale; clicking a kind switches to your own choice. Kinds the
+  /* Which kinds to fetch: Auto follows the scale; clicking a kind switches to your own choice. Kinds the
      map is too big for (they would need more tiles than the budget) are greyed out, with the reason as a tooltip. */
   function osmControls(box) {
-    const { el, row } = api, L = layers.osm, O = MM.Osm, doc = api.doc();
+    const { el } = api, L = layers.osm, O = MM.Osm, doc = api.doc();
     const refetch = () => { saveLayers(); ensure('osm'); build(); api.drawView(); };
-    const sel = el('select', {}, { change: (e) => { L.source = e.target.value; refetch(); } });
-    for (const [v, t] of [['ofm', 'OpenFreeMap (fast)'], ['overpass', 'Overpass (full detail, slow)']]) sel.append(el('option', { value: v, textContent: t, selected: v === L.source }));
-    box.append(row('Source', sel));
-    box.lastChild.title = 'OpenFreeMap: ready-made OpenStreetMap tiles, a second or so, a few weeks old; village streets and country lanes are one class.\nOverpass: live OpenStreetMap with every detail, but often slow or busy.';
     const pl = O.plan(doc, L.kinds), on = new Set(L.kinds || O.autoKinds(Geo.metresPerHex(doc)));
     const head = el('div', { className: 'row' });
     head.append(el('span', { textContent: 'Kinds' }), el('button', { type: 'button', className: 'small' + (L.kinds ? '' : ' active'), textContent: 'Auto (by scale)', title: 'Fetch the kinds that suit this many metres per hex' }, {
