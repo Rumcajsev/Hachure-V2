@@ -16,8 +16,15 @@
   }
 
   const Sources = {
-    // OpenStreetMap standard tiles, for the Base map check layer. © OpenStreetMap contributors.
-    osmTile: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+    /* Base maps for the check layer and the area picker. Esri's tile service, because it answers pages opened
+       straight from disk: OpenStreetMap's own tile servers block requests without a Referer (as from file://),
+       and CARTO's now need an API key. Note Esri's order: {z}/{y}/{x}. */
+    baseMaps: {
+      topo: { label: 'Topographic', credit: 'Esri, HERE, Garmin, USGS, © OpenStreetMap contributors and the GIS user community', service: 'World_Topo_Map' },
+      street: { label: 'Street', credit: 'Esri, HERE, Garmin, USGS, © OpenStreetMap contributors and the GIS user community', service: 'World_Street_Map' },
+      imagery: { label: 'Satellite', credit: 'Esri, Maxar, Earthstar Geographics and the GIS user community', service: 'World_Imagery' },
+    },
+    baseTile: (style, z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/${(Sources.baseMaps[style] || Sources.baseMaps.topo).service}/MapServer/tile/${z}/${y}/${x}`,
     // AWS Terrain Tiles (Mapzen Terrarium encoding), zoom 0–15
     terrariumTile: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
 

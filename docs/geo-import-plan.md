@@ -42,7 +42,8 @@ resampled through it, so every layer shares the same ground.
 * *Coordinates*: paste `50.67375, 4.4126`, a Google or OSM map link, or degrees/minutes/seconds.
 * *Metres per hex* (across flats). The panel shows the result: "Map covers 3.15 × 3.15 km, centre 50.67375° N 4.41260° E".
 * *Remove location*.
-* Check layer **Base map**: OpenStreetMap tiles under the map at an adjustable opacity. This is the quickest way to check that the location and scale are right before any data is fetched.
+* Check layer **Base map**: Esri tiles (Topographic, Street or Satellite) over the map at an adjustable opacity. This is the quickest way to check that the location and scale are right before any data is fetched. Not OpenStreetMap's own tiles: tile.openstreetmap.org serves an "Access blocked" tile to requests without a Referer, which is every request from a page opened as file://. CARTO's tiles now need an API key.
+* **Pick on world map…**: the map's frame stays fixed over a slippy map. Drag and zoom it, and the metres per hex follow the zoom.
 
 ## Step 1: elevation (Terrarium)
 * **Source:** `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`. Metres = R×256 + G + B/256 − 32768. Decoded with `createImageBitmap(blob, {colorSpaceConversion:'none', premultiplyAlpha:'none'})`, so the colour bytes are not changed. Checked from a page: a Waterloo z14 tile gives 113–141 m.

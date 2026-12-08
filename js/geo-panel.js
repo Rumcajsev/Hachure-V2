@@ -9,9 +9,10 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6 }, elev: { on: false, opacity: 0.75 } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
+  if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
@@ -104,7 +105,10 @@
     box.append(el('h4', { textContent: 'Check layers' }));
     box.append(el('p', { className: 'help', textContent: 'Raw data drawn over the map to check it. Only shown while editing, never exported.' }));
     layerRows(box, 'base', 'Base map');
-    box.append(el('p', { className: 'help', textContent: 'Base map © OpenStreetMap contributors.' }));
+    const bm = el('select', {}, { change: (e) => { layers.base.style = e.target.value; saveLayers(); build(); api.drawView(); } });
+    for (const [k, b] of Object.entries(MM.Sources.baseMaps)) bm.append(el('option', { value: k, textContent: b.label, selected: k === layers.base.style }));
+    box.append(row('Map', bm));
+    box.append(el('p', { className: 'help', textContent: 'Base map tiles © ' + MM.Sources.baseMaps[layers.base.style].credit + '.' }));
     layerRows(box, 'elev', 'Elevation', () => { if (!layers.elev.on) stopElev(); ensureElev(); build(); });
     if (layers.elev.on) {
       elevStatus = el('p', { className: 'help' + (elev.err ? ' warn' : '') });
@@ -236,22 +240,22 @@
     }
   }
 
-  /* Base map: OpenStreetMap tiles at the zoom whose pixels best match the screen. A tile is a Mercator square, drawn
+  /* Base map: Esri tiles (see MM.Sources.baseMaps) at the zoom whose pixels best match the screen. A tile is a Mercator square, drawn
      as the rectangle between its projected corners (on a tile, Mercator and the local projection differ by far less
      than a pixel). While a tile loads, the nearest loaded ancestor stands in for it. */
-  const tiles = new Map(); // 'z/x/y' -> { img, ok }; shared with the world-map picker
+  const tiles = new Map(); // 'style/z/x/y' -> { img, ok }, for the base map style chosen; shared with the world-map picker
   const tileWatchers = new Set([() => api.drawView()]);
   let redrawQueued = false;
   const redrawSoon = () => { if (!redrawQueued) { redrawQueued = true; requestAnimationFrame(() => { redrawQueued = false; for (const f of tileWatchers) f(); }); } };
   function tile(z, x, y, load) {
-    const k = z + '/' + x + '/' + y;
+    const style = layers.base.style, k = style + '/' + z + '/' + x + '/' + y;
     let t = tiles.get(k);
     if (!t && load) {
       t = { img: new Image(), ok: false };
       t.img.crossOrigin = 'anonymous';
       t.img.onload = () => { t.ok = true; redrawSoon(); };
       t.img.onerror = () => { t.failed = true; };
-      t.img.src = MM.Sources.osmTile(z, x, y);
+      t.img.src = MM.Sources.baseTile(style, z, x, y);
       tiles.set(k, t);
       if (tiles.size > 600) for (const old of tiles.keys()) { tiles.delete(old); if (tiles.size <= 500) break; }
     }
@@ -282,5 +286,5 @@
     ctx.globalAlpha = 1;
   }
 
-  MM.GeoPanel = { init(a) { api = a; }, build, draw, tile, onTile: (f) => tileWatchers.add(f) };
+  MM.GeoPanel = { init(a) { api = a; }, build, draw, tile, onTile: (f) => tileWatchers.add(f), baseCredit: () => MM.Sources.baseMaps[layers.base.style].credit };
 })();

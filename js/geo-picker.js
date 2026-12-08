@@ -1,7 +1,7 @@
 /* Pick the map's ground on a world map. The map's frame (its paper shape, with its hex grid) stays in the middle of
    the dialog. Drag to move the world under it, and use the wheel to zoom. Zooming changes how much ground the frame covers, so
    it sets the scale, shown live as metres per hex. "Use this area" hands back the centre and metres per hex.
-   MM.GeoPicker.open(doc, onPick(lat, lon, metresPerHex)). OpenStreetMap tiles come from MM.GeoPanel.tile. */
+   MM.GeoPicker.open(doc, onPick(lat, lon, metresPerHex)). Base map tiles come from MM.GeoPanel.tile. */
 (function () {
   const MM = window.MM;
   const Geo = MM.Geo, M = Geo.merc, SQ3 = Math.sqrt(3);
@@ -100,9 +100,12 @@
     const lw = c.measureText(label).width;
     c.fillStyle = '#c9a75a'; c.fillRect(fx, fy - 22, lw + 14, 22);
     c.fillStyle = '#1d1c1a'; c.fillText(label, fx + 7, fy - 5);
-    c.fillStyle = 'rgba(255,255,255,.85)'; c.fillRect(cw - 196, ch - 18, 196, 18);
-    c.fillStyle = '#333'; c.font = '11px system-ui'; c.textAlign = 'right';
-    c.fillText('© OpenStreetMap contributors', cw - 6, ch - 3);
+    c.font = '11px system-ui'; c.textAlign = 'right';
+    let credit = 'Tiles © ' + MM.GeoPanel.baseCredit();
+    if (c.measureText(credit).width > cw * 0.8) credit = 'Tiles © Esri and its data providers';
+    const crw = c.measureText(credit).width + 12;
+    c.fillStyle = 'rgba(255,255,255,.85)'; c.fillRect(cw - crw, ch - 18, crw, 18);
+    c.fillStyle = '#333'; c.fillText(credit, cw - 6, ch - 3);
     info();
   }
   const fmtM = (m) => (m >= 10000 ? `${+(m / 1000).toFixed(1)} km` : m >= 1000 ? `${+(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`);
