@@ -69,7 +69,9 @@ Implemented in `js/coverage.js` as planned. The files turned out to be classic l
 * The filters depend on the scale: at about 450 m/hex, all waterways (river, stream, canal, ditch?) and highways down to track. At large scales (km per hex), only rivers and canals, and motorway/trunk/primary/secondary roads.
 * Check layer: the raw ways, coloured by type, with a legend.
 
-## Step 4: settlements (GeoNames, saved locally)
+## Step 4: settlements (GeoNames, saved locally): done
+Implemented as planned: `maps/geonames.js` builds the tiles, and `js/places.js` loads them for the *Settlements* layer. Each record is stored as its own JSON text as it is read. Keeping slices of each line would keep every whole line in memory, and the first run ran out of memory at 4M places. GeoNames flags only about 42,000 alternate names as historic, so few places have one.
+
 * `maps/geonames.js` (Node, run once): downloads `allCountries.zip` and `alternateNamesV2.zip`, keeps feature class P (name, lat, lon, feature code, population, historic alternate names) and writes 1° tiles `data/places/N50E004.js` (`window.PLACES['N50E004'] = [...]`). The folder is git-ignored.
 * The app loads the tiles the map touches with `<script>` tags, because a page opened as `file://` cannot use fetch for local files. If the tiles are missing, the panel explains how to make them.
 * Check layer: a dot per place, sized by population and kind, with its name.

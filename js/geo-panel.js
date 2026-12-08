@@ -9,11 +9,11 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
-  for (const k of ['base', 'elev', 'cover']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
+  for (const k of ['base', 'elev', 'cover', 'places']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
@@ -177,6 +177,15 @@
       legend: (g) => coverLegend(g),
       credit: 'Land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium (CC-BY 4.0), via Microsoft Planetary Computer.',
     },
+    places: {
+      label: 'Settlements', what: 'settlements',
+      fetch: (doc, o) => MM.Places.settlements(doc, o),
+      draw: (ctx, g, v) => drawPlaces(ctx, g, v),
+      status: (g) => `${g.places.length} places from GeoNames (${g.tiles} tile${g.tiles === 1 ? '' : 's'}, built ${g.built}). Point at a dot for its details.`,
+      hover: (g, x, y, v) => placeHover(g, x, y, v),
+      legend: (g) => placesLegend(g),
+      credit: 'Settlements: GeoNames (geonames.org, CC-BY 4.0), from the local copy maps/geonames.js builds.',
+    },
   };
   const state = Object.fromEntries(Object.keys(DATA).map((k) => [k, { key: null, grid: null, img: null, loading: null, err: '', statusEl: null }]));
   const dataKey = (doc) => JSON.stringify([doc.geo, doc.width, doc.height, doc.hexSize]);
@@ -190,7 +199,7 @@
     const ac = new AbortController(), job = { done: 0, total: 0, ac };
     Object.assign(st, { key, grid: null, img: null, err: '', loading: job });
     D.fetch(doc, { signal: ac.signal, onProgress: (d, t) => { job.done = d; job.total = t; updateStatus(name); } })
-      .then((grid) => { if (st.loading === job) { st.grid = grid; st.img = D.image(grid); } })
+      .then((grid) => { if (st.loading === job) { st.grid = grid; st.img = D.image ? D.image(grid) : null; } })
       .catch((e) => { if (st.loading === job) { console.error(e); st.err = `Could not fetch ${D.what}: ${e.message}`; } })
       .finally(() => { if (st.loading === job) { st.loading = null; build(); api.drawView(); } });
   }
@@ -205,7 +214,7 @@
     const st = state[name];
     if (!st.statusEl) return;
     const g = st.grid, j = st.loading;
-    st.statusEl.textContent = j ? `Fetching ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
+    st.statusEl.textContent = j ? `Loading ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
       : st.err ? st.err
       : g ? DATA[name].status(g)
       : '';
@@ -263,6 +272,55 @@
     return c;
   }
 
+  /* Settlements: a dot per place, sized by population, coloured by kind (see MM.Places.GROUPS); a section of a place is
+     a hollow dot. Names are drawn biggest place first and skipped where they would overlap a name already drawn. */
+  const dotR = (p) => (p.group === 'section' ? 2.2 : 2.6 + Math.min(4.5, Math.log10(1 + p.pop) * 0.9));
+  function drawPlaces(ctx, g, v) {
+    const px = 1 / v.z, G = MM.Places.GROUPS;
+    for (let i = g.places.length - 1; i >= 0; i--) { // small ones first, so big dots sit on top
+      const p = g.places[i], r = dotR(p) * px;
+      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.lineWidth = 1.4 * px;
+      if (p.group === 'section') { ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill(); ctx.strokeStyle = G.section.color; ctx.stroke(); }
+      else { ctx.fillStyle = G[p.group].color; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.stroke(); }
+    }
+    ctx.font = `600 ${11.5 * px}px system-ui`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    ctx.lineJoin = 'round';
+    const boxes = [];
+    for (const p of g.places.slice(0, 600)) {
+      const r = dotR(p) * px, w = ctx.measureText(p.name).width, bx = p.x + r + 3 * px, b = [bx, p.y - 7 * px, bx + w, p.y + 7 * px];
+      if (boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) continue;
+      boxes.push(b);
+      ctx.lineWidth = 3 * px; ctx.strokeStyle = 'rgba(255,255,255,.88)'; ctx.strokeText(p.name, bx, p.y);
+      ctx.fillStyle = p.group === 'gone' ? MM.Places.GROUPS.gone.color : '#1b1915'; ctx.fillText(p.name, bx, p.y);
+    }
+  }
+  // the place nearest the cursor, within a few pixels: name, kind, population, historic names
+  function placeHover(g, x, y, v) {
+    let best = null, bd = 9 / v.z;
+    for (const p of g.places) { const d = Math.hypot(p.x - x, p.y - y); if (d < bd) { bd = d; best = p; } }
+    if (!best) return '';
+    const out = [`${best.name}: ${MM.Places.CODES[best.code] || best.code}${best.pop ? `, pop. ${best.pop.toLocaleString('en')}` : ''}`];
+    if (best.hist) {
+      const h = best.hist.slice(0, 4).map(([n, lang, period]) => n + (lang || period ? ` (${[lang, period].filter(Boolean).join(', ')})` : ''));
+      out.push('Historic: ' + h.join(', ') + (best.hist.length > 4 ? ` +${best.hist.length - 4}` : ''));
+    }
+    return out;
+  }
+  function placesLegend(g) {
+    const { el } = api, box = el('div', { className: 'geoLegend' }), G = MM.Places.GROUPS;
+    for (const k in G) {
+      if (!g.counts[k]) continue;
+      const r = el('div');
+      r.append(el('span', { className: 'sw round' + (k === 'section' ? ' hollow' : ''), style: `background:${k === 'section' ? '#fff' : G[k].color};border-color:${G[k].color}` }),
+        el('span', { textContent: G[k].label }), el('span', { className: 'pct', textContent: String(g.counts[k]) }));
+      box.append(r);
+    }
+    const nh = g.places.filter((p) => p.hist).length;
+    if (nh) box.append(el('p', { className: 'help', textContent: `${nh} with historic names (shown when you point at them).` }));
+    return box;
+  }
+
   /* ---------- check layers on the view ---------- */
   // v: { x, y, z, w, h, dpr } — the view's top-left in map units, its zoom (screen px per map unit) and size in css px
   function draw(ctx, v) {
@@ -278,6 +336,7 @@
       if (!ready(name)) continue;
       const gr = state[name].grid;
       ctx.globalAlpha = layers[name].opacity;
+      if (DATA[name].draw) { DATA[name].draw(ctx, gr, v); ctx.globalAlpha = 1; continue; }
       ctx.imageSmoothingEnabled = !DATA[name].crisp; ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(state[name].img, gr.x0, gr.y0, gr.w * gr.step, gr.h * gr.step);
       ctx.globalAlpha = 1;
@@ -286,7 +345,7 @@
     // what each layer says under the cursor, one line per layer
     const [mx, my] = v.hover || [-1, -1];
     if (!v.hover || mx < 0 || my < 0 || mx > doc.width || my > doc.height) return;
-    const lines = Object.keys(DATA).filter(ready).map((n) => DATA[n].hover(state[n].grid, mx, my)).filter(Boolean);
+    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).filter(Boolean);
     if (!lines.length) return;
     const px = 1 / v.z, lh = 17 * px, bx = mx + 14 * px, by = my + 10 * px;
     ctx.font = `600 ${12 * px}px system-ui`;
