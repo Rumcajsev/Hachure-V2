@@ -71,6 +71,16 @@ Implemented in `js/osm.js`, with these findings:
 * A Waterloo query took 33–45 s, so answers are cached in IndexedDB (`hexmap-atelier-geo`, the 30 newest).
 * Residential streets are left out at every scale. At 450 m a hex they were half of all the ways and are of no use.
 
+**Second source, now the default: OpenFreeMap vector tiles** (`https://tiles.openfreemap.org/planet`, OpenMapTiles schema), decoded by `js/mvt.js` (a small library-free protobuf / MVT reader).
+* Speed and reliability: a CDN with no key, cached by the browser. Waterloo loads 12 tiles in about 0.2 s against 33–45 s from Overpass, and the km per kind match Overpass within a few percent.
+* Trade-offs:
+  * `minor` lumps unclassified and residential together.
+  * Road names are a separate `transportation_name` layer, matched on hover.
+  * Lines are cut at tile edges. They are clipped to their own tile, so nothing doubles; the later chain-joining stage will join them back up.
+  * The data is a few weeks old.
+* Zoom: 14 while the map needs at most 200 tiles, so a 60 km map runs at zoom 12. At zoom 11 and below the tiles leave canals out.
+* Overpass stays as the *full detail* source.
+
 * One `out geom` query over the bbox, trying `overpass-api.de`, then `overpass.kumi.systems`, then `overpass.private.coffee`.
 * The filters depend on the scale: at about 450 m/hex, all waterways (river, stream, canal, ditch?) and highways down to track. At large scales (km per hex), only rivers and canals, and motorway/trunk/primary/secondary roads.
 * Check layer: the raw ways, coloured by type, with a legend.

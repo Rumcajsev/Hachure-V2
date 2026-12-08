@@ -9,10 +9,11 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9 } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, source: 'ofm' } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
+  if (layers.osm.source !== 'overpass') layers.osm.source = 'ofm';
   for (const k of ['base', 'elev', 'cover', 'osm', 'places']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
@@ -117,6 +118,7 @@
   function dataLayerRows(box, name) {
     const { el } = api, D = DATA[name], st = state[name];
     layerRows(box, name, D.label, () => { if (!layers[name].on) stop(name); ensure(name); build(); });
+    if (D.controls) D.controls(box);
     if (layers[name].on) {
       st.statusEl = el('p', { className: 'help' + (st.err ? ' warn' : '') });
       box.append(st.statusEl);
@@ -126,9 +128,9 @@
         br.append(el('button', { type: 'button', textContent: 'Try again' }, { click: () => { st.key = null; ensure(name); build(); } }));
         box.append(br);
       }
-      if (st.grid && D.legend && st.key === dataKey(api.doc())) box.append(D.legend(st.grid));
+      if (st.grid && D.legend && st.key === layerKey(name)) box.append(D.legend(st.grid));
     }
-    box.append(el('p', { className: 'help', textContent: D.credit }));
+    box.append(el('p', { className: 'help', textContent: typeof D.credit === 'function' ? D.credit() : D.credit }));
     ensure(name);
   }
 
@@ -179,12 +181,26 @@
     },
     osm: {
       label: 'Rivers & roads', what: 'rivers and roads',
-      fetch: (doc, o) => MM.Osm.riversRoads(doc, o),
+      extra: () => layers.osm.source,
+      fetch: (doc, o) => (layers.osm.source === 'overpass' ? MM.Osm.riversRoads(doc, o) : MM.Osm.riversRoadsOfm(doc, o)),
+      controls: (box) => {
+        const { el, row } = api, sel = el('select', {}, { change: (e) => { layers.osm.source = e.target.value; saveLayers(); ensure('osm'); build(); api.drawView(); } });
+        for (const [v, t] of [['ofm', 'OpenFreeMap (fast)'], ['overpass', 'Overpass (full detail, slow)']]) sel.append(el('option', { value: v, textContent: t, selected: v === layers.osm.source }));
+        box.append(row('Source', sel));
+        box.lastChild.title = 'OpenFreeMap: ready-made OpenStreetMap tiles, a second or so, a few weeks old; village streets and country lanes are one class.\nOverpass: live OpenStreetMap with every detail, but often slow or busy.';
+      },
       draw: (ctx, g, v) => drawOsm(ctx, g, v),
-      status: (g) => `${g.ways.length} ways from ${g.mirror}${g.cached ? ' (an earlier answer kept by this browser)' : ''}. At this scale: ${[...g.filter.waterway, ...g.filter.highway].map((t) => MM.Osm.TYPES[t].label.toLowerCase()).join(', ')}. Point at a line for its name.`,
+      status: (g) => {
+        const kinds = [...g.filter.waterway, ...g.filter.highway].map((t) => MM.Osm.TYPES[t].label.toLowerCase()).join(', ');
+        const from = g.source === 'ofm' ? `OpenFreeMap (OpenStreetMap data of ${g.version}, zoom ${g.zoom}, ${g.tiles} tiles)` : `${g.mirror}${g.cached ? ' (an earlier answer kept by this browser)' : ''}`;
+        let minor = g.source === 'ofm' && g.filter.highway.includes('unclassified') ? ' Minor roads include village streets here: switch to Overpass to leave them out.' : '';
+        if (g.source === 'ofm' && g.zoom < 12) minor += ' On a map this big the tiles leave canals out: switch to Overpass for them.';
+        return `${g.ways.length} lines from ${from}. At this scale: ${kinds}.${minor} Point at a line for its name.`;
+      },
       hover: (g, x, y, v) => osmHover(g, x, y, v),
       legend: (g) => osmLegend(g),
-      credit: 'Rivers and roads: © OpenStreetMap contributors (ODbL), via the Overpass API.',
+      credit: () => (layers.osm.source === 'overpass' ? 'Rivers and roads: © OpenStreetMap contributors (ODbL), via the Overpass API.'
+        : 'Rivers and roads: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors (ODbL).'),
     },
     places: {
       label: 'Settlements', what: 'settlements',
@@ -198,11 +214,13 @@
   };
   const state = Object.fromEntries(Object.keys(DATA).map((k) => [k, { key: null, grid: null, img: null, loading: null, err: '', statusEl: null }]));
   const dataKey = (doc) => JSON.stringify([doc.geo, doc.width, doc.height, doc.hexSize]);
-  const ready = (name) => layers[name].on && state[name].grid && state[name].key === dataKey(api.doc());
+  // what a layer's data depends on: the map's ground and size, plus the layer's own choices (e.g. its source)
+  const layerKey = (name) => dataKey(api.doc()) + '|' + (DATA[name].extra ? DATA[name].extra() : '');
+  const ready = (name) => layers[name].on && state[name].grid && state[name].key === layerKey(name);
   function ensure(name) {
     const doc = api.doc(), st = state[name], D = DATA[name];
     if (!layers[name].on || !located()) return;
-    const key = dataKey(doc);
+    const key = layerKey(name);
     if (st.key === key) return;
     stop(name);
     const ac = new AbortController(), job = { done: 0, total: 0, ac };
@@ -316,6 +334,19 @@
       if (d < bd) { bd = d; best = w; }
     }
     if (!best) return '';
+    // OpenFreeMap keeps road names in their own lines: take the nearest name line of the same kind
+    if (!best.name && !best.ref && g.names) {
+      let nd = 9 / v.z, hit = null;
+      for (const n of g.names) {
+        if (n.type !== best.type) continue;
+        for (let i = 1; i < n.pts.length; i++) {
+          const [ax, ay] = n.pts[i - 1], [bx, by] = n.pts[i], dx = bx - ax, dy = by - ay;
+          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1))), d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
+          if (d < nd) { nd = d; hit = n; }
+        }
+      }
+      if (hit) best = Object.assign({}, best, { name: hit.name, ref: hit.ref });
+    }
     const name = best.name ? best.name + (best.ref ? ` (${best.ref})` : '') : best.ref || 'no name';
     const extra = [best.bridge && 'bridge', best.tunnel && 'tunnel', best.intermittent && 'intermittent'].filter(Boolean);
     return `${name}: ${MM.Osm.TYPES[best.type].label.toLowerCase()}${extra.length ? ', ' + extra.join(', ') : ''}`;

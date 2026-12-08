@@ -1,7 +1,11 @@
-/* Rivers and roads from OpenStreetMap (© OpenStreetMap contributors, ODbL), via the Overpass API: one query with
-   `out geom` (each way comes with its own coordinates), trying the mirrors in turn. Which kinds of road and waterway
-   are asked for depends on the scale, so a big map does not pull in every farm track. Answers are kept in the
-   browser (IndexedDB), because Overpass is slow and shared: a reload does not ask again. No other DOM. */
+/* Rivers and roads from OpenStreetMap (© OpenStreetMap contributors, ODbL), from one of two sources:
+   * OpenFreeMap vector tiles (riversRoadsOfm, the default): fast and reliable (a CDN, about 0.1 s a tile, cached by
+     the browser), a few weeks old. OpenMapTiles classes: village streets and country lanes are one "minor" class,
+     and road names come in a separate layer (names[]).
+   * the Overpass API (riversRoads): live OSM with every tag, but a shared service that can take a minute or fail.
+     One query with `out geom`, trying the mirrors in turn; answers are kept in the browser (IndexedDB).
+   Which kinds of road and waterway are kept depends on the scale, so a big map does not pull in every farm track.
+   No other DOM. */
 (function () {
   const MM = window.MM;
   const Geo = MM.Geo;
@@ -111,24 +115,105 @@
   async function riversRoads(doc, opt = {}) {
     const m = doc.hexSize * Math.sqrt(3), f = filters(Geo.metresPerHex(doc));
     const { json, mirror, cached } = await overpass(query(Geo.bbox(doc, m), f), opt);
-    const ways = [], stats = {}, inMap = (x, y) => x >= 0 && y >= 0 && x <= doc.width && y <= doc.height;
+    const ways = [];
     for (const e of json.elements || []) {
       if (e.type !== 'way' || !e.geometry || e.geometry.length < 2) continue;
       const t = e.tags || {}, type = TYPES[t.highway] ? t.highway : TYPES[t.waterway] ? t.waterway : null;
       if (!type) continue;
       const pts = e.geometry.map((g) => Geo.toMap(doc.geo, g.lat, g.lon));
-      const w = { id: e.id, kind: TYPES[type].kind, type, name: t.name || '', ref: t.ref || '', bridge: !!t.bridge && t.bridge !== 'no', tunnel: !!t.tunnel && t.tunnel !== 'no', intermittent: t.intermittent === 'yes', pts };
-      ways.push(w);
-      // length inside the map (a segment counts when its middle is on the map)
-      let len = 0;
-      for (let i = 1; i < pts.length; i++) if (inMap((pts[i][0] + pts[i - 1][0]) / 2, (pts[i][1] + pts[i - 1][1]) / 2)) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-      if (len > 0) { const s = stats[type] || (stats[type] = { n: 0, km: 0 }); s.n++; s.km += (len * doc.geo.mpu) / 1000; }
+      ways.push({ id: e.id, kind: TYPES[type].kind, type, name: t.name || '', ref: t.ref || '', bridge: !!t.bridge && t.bridge !== 'no', tunnel: !!t.tunnel && t.tunnel !== 'no', intermittent: t.intermittent === 'yes', pts });
     }
-    // water under roads; within each, small kinds first
-    const order = Object.keys(TYPES);
-    ways.sort((a, b) => (a.kind === b.kind ? order.indexOf(b.type) - order.indexOf(a.type) : a.kind === 'water' ? -1 : 1));
-    return { ways, stats, filter: f, mirror, cached };
+    return Object.assign(finish(doc, ways), { filter: f, mirror, cached, source: 'overpass' });
   }
 
-  MM.Osm = { TYPES, MIRRORS, filters, query, riversRoads };
+  // km of each kind inside the map (a segment counts when its middle is on the map), and the drawing order:
+  // water under roads; within each, small kinds first
+  function finish(doc, ways) {
+    const stats = {}, inMap = (x, y) => x >= 0 && y >= 0 && x <= doc.width && y <= doc.height;
+    for (const w of ways) {
+      const pts = w.pts;
+      let len = 0;
+      for (let i = 1; i < pts.length; i++) if (inMap((pts[i][0] + pts[i - 1][0]) / 2, (pts[i][1] + pts[i - 1][1]) / 2)) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      if (len > 0) { const s = stats[w.type] || (stats[w.type] = { n: 0, km: 0 }); s.n++; s.km += (len * doc.geo.mpu) / 1000; }
+    }
+    const order = Object.keys(TYPES);
+    ways.sort((a, b) => (a.kind === b.kind ? order.indexOf(b.type) - order.indexOf(a.type) : a.kind === 'water' ? -1 : 1));
+    return { ways, stats };
+  }
+
+  /* ---------- OpenFreeMap vector tiles ---------- */
+  const OFM = 'https://tiles.openfreemap.org/planet';
+  // OpenMapTiles transportation classes -> our types ("minor" holds unclassified lanes and residential streets alike)
+  const OFM_ROAD = { motorway: 'motorway', trunk: 'trunk', primary: 'primary', secondary: 'secondary', tertiary: 'tertiary', minor: 'unclassified', track: 'track' };
+  let tilejson = null;
+  async function ofmTileUrl(signal) {
+    if (!tilejson) tilejson = fetch(OFM, { signal }).then((r) => { if (!r.ok) throw new Error(`OpenFreeMap: HTTP ${r.status}`); return r.json(); })
+      .catch((e) => { tilejson = null; throw e; });
+    const tj = await tilejson, url = tj.tiles[0], m = url.match(/\/(\d{4})(\d\d)(\d\d)_/);
+    return { url, version: m ? `${m[1]}-${m[2]}-${m[3]}` : '' };
+  }
+  // the parts of a line inside the square [0, e]² (tiles overlap a little at their edges; this keeps each piece once)
+  function clipToTile(L, e) {
+    const out = [];
+    let cur = null;
+    for (let i = 1; i < L.length; i++) {
+      let [x0, y0] = L[i - 1], [x1, y1] = L[i], t0 = 0, t1 = 1;
+      const dx = x1 - x0, dy = y1 - y0;
+      let ok = true;
+      for (const [p, q] of [[-dx, x0], [dx, e - x0], [-dy, y0], [dy, e - y0]]) {
+        if (p === 0) { if (q < 0) { ok = false; break; } continue; }
+        const r = q / p;
+        if (p < 0) { if (r > t1) { ok = false; break; } if (r > t0) t0 = r; } else { if (r < t0) { ok = false; break; } if (r < t1) t1 = r; }
+      }
+      if (!ok) { cur = null; continue; }
+      const a = [x0 + t0 * dx, y0 + t0 * dy], b = [x0 + t1 * dx, y0 + t1 * dy];
+      if (!cur || t0 > 0) { cur = [a]; out.push(cur); }
+      cur.push(b);
+      if (t1 < 1) cur = null;
+    }
+    return out.filter((l) => l.length > 1);
+  }
+  /* The same result as riversRoads, from OpenFreeMap's tiles: zoom 14 (full detail), or lower on a big map so it
+     needs at most about 200 tiles (a 60 km map stays at zoom 12; below that the tiles drop canals). Adds names: [{ type, name, ref, pts }] (the road-name lines), version (OSM data
+     date), zoom and tiles. opt: { signal, onProgress(done, total) } */
+  async function riversRoadsOfm(doc, opt = {}) {
+    const m = doc.hexSize * Math.sqrt(3), f = filters(Geo.metresPerHex(doc)), want = new Set([...f.highway, ...f.waterway]);
+    const b = Geo.bbox(doc, m);
+    let z = 14, tiles = Geo.merc.tiles(b, z);
+    while (tiles.length > 200 && z > 6) tiles = Geo.merc.tiles(b, --z);
+    const { url, version } = await ofmTileUrl(opt.signal);
+    const got = await MM.Sources.fetchTiles(tiles, (z, x, y) => url.replace('{z}', z).replace('{x}', x).replace('{y}', y),
+      async (blob) => MM.Mvt.decode(new Uint8Array(await blob.arrayBuffer()), ['transportation', 'transportation_name', 'waterway']), opt);
+    const ways = [], names = [];
+    for (const t of tiles) {
+      const d = got.get(t.z + '/' + t.x + '/' + t.y);
+      if (!d) continue;
+      const lines = (feats) => {
+        const e = feats.extent || 4096, out = [];
+        for (const L of feats.lines) for (const c of clipToTile(L, e))
+          out.push(c.map(([x, y]) => Geo.toMap(doc.geo, Geo.merc.lat(t.y + y / e, t.z), Geo.merc.lon(t.tx + x / e, t.z))));
+        return out;
+      };
+      for (const ft of d.transportation || []) {
+        const tg = ft.tags, type = OFM_ROAD[tg.class];
+        if (!type || !want.has(type) || tg.ramp) continue;
+        for (const pts of lines(Object.assign(ft, { extent: d.transportation.extent })))
+          ways.push({ kind: 'road', type, name: '', ref: '', bridge: tg.brunnel === 'bridge', tunnel: tg.brunnel === 'tunnel', intermittent: false, pts });
+      }
+      for (const ft of d.waterway || []) {
+        const tg = ft.tags, type = tg.class;
+        if (!TYPES[type] || TYPES[type].kind !== 'water' || !want.has(type)) continue;
+        for (const pts of lines(Object.assign(ft, { extent: d.waterway.extent })))
+          ways.push({ kind: 'water', type, name: tg.name || '', ref: '', bridge: tg.brunnel === 'bridge', tunnel: tg.brunnel === 'tunnel', intermittent: !!tg.intermittent, pts });
+      }
+      for (const ft of d.transportation_name || []) {
+        const tg = ft.tags, type = OFM_ROAD[tg.class];
+        if (!type || !(tg.name || tg.ref)) continue;
+        for (const pts of lines(Object.assign(ft, { extent: d.transportation_name.extent }))) names.push({ type, name: tg.name || '', ref: tg.ref || '', pts });
+      }
+    }
+    return Object.assign(finish(doc, ways), { names, filter: f, mirror: 'OpenFreeMap', source: 'ofm', version, zoom: z, tiles: tiles.length, cached: false });
+  }
+
+  MM.Osm = { TYPES, MIRRORS, filters, query, riversRoads, riversRoadsOfm };
 })();
