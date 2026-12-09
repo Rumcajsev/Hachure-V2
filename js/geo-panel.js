@@ -636,30 +636,54 @@
     layerRows(box, 'elevHex', 'Show by hex');
     box.append(el('h4', { textContent: 'Make levels from it' }));
     box.append(el('p', { className: 'help', textContent: 'Level 0 starts at this map\'s lowest ground, and each level adds the same height. Terrain stays as it is.' }));
-    // metres per level: automatic, or a round step that keeps the map within the style's levels
-    const top = doc.style.levels.length - 1, auto = I().autoStep(hd), fits = (s) => Math.floor(hi / s) - Math.floor(lo / s) <= top;
-    const step = el('select', {}, { change: (e) => { api.snapshot(); hd.step = e.target.value ? +e.target.value : null; api.dropSnapshotIfUnchanged(); api.saveSoon(); dataRev++; build(); api.drawView(); } });
-    step.append(el('option', { value: '', textContent: `Auto (${auto} m)`, selected: !hd.step }));
-    for (const s of I().STEPS) if ((fits(s) && s <= auto * 5) || s === hd.step) step.append(el('option', { value: s, textContent: `${s} m`, selected: hd.step === s }));
-    box.append(row('Metres per level', step));
-    box.lastChild.title = 'How much higher each level is. Auto picks the smallest round step that keeps the map within levels 0–3.';
-    box.append(levelLegend(doc));
+    /* Metres per level: a slider from the smallest step that keeps the map within the style's levels up to a few
+       times the automatic one (half metres on flat maps). Dragging previews live; the whole drag is one undo step. */
+    const top = doc.style.levels.length - 1, auto = I().autoStep(hd), fine = auto < 5 ? 0.5 : 1;
+    const fits = (s) => Math.floor(hi / s) - Math.floor(lo / s) <= top;
+    let min = fine;
+    while (!fits(min)) min += fine;
+    const max = Math.max(auto * 4, Math.ceil(hi - lo) + 1, min + fine);
+    const out = el('span', { className: 'val', textContent: '' }), autoBtn = el('button', { type: 'button', className: 'small' + (hd.step ? '' : ' active'), textContent: `Auto (${fmtM(auto)} m)`,
+      title: `The smallest round step that keeps the map within levels 0–${I().AUTO_TOP}: ${auto} m here` });
+    const show = () => { out.textContent = `${fmtM(hd.step || auto)} m`; autoBtn.classList.toggle('active', !hd.step); };
+    let dragging = false;
+    const slider = el('input', { type: 'range', min, max, step: fine, value: Math.min(max, Math.max(min, hd.step || auto)) }, {
+      input: (e) => {
+        if (!dragging) { api.snapshot(); dragging = true; }
+        hd.step = +e.target.value;
+        dataRev++; show(); refresh(); api.drawView();
+      },
+      change: () => { dragging = false; api.dropSnapshotIfUnchanged(); api.saveSoon(); build(); },
+    });
+    autoBtn.addEventListener('click', () => { if (!hd.step) return; api.snapshot(); hd.step = null; api.dropSnapshotIfUnchanged(); api.saveSoon(); dataRev++; build(); api.drawView(); });
+    box.append(row('Metres per level', [slider, out]));
+    box.lastChild.title = 'How much higher each level is';
+    const ar = el('div', { className: 'btnrow' });
+    ar.append(autoBtn);
+    box.append(ar);
+    show();
+    let legend = levelLegend(doc);
+    box.append(legend);
+    // while dragging, only the legend and the Apply button follow (rebuilding the panel would drop the drag)
+    const refresh = () => { const nl = levelLegend(doc); legend.replaceWith(nl); legend = nl; applyLabel(); };
     const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
     for (const [k, t] of [['all', 'All hexes'], ['empty', 'Only hexes with no elevation']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
     box.append(row('Apply to', only));
     box.lastChild.title = 'Level 0 counts as no elevation';
-    const n = levelPlan(doc).changes.length, ab = el('div', { className: 'btnrow' });
-    ab.append(el('button', { type: 'button', className: 'primary', disabled: !n, textContent: n ? `Apply levels (${hexes(n)})` : 'Levels already match',
-      title: 'Set the hexes\' elevation: one undo step' }, { click: applyLevels }));
+    const ab = el('div', { className: 'btnrow' }), apply = el('button', { type: 'button', className: 'primary', title: 'Set the hexes\' elevation: one undo step' }, { click: applyLevels });
+    const applyLabel = () => { const n = levelPlan(doc).changes.length; apply.disabled = !n; apply.textContent = n ? `Apply levels (${hexes(n)})` : 'Levels already match'; };
+    applyLabel();
+    ab.append(apply);
     box.append(ab);
   }
+  const fmtM = (v) => String(+v.toFixed(1));
   // each level's height range on this map and how many hexes it would get
   function levelLegend(doc) {
     const { el } = api, box = el('div', { className: 'geoLegend' }), p = levelPlan(doc), top = doc.style.levels.length - 1;
     for (let i = 0; i <= p.top; i++) {
       const a = p.base + i * p.step, r = el('div');
       r.append(el('span', { className: 'sw', style: `background:${doc.style.levels[i]}` }),
-        el('span', { textContent: `Level ${i}: ${i === top ? `from ${a} m` : `${a}–${a + p.step} m`}` }), el('span', { className: 'pct', textContent: hexes(p.counts[i]) }));
+        el('span', { textContent: `Level ${i}: ${i === top ? `from ${fmtM(a)} m` : `${fmtM(a)}–${fmtM(a + p.step)} m`}` }), el('span', { className: 'pct', textContent: hexes(p.counts[i]) }));
       box.append(r);
     }
     box.append(el('p', { className: 'help', textContent: p.changes.length ? `Outlined on the map: the ${hexes(p.changes.length)} it would change.` : 'It would change nothing.' }));

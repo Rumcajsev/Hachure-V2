@@ -148,13 +148,15 @@ The same three stages as land cover (step 5):
    ignores Terrarium's odd spikes. It has the same "does it still fit" check as land cover, and Extend map moves it too.
 3. **Rule: height bands.** Levels count up from **the map's own lowest ground, not from sea level**. Level 0 starts
    at the lowest hex's median, rounded down to the step, and each level adds the step. The step is automatic (the
-   smallest of 1, 2, 5, 10, 15, 20, 25, 50… m that keeps the map within levels 0–3) or chosen in the panel, where it
-   is saved with the heights (`doc.heights.step`). Cleanup: a hex that 4 or more neighbours put on one other level
+   smallest of 1, 2, 5, 10, 15, 20, 25, 50… m that keeps the map within levels 0–3) or set with a slider in the
+   panel (whole metres, half metres on flat maps; from the smallest step that keeps the map within the style's levels to
+   a few times the automatic one). It previews live while dragging, one drag is one undo step, and the step is saved
+   with the heights (`doc.heights.step`). Cleanup: a hex that 4 or more neighbours put on one other level
    joins it when its median is within a quarter step of that level. Only `e` is written, never terrain. It applies
    to all hexes or only to hexes with no elevation yet (level 0 counts as none), as one undo step.
 
 Panel, under the Elevation layer: *Read into hexes*, *Show by hex* (the levels it would give, with each hex's
-number and the hexes it would change outlined), *Metres per level* with each level's height range and hex count,
+number and the hexes it would change outlined), *Metres per level* (slider plus *Auto*) with each level's height range and hex count,
 and *Apply levels*. The hover shows a hex's height and its range inside.
 
 Waterloo (104–138 m) gets 10 m levels: level 0 100–110 m (8 hexes), 1 110–120 (25), 2 120–130 (40) and
