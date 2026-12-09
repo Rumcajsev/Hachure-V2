@@ -9,13 +9,13 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null }, byHex: { on: false, opacity: 0.7, view: 'cover', only: 'all' } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null }, byHex: { on: false, opacity: 0.7, view: 'cover', only: 'all' }, elevHex: { on: false, opacity: 0.7, only: 'all' } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
   delete layers.osm.source; // there used to be a choice of source (Overpass); OpenFreeMap is the only one now
   if (!Array.isArray(layers.osm.kinds)) layers.osm.kinds = null; // null: chosen by the scale
-  for (const k of ['base', 'elev', 'cover', 'osm', 'places', 'byHex']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
+  for (const k of ['base', 'elev', 'cover', 'osm', 'places', 'byHex', 'elevHex']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
@@ -171,6 +171,7 @@
       image: (g) => shade(g),
       status: (g) => `${Math.round(g.min)}–${Math.round(g.max)} m on the map. Zoom ${g.z}, ${g.tiles} tiles, a sample every ${g.mPerSample.toFixed(1)} m. Point at the map to read the height.`,
       hover: (g, x, y) => { const h = Geo.heightAt(g, x, y); return h === h ? `${h.toFixed(h < 100 ? 1 : 0)} m` : ''; },
+      after: (box) => heightRows(box),
       credit: 'Elevation: AWS Terrain Tiles (Mapzen Terrarium: SRTM, GMTED2010, ETOPO1, EU-DEM and others).',
     },
     cover: {
@@ -449,7 +450,6 @@
   const coverName = (code) => (MM.Coverage.CLASSES[code] || ['No data'])[0];
   const TERRAIN_LABEL = { forest: 'Forest', field: 'Field', water: 'Water', marsh: 'Marsh', clear: 'Clear' };
   const terrainColor = (doc, t) => ({ forest: doc.style.forestColors[0], field: doc.style.fieldColor, water: doc.style.waterColor, marsh: doc.style.marshColor }[t] || '#f1ead6'); // clear: pale paper, so it stands apart from field
-  let reading = null, readErr = '';
   const byHexShown = () => layers.byHex.on && api.doc().landCover && !I().stale(api.doc());
 
   function byHexRows(box) {
@@ -460,12 +460,7 @@
       ? `Saved with the map: ${Object.keys(lc.hexes).length} hexes, read ${lc.read} from ${lc.source}.`
       : 'Each hex\'s main land cover, read from the layer above and saved with the map. Terrain and later steps are made from it.' }));
     if (why) box.append(el('p', { className: 'help warn', textContent: 'It no longer fits the map: ' + why + ' Read it again.' }));
-    if (readErr) box.append(el('p', { className: 'help warn', textContent: 'Could not read land cover into hexes: ' + readErr }));
-    const br = el('div', { className: 'btnrow' }), can = ready('cover');
-    br.append(el('button', { type: 'button', className: lc && !why ? '' : 'primary', disabled: !can || !!reading, textContent: reading ? 'Reading…' : lc ? 'Read again' : 'Read into hexes',
-      title: can ? 'Find each hex\'s main land cover and save it with the map (one undo step)' : 'Show the Land cover layer first: hexes are read from its data' }, { click: readHexes }));
-    box.append(br);
-    if (!can && !reading) box.append(el('p', { className: 'help', textContent: lc ? 'To read it again, show Land cover above.' : 'Show Land cover above first.' }));
+    readRows(box, 'cover', 'Find each hex\'s main land cover and save it with the map (one undo step)');
     if (!lc || why) return;
 
     layerRows(box, 'byHex', 'Show by hex');
@@ -487,25 +482,43 @@
     box.append(ab);
   }
 
-  async function readHexes() {
-    const doc = api.doc(), st = state.cover;
-    if (reading || !ready('cover')) return;
-    const job = (reading = {});
-    readErr = '';
+  /* Reading a raw layer into hexes (the saved middle layers): which raw layer, where it is saved, and the
+     by-hex layer that shows it */
+  const MID = {
+    cover: { prop: 'landCover', layer: 'byHex', label: 'Land cover', what: 'land cover', read: (d, g) => I().readCover(d, g), record: (d, r) => I().coverRecord(d, r) },
+    elev: { prop: 'heights', layer: 'elevHex', label: 'Elevation', what: 'heights', read: (d, g) => I().readHeights(d, g),
+      record: (d, r, old) => Object.assign(I().heightsRecord(d, r), { step: old ? old.step : null }) }, // keeps a chosen step
+  };
+  const midState = { cover: { reading: null, err: '' }, elev: { reading: null, err: '' } };
+  // the error line, the Read button and the hint under it
+  function readRows(box, name, title) {
+    const { el } = api, M = MID[name], ms = midState[name], rec = api.doc()[M.prop], why = rec ? I().stale(api.doc(), rec) : '';
+    if (ms.err) box.append(el('p', { className: 'help warn', textContent: `Could not read ${M.what} into hexes: ${ms.err}` }));
+    const br = el('div', { className: 'btnrow' }), can = ready(name);
+    br.append(el('button', { type: 'button', className: rec && !why ? '' : 'primary', disabled: !can || !!ms.reading, textContent: ms.reading ? 'Reading…' : rec ? 'Read again' : 'Read into hexes',
+      title: can ? title : `Show the ${M.label} layer first: hexes are read from its data` }, { click: () => readMid(name) }));
+    box.append(br);
+    if (!can && !ms.reading) box.append(el('p', { className: 'help', textContent: rec ? `To read it again, show ${M.label} above.` : `Show ${M.label} above first.` }));
+  }
+  async function readMid(name) {
+    const doc = api.doc(), M = MID[name], ms = midState[name];
+    if (ms.reading || !ready(name)) return;
+    const job = (ms.reading = {});
+    ms.err = '';
     build();
     try {
-      const res = await I().readCover(doc, st.grid);
-      if (reading !== job || api.doc() !== doc) return; // the map was replaced meanwhile
+      const res = await M.read(doc, state[name].grid);
+      if (ms.reading !== job || api.doc() !== doc) return; // the map was replaced meanwhile
       api.snapshot();
-      doc.landCover = I().coverRecord(doc, res);
+      doc[M.prop] = M.record(doc, res, doc[M.prop]);
       api.dropSnapshotIfUnchanged();
       api.saveSoon();
-      if (!layers.byHex.on) { layers.byHex.on = true; saveLayers(); }
+      if (!layers[M.layer].on) { layers[M.layer].on = true; saveLayers(); }
     } catch (e) {
       console.error(e);
-      readErr = e.message;
+      ms.err = e.message;
     } finally {
-      if (reading === job) reading = null;
+      if (ms.reading === job) ms.reading = null;
       build(); api.drawView();
     }
   }
@@ -546,28 +559,34 @@
 
   /* The hexes filled by main land cover (ESA colours) or by the terrain the rule would give (map colours, with the
      hexes it would change outlined). One path per colour, rebuilt only when the hexes, the grid or the view kind change. */
-  let byHexMemo = null;
-  function byHexGroups(doc) {
-    const L = layers.byHex, lc = doc.landCover;
-    const key = [dataRev, L.view, L.only, doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
-    if (byHexMemo && byHexMemo.lc === lc && byHexMemo.key === key) return byHexMemo;
-    const fills = new Map(), changed = new Path2D(), terrain = L.view === 'terrain';
-    const plan = terrain ? I().terrainPlan(doc, lc, L.only) : null, moved = plan ? new Set(plan.changes.map((c) => c[0])) : null;
+  const hexMemo = {};
+  /* One by-hex overlay: colorOf(key) for each hex (null: skip), and the set of hexes to outline. Built once per
+     name until the hexes, the grid, a setting or the map change (dataRev). */
+  function hexOverlay(doc, name, rec, settings, build1) {
+    const key = [dataRev, settings, doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|'), m = hexMemo[name];
+    if (m && m.rec === rec && m.key === key) return m;
+    const { colorOf, moved } = build1(), fills = new Map(), changed = new Path2D();
     const add = (p, cs) => { p.moveTo(cs[0][0], cs[0][1]); for (let i = 1; i < 6; i++) p.lineTo(cs[i][0], cs[i][1]); p.closePath(); };
-    for (const k in lc.hexes) {
-      let color;
-      if (terrain) { if (!(k in plan.result)) continue; color = terrainColor(doc, plan.result[k] || 'clear'); }
-      else color = (MM.Coverage.CLASSES[lc.hexes[k][0]] || [0, null])[1];
+    for (const k in rec.hexes) {
+      const color = colorOf(k);
       if (!color) continue;
       const [q, r] = MM.Hex.parse(k), cs = MM.Hex.corners(...MM.Hex.center(q, r, doc), doc.hexSize, doc.orient);
       if (!fills.has(color)) fills.set(color, new Path2D());
       add(fills.get(color), cs);
       if (moved && moved.has(k)) add(changed, cs);
     }
-    return (byHexMemo = { lc, key, fills, changed: moved && moved.size ? changed : null });
+    return (hexMemo[name] = { rec, key, fills, changed: moved && moved.size ? changed : null });
   }
-  function drawByHex(ctx, doc, v) {
-    const G = byHexGroups(doc);
+  function byHexGroups(doc) {
+    const L = layers.byHex, lc = doc.landCover;
+    return hexOverlay(doc, 'cover', lc, [L.view, L.only].join(','), () => {
+      if (L.view !== 'terrain') return { colorOf: (k) => (MM.Coverage.CLASSES[lc.hexes[k][0]] || [0, null])[1] };
+      const plan = I().terrainPlan(doc, lc, L.only);
+      return { colorOf: (k) => (k in plan.result ? terrainColor(doc, plan.result[k] || 'clear') : null), moved: new Set(plan.changes.map((c) => c[0])) };
+    });
+  }
+  function drawByHex(ctx, doc, v) { drawOverlay(ctx, byHexGroups(doc), v); }
+  function drawOverlay(ctx, G, v) {
     for (const [color, p] of G.fills) { ctx.fillStyle = color; ctx.fill(p); }
     if (G.changed) {
       const a = ctx.globalAlpha;
@@ -589,6 +608,97 @@
       lines.push(layers.byHex.only === 'empty' && cur !== 'clear' ? `Keeps its ${cur} (only hexes with no terrain)` : t === cur ? `Terrain: ${t}, as now` : `Terrain: ${t} (now ${cur})`);
     }
     return lines;
+  }
+
+  /* ---------- heights by hex: the elevation middle layer, saved with the map (see js/import.js) ---------- */
+  const elevHexShown = () => layers.elevHex.on && api.doc().heights && !I().stale(api.doc(), api.doc().heights);
+  // what the level rule would do; kept until the map, the heights or a setting change (the hover asks on every move)
+  let levelMemo = null;
+  function levelPlan(doc) {
+    const key = [dataRev, layers.elevHex.only, doc.heights.step, doc.style.levels.length].join('|');
+    if (!levelMemo || levelMemo.hd !== doc.heights || levelMemo.key !== key)
+      levelMemo = { hd: doc.heights, key, plan: I().levelsPlan(doc, doc.heights, { maxLevel: doc.style.levels.length - 1, only: layers.elevHex.only }) };
+    return levelMemo.plan;
+  }
+  const hexes = (n) => `${n} hex${n === 1 ? '' : 'es'}`;
+
+  function heightRows(box) {
+    const { el, row } = api, doc = api.doc(), hd = doc.heights, L = layers.elevHex;
+    box.append(el('h4', { textContent: 'Heights by hex' }));
+    const why = hd ? I().stale(doc, hd) : '', [lo, hi] = hd ? I().medianRange(hd) : [0, 0];
+    box.append(el('p', { className: 'help', textContent: hd
+      ? `Saved with the map: ${Object.keys(hd.hexes).length} hexes, read ${hd.read}. Hex heights ${Math.round(lo)}–${Math.round(hi)} m.`
+      : 'Each hex\'s height (the middle of its samples) and how steep it is inside, read from the layer above and saved with the map. Levels are made from it.' }));
+    if (why) box.append(el('p', { className: 'help warn', textContent: 'It no longer fits the map: ' + why + ' Read it again.' }));
+    readRows(box, 'elev', 'Find each hex\'s height and save it with the map (one undo step)');
+    if (!hd || why) return;
+
+    layerRows(box, 'elevHex', 'Show by hex');
+    box.append(el('h4', { textContent: 'Make levels from it' }));
+    box.append(el('p', { className: 'help', textContent: 'Level 0 starts at this map\'s lowest ground, and each level adds the same height. Terrain stays as it is.' }));
+    // metres per level: automatic, or a round step that keeps the map within the style's levels
+    const top = doc.style.levels.length - 1, auto = I().autoStep(hd), fits = (s) => Math.floor(hi / s) - Math.floor(lo / s) <= top;
+    const step = el('select', {}, { change: (e) => { api.snapshot(); hd.step = e.target.value ? +e.target.value : null; api.dropSnapshotIfUnchanged(); api.saveSoon(); dataRev++; build(); api.drawView(); } });
+    step.append(el('option', { value: '', textContent: `Auto (${auto} m)`, selected: !hd.step }));
+    for (const s of I().STEPS) if ((fits(s) && s <= auto * 5) || s === hd.step) step.append(el('option', { value: s, textContent: `${s} m`, selected: hd.step === s }));
+    box.append(row('Metres per level', step));
+    box.lastChild.title = 'How much higher each level is. Auto picks the smallest round step that keeps the map within levels 0–3.';
+    box.append(levelLegend(doc));
+    const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
+    for (const [k, t] of [['all', 'All hexes'], ['empty', 'Only hexes with no elevation']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
+    box.append(row('Apply to', only));
+    box.lastChild.title = 'Level 0 counts as no elevation';
+    const n = levelPlan(doc).changes.length, ab = el('div', { className: 'btnrow' });
+    ab.append(el('button', { type: 'button', className: 'primary', disabled: !n, textContent: n ? `Apply levels (${hexes(n)})` : 'Levels already match',
+      title: 'Set the hexes\' elevation: one undo step' }, { click: applyLevels }));
+    box.append(ab);
+  }
+  // each level's height range on this map and how many hexes it would get
+  function levelLegend(doc) {
+    const { el } = api, box = el('div', { className: 'geoLegend' }), p = levelPlan(doc), top = doc.style.levels.length - 1;
+    for (let i = 0; i <= p.top; i++) {
+      const a = p.base + i * p.step, r = el('div');
+      r.append(el('span', { className: 'sw', style: `background:${doc.style.levels[i]}` }),
+        el('span', { textContent: `Level ${i}: ${i === top ? `from ${a} m` : `${a}–${a + p.step} m`}` }), el('span', { className: 'pct', textContent: hexes(p.counts[i]) }));
+      box.append(r);
+    }
+    box.append(el('p', { className: 'help', textContent: p.changes.length ? `Outlined on the map: the ${hexes(p.changes.length)} it would change.` : 'It would change nothing.' }));
+    return box;
+  }
+  function applyLevels() {
+    const doc = api.doc();
+    if (!doc.heights || I().stale(doc, doc.heights)) return;
+    const { changes } = levelPlan(doc);
+    if (!changes.length) return;
+    api.snapshot();
+    I().applyLevels(doc, changes);
+    api.dropSnapshotIfUnchanged();
+    api.changed();
+    build();
+  }
+  // the hexes in the level colours they would get, with the ones that would change outlined
+  function drawElevHex(ctx, doc, v) {
+    const L = layers.elevHex, hd = doc.heights;
+    drawOverlay(ctx, hexOverlay(doc, 'elev', hd, [L.only, hd.step, doc.style.levels.join()].join(','), () => {
+      const p = levelPlan(doc);
+      return { colorOf: (k) => (k in p.result ? doc.style.levels[p.result[k]] : null), moved: new Set(p.changes.map((c) => c[0])) };
+    }), v);
+    // the level colours are close to one another, so each hex also shows its number
+    const p = levelPlan(doc), a = ctx.globalAlpha;
+    ctx.globalAlpha = 1; ctx.font = `600 ${doc.hexSize * 0.42}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3 / v.z; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.fillStyle = '#1b1915'; ctx.lineJoin = 'round';
+    for (const k in p.result) {
+      const [x, y] = MM.Hex.center(...MM.Hex.parse(k), doc);
+      ctx.strokeText(p.result[k], x, y); ctx.fillText(p.result[k], x, y);
+    }
+    ctx.globalAlpha = a;
+  }
+  function elevHexHover(doc, x, y) {
+    const k = MM.Hex.key(...MM.Hex.fromPixel(x, y, doc)), rec = doc.heights.hexes[k];
+    if (!rec) return '';
+    const p = levelPlan(doc), cur = (doc.hexes[k] && doc.hexes[k].e) | 0, e = p.result[k];
+    return [`Hex ${k}: ${Math.round(rec[0])} m (${Math.round(rec[1])}–${Math.round(rec[2])} m inside)`,
+      e === undefined ? `Keeps its level ${cur} (only hexes with no elevation)` : e === cur ? `Level ${e}, as now` : `Level ${e} (now ${cur})`];
   }
 
   /* ---------- check layers on the view ---------- */
@@ -625,6 +735,7 @@
         }
         c.globalAlpha = 1;
       }
+      if (elevHexShown()) { c.globalAlpha = layers.elevHex.opacity; drawElevHex(c, doc, v); c.globalAlpha = 1; }
       if (byHexShown()) { c.globalAlpha = layers.byHex.opacity; drawByHex(c, doc, v); c.globalAlpha = 1; }
       c.restore();
       cache.key = key;
@@ -636,7 +747,7 @@
     // what each layer says under the cursor, one line per layer
     const [mx, my] = v.hover || [-1, -1];
     if (!v.hover || mx < 0 || my < 0 || mx > doc.width || my > doc.height) return;
-    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).concat(byHexShown() ? byHexHover(doc, mx, my) : []).filter(Boolean);
+    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).concat(elevHexShown() ? elevHexHover(doc, mx, my) : [], byHexShown() ? byHexHover(doc, mx, my) : []).filter(Boolean);
     if (!lines.length) return;
     const px = 1 / v.z, lh = 17 * px, bx = mx + 14 * px, by = my + 10 * px;
     ctx.font = `600 ${12 * px}px system-ui`;
@@ -698,7 +809,7 @@
   let touchTimer = null;
   function touched() {
     dataRev++;
-    if (!api || !api.doc().landCover) return;
+    if (!api || !(api.doc().landCover || api.doc().heights)) return;
     clearTimeout(touchTimer);
     touchTimer = setTimeout(build, 300);
   }

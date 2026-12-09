@@ -206,8 +206,8 @@
     if (traceOnly) { saveSoon(); drawView(); } else requestRender();
   }
   // true when two serialised docs differ only in their trace placement (no re-render needed)
-  // (the real-world location and the saved land cover by hex are view-only too: they only change the check layers)
-  const sansTrace = (json) => { const o = JSON.parse(json); delete o.trace; delete o.geo; delete o.landCover; return JSON.stringify(o); };
+  // (the real-world location and the saved land cover and heights by hex are view-only too: they only change the check layers)
+  const sansTrace = (json) => { const o = JSON.parse(json); delete o.trace; delete o.geo; delete o.landCover; delete o.heights; return JSON.stringify(o); };
   const onlyTraceDiffers = (a, b) => sansTrace(a) === sansTrace(b);
   function snapshot() {
     S.undo.push(JSON.stringify(doc));

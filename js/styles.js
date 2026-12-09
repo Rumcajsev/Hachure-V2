@@ -164,8 +164,9 @@
     for (const name of SHIFT_LISTS) for (const o of doc[name] || []) shiftObj(o, sh.x, sh.y);
     if (doc.trace) { doc.trace.x += sh.x; doc.trace.y += sh.y; }
     if (doc.geo) { doc.geo.x += sh.x; doc.geo.y += sh.y; } // the real-world ground stays under the drawing
-    if (doc.landCover) { // land cover by hex (js/import.js) moves with the painted hexes
-      const lc = doc.landCover, moved = {};
+    for (const lc of [doc.landCover, doc.heights]) { // land cover and heights by hex (js/import.js) move with the painted hexes
+      if (!lc) continue;
+      const moved = {};
       for (const key in lc.hexes) { const [q, r] = MM.Hex.parse(key); moved[MM.Hex.key(q + sh.q, r + sh.r)] = lc.hexes[key]; }
       lc.hexes = moved;
       lc.at.q += sh.q; lc.at.r += sh.r;

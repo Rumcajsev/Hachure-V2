@@ -1,6 +1,7 @@
 /* Real-world data -> the map, in stages. No DOM, so Node can use it too (load it after hex.js and geo.js).
 
-   Land cover goes through a middle layer that is saved with the map:
+   Land cover and elevation each go through a middle layer that is saved with the map (doc.landCover, doc.heights).
+   Land cover:
      1. raw: the WorldCover class grid (MM.Coverage.landCover), view-only, not saved;
      2. land cover by hex (doc.landCover): each hex's main type, still in real-world terms (an ESA class code),
         and the share of each class in it. Reading the raw grid into hexes is where the thresholds and the
@@ -13,6 +14,16 @@
      at: { q, r, lat, lon }, mph, orient,   // where the hex grid lay on the ground when it was read (see stale())
      hexes: { 'q,r': [main, code, pct, code, pct, ...] },  // main type, then each class present, largest first
    }
+   Elevation:
+     1. raw: the Terrarium height grid (MM.Sources.elevation), view-only, not saved;
+     2. heights by hex (doc.heights): each hex's median height and how steep it is inside (the heights 10% and 90%
+        of the way up its samples), in metres;
+     3. rule: height bands. Levels count up from the map's own lowest ground, not from sea level: level 0 starts at
+        the lowest hex's height rounded down to the step, and each level adds `step` metres.
+
+   doc.heights = { source, read, at, mph, orient, step: metres per level or null (automatic),
+                   hexes: { 'q,r': [median, low, high] } }
+
    Extend map moves the keys and at.q / at.r along with the painted hexes (MM.shiftContent). */
 (function () {
   const MM = window.MM;
@@ -111,17 +122,18 @@
     return { hexes: out, counts };
   }
 
-  // the middle layer as saved with the map
-  function coverRecord(doc, read) {
+  // a middle layer as saved with the map: its hexes plus where the hex grid lay on the ground when it was read
+  function record(doc, source, hexes) {
     const [lat, lon] = Geo.toLatLon(doc.geo, ...Hex.center(0, 0, doc));
     return {
-      source: 'ESA WorldCover 2021 v200', read: new Date().toISOString().slice(0, 10),
+      source, read: new Date().toISOString().slice(0, 10),
       at: { q: 0, r: 0, lat: +lat.toFixed(7), lon: +lon.toFixed(7) }, mph: +Geo.metresPerHex(doc).toFixed(2), orient: doc.orient,
-      hexes: read.hexes,
+      hexes,
     };
   }
-  /* Why the saved land cover no longer fits the map, or '' when it does: the location, the scale or the hex grid
-     changed after it was read (a sub-metre drift is fine). */
+  const coverRecord = (doc, read) => record(doc, 'ESA WorldCover 2021 v200', read.hexes);
+  /* Why a saved middle layer (land cover by default) no longer fits the map, or '' when it does: the location, the
+     scale or the hex grid changed after it was read (a sub-metre drift is fine). */
   function stale(doc, lc = doc.landCover) {
     if (!lc) return '';
     if (!Geo.valid(doc.geo)) return 'The map has no location.';
@@ -162,5 +174,96 @@
     }
   }
 
-  MM.Import = { CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, readCover, coverRecord, stale, countMains, terrainOf, terrainPlan, applyTerrain };
+  /* ---------- elevation: heights by hex ---------- */
+  /* Each hex's median height and the heights 10% and 90% of the way up its samples (metres, one decimal), for the
+     same hexes as land cover. Missing samples (NaN) are left out. Returns { hexes: {'q,r': [median, low, high]} }.
+     Memory: one 4-byte height a sample while it works (the samples sorted by hex, then each hex's run sorted). */
+  async function readHeights(doc, grid, opt = {}) {
+    const rest = breather(opt.signal), list = Hex.cover(doc, 0.5), n = list.length, index = new Map();
+    list.forEach(([q, r], i) => index.set(Hex.key(q, r), i));
+    const { w, h, data, step } = grid, hexOf = new Int32Array(w); // the hex of each sample in the current row
+    const rowHexes = (j) => { const y = grid.y0 + (j + 0.5) * step; for (let c = 0; c < w; c++) { const k = index.get(Hex.key(...Hex.fromPixel(grid.x0 + (c + 0.5) * step, y, doc))); hexOf[c] = k === undefined ? -1 : k; } };
+    // count the samples per hex, then place them in one array grouped by hex
+    const count = new Uint32Array(n + 1);
+    for (let j = 0; j < h; j++) {
+      rowHexes(j);
+      for (let c = 0, i = j * w; c < w; c++, i++) if (hexOf[c] >= 0 && data[i] === data[i]) count[hexOf[c] + 1]++;
+      await rest();
+    }
+    for (let k = 0; k < n; k++) count[k + 1] += count[k]; // now count[k] = where hex k's run starts
+    const all = new Float32Array(count[n]), fill = count.slice(0, n);
+    for (let j = 0; j < h; j++) {
+      rowHexes(j);
+      for (let c = 0, i = j * w; c < w; c++, i++) if (hexOf[c] >= 0 && data[i] === data[i]) all[fill[hexOf[c]]++] = data[i];
+      await rest();
+    }
+    const out = {}, r1 = (v) => Math.round(v * 10) / 10;
+    for (let k = 0; k < n; k++) {
+      const a = all.subarray(count[k], count[k + 1]);
+      if (!a.length) continue;
+      a.sort();
+      const at = (p) => a[Math.min(a.length - 1, Math.floor(p * a.length))];
+      out[Hex.key(...list[k])] = [r1(at(0.5)), r1(at(0.1)), r1(at(0.9))];
+      if (k % 2000 === 1999) await rest();
+    }
+    return { hexes: out };
+  }
+  const heightsRecord = (doc, read) => Object.assign(record(doc, 'AWS Terrain Tiles (Terrarium)', read.hexes), { step: null });
+
+  /* ---------- rule: height bands ---------- */
+  const STEPS = [1, 2, 5, 10, 15, 20, 25, 50, 100, 200, 250, 500, 1000];
+  const AUTO_TOP = 3; // the automatic step keeps the map within levels 0–3
+  function medianRange(hd) {
+    let lo = Infinity, hi = -Infinity;
+    for (const k in hd.hexes) { const m = hd.hexes[k][0]; if (m < lo) lo = m; if (m > hi) hi = m; }
+    return [lo, hi];
+  }
+  // the smallest round step that keeps the map within levels 0..AUTO_TOP
+  function autoStep(hd) {
+    const [lo, hi] = medianRange(hd);
+    for (const s of STEPS) if (Math.floor(hi / s) - Math.floor(lo / s) <= AUTO_TOP) return s;
+    return STEPS[STEPS.length - 1];
+  }
+  /* The level each hex gets: floor((median - base) / step), base = the lowest median rounded down to the step,
+     capped at maxLevel (the style's highest level). Cleanup, one pass over the first answers: a hex that 4 or more
+     neighbours put on one other level joins it when its median is within a quarter step of that level's band.
+     only: 'all' or 'empty' (only hexes with no elevation yet; level 0 counts as none). Returns { base, step, top,
+     result: {'q,r': level}, changes: [['q,r', level]], counts: [hexes per level] }. */
+  function levelsPlan(doc, hd, o = {}) {
+    const step = o.step || hd.step || autoStep(hd), maxLevel = o.maxLevel ?? 5, only = o.only || 'all';
+    const base = Math.floor(medianRange(hd)[0] / step) * step;
+    const band = (m) => Math.max(0, Math.min(maxLevel, Math.floor((m - base) / step)));
+    const raw = {};
+    for (const k in hd.hexes) raw[k] = band(hd.hexes[k][0]);
+    const result = {}, changes = [], counts = new Array(maxLevel + 1).fill(0);
+    let top = 0;
+    for (const k in raw) {
+      const cur = (doc.hexes[k] && doc.hexes[k].e) | 0;
+      if (only === 'empty' && cur) continue;
+      const [q, r] = Hex.parse(k), tally = new Map();
+      for (const [a, b] of Hex.neighbors(q, r)) { const v = raw[Hex.key(a, b)]; if (v !== undefined) tally.set(v, (tally.get(v) || 0) + 1); }
+      let e = raw[k];
+      for (const [v, t] of tally) {
+        if (t < 4 || v === e) continue;
+        const m = hd.hexes[k][0], lo = base + v * step;
+        if (m >= lo - step / 4 && m < lo + step + step / 4) e = v;
+      }
+      result[k] = e; counts[e]++; top = Math.max(top, e);
+      if (e !== cur) changes.push([k, e]);
+    }
+    return { base, step, top, result, changes, counts };
+  }
+  function applyLevels(doc, changes) {
+    for (const [key, e] of changes) {
+      const h = doc.hexes[key] || {};
+      if (e) h.e = e; else delete h.e;
+      if (h.e || h.t) doc.hexes[key] = h; else delete doc.hexes[key];
+    }
+  }
+
+  MM.Import = {
+    CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, STEPS, AUTO_TOP,
+    readCover, coverRecord, stale, countMains, terrainOf, terrainPlan, applyTerrain,
+    readHeights, heightsRecord, autoStep, medianRange, levelsPlan, applyLevels,
+  };
 })();

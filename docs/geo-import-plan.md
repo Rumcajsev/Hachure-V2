@@ -138,8 +138,33 @@ Waterloo (450 m/hex) reads as 63 cropland, 11 grassland, 8 built-up and 3 woodla
 1815 map, 25 hexes change: today's towns (Mont-Saint-Jean, Waterloo, Plancenoit) become clear, and most 1815 woods
 are fields now. WorldCover is today's land, not 1815's.
 
+## Step 6: elevation into hexes: done
+The same three stages as land cover (step 5):
+
+1. **Raw**: the Terrarium height grid (step 1), view-only.
+2. **Heights by hex** (`doc.heights`, **saved with the map**): each hex's median height, and the heights 10% and
+   90% of the way up its samples (how steep the hex is inside, for later rules such as slope marks), in metres.
+   `MM.Import.readHeights` sorts the samples by hex into one `Float32Array`, then sorts each hex's run. The median
+   ignores Terrarium's odd spikes. It has the same "does it still fit" check as land cover, and Extend map moves it too.
+3. **Rule: height bands.** Levels count up from **the map's own lowest ground, not from sea level**. Level 0 starts
+   at the lowest hex's median, rounded down to the step, and each level adds the step. The step is automatic (the
+   smallest of 1, 2, 5, 10, 15, 20, 25, 50… m that keeps the map within levels 0–3) or chosen in the panel, where it
+   is saved with the heights (`doc.heights.step`). Cleanup: a hex that 4 or more neighbours put on one other level
+   joins it when its median is within a quarter step of that level. Only `e` is written, never terrain. It applies
+   to all hexes or only to hexes with no elevation yet (level 0 counts as none), as one undo step.
+
+Panel, under the Elevation layer: *Read into hexes*, *Show by hex* (the levels it would give, with each hex's
+number and the hexes it would change outlined), *Metres per level* with each level's height range and hex count,
+and *Apply levels*. The hover shows a hex's height and its range inside.
+
+Waterloo (104–138 m) gets 10 m levels: level 0 100–110 m (8 hexes), 1 110–120 (25), 2 120–130 (40) and
+3 130–140 (12), so 52 hexes change from the hand-made sketch. The sketch drew the ridges as levels 2–3 and left the
+higher ground to the south at 1.
+Hand-made levels follow the real heights only loosely (a rank correlation of about 0.2–0.35 on Waterloo, Wavre and
+Ligny). Wavre (41–111 m, the Dyle valley) gets 20 m levels and Ligny (134–156 m) 10 m levels.
+
 ## Later: turning the data into the map (not in the MVP)
-* Elevation: the median height per hex, then the heights split into levels 0–5 (method and thresholds to be agreed then).
+* Elevation: done (step 6). A later rule on the same heights could show local relief (height above the surrounding hexes) or slope.
 * Land cover: done (step 5). Later rules on the same middle layer, e.g. field parcels from cropland.
 * Roads and rivers: OSM ways joined into chains, simplified, and turned into V2 roads (chaussée / road / track) and rivers (by size).
 * Settlements: V2 villages, with duplicates merged and buildings sized by population.
