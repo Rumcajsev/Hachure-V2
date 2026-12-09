@@ -639,7 +639,7 @@
     /* Metres per level: a slider from the smallest step that keeps the map within the style's levels up to a few
        times the automatic one (half metres on flat maps). Dragging previews live; the whole drag is one undo step. */
     const top = doc.style.levels.length - 1, auto = I().autoStep(hd), fine = auto < 5 ? 0.5 : 1;
-    const fits = (s) => Math.floor(hi / s) - Math.floor(lo / s) <= top;
+    const fits = (s) => I().topLevel(hd, s) <= top;
     let min = fine;
     while (!fits(min)) min += fine;
     const max = Math.max(auto * 4, Math.ceil(hi - lo) + 1, min + fine);

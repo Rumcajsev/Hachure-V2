@@ -19,7 +19,8 @@
      2. heights by hex (doc.heights): each hex's median height and how steep it is inside (the heights 10% and 90%
         of the way up its samples), in metres;
      3. rule: height bands. Levels count up from the map's own lowest ground, not from sea level: level 0 starts at
-        the lowest hex's height rounded down to the step, and each level adds `step` metres.
+        the lowest hex's height (in whole metres), and each level adds `step` metres. The start does not depend on
+        the step, so a bigger step only ever moves hexes down a level.
 
    doc.heights = { source, read, at, mph, orient, step: metres per level or null (automatic),
                    hexes: { 'q,r': [median, low, high] } }
@@ -218,20 +219,23 @@
     for (const k in hd.hexes) { const m = hd.hexes[k][0]; if (m < lo) lo = m; if (m > hi) hi = m; }
     return [lo, hi];
   }
+  // where level 0 starts: the lowest hex, in whole metres
+  const levelBase = (hd) => Math.floor(medianRange(hd)[0]);
+  // the highest level the map reaches at this step
+  const topLevel = (hd, step) => Math.floor((medianRange(hd)[1] - levelBase(hd)) / step);
   // the smallest round step that keeps the map within levels 0..AUTO_TOP
   function autoStep(hd) {
-    const [lo, hi] = medianRange(hd);
-    for (const s of STEPS) if (Math.floor(hi / s) - Math.floor(lo / s) <= AUTO_TOP) return s;
+    for (const s of STEPS) if (topLevel(hd, s) <= AUTO_TOP) return s;
     return STEPS[STEPS.length - 1];
   }
-  /* The level each hex gets: floor((median - base) / step), base = the lowest median rounded down to the step,
+  /* The level each hex gets: floor((median - base) / step), base = the lowest median in whole metres,
      capped at maxLevel (the style's highest level). Cleanup, one pass over the first answers: a hex that 4 or more
      neighbours put on one other level joins it when its median is within a quarter step of that level's band.
      only: 'all' or 'empty' (only hexes with no elevation yet; level 0 counts as none). Returns { base, step, top,
      result: {'q,r': level}, changes: [['q,r', level]], counts: [hexes per level] }. */
   function levelsPlan(doc, hd, o = {}) {
     const step = o.step || hd.step || autoStep(hd), maxLevel = o.maxLevel ?? 5, only = o.only || 'all';
-    const base = Math.floor(medianRange(hd)[0] / step) * step;
+    const base = levelBase(hd);
     const band = (m) => Math.max(0, Math.min(maxLevel, Math.floor((m - base) / step)));
     const raw = {};
     for (const k in hd.hexes) raw[k] = band(hd.hexes[k][0]);
@@ -264,6 +268,6 @@
   MM.Import = {
     CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, STEPS, AUTO_TOP,
     readCover, coverRecord, stale, countMains, terrainOf, terrainPlan, applyTerrain,
-    readHeights, heightsRecord, autoStep, medianRange, levelsPlan, applyLevels,
+    readHeights, heightsRecord, autoStep, medianRange, levelBase, topLevel, levelsPlan, applyLevels,
   };
 })();

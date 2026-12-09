@@ -147,7 +147,8 @@ The same three stages as land cover (step 5):
    `MM.Import.readHeights` sorts the samples by hex into one `Float32Array`, then sorts each hex's run. The median
    ignores Terrarium's odd spikes. It has the same "does it still fit" check as land cover, and Extend map moves it too.
 3. **Rule: height bands.** Levels count up from **the map's own lowest ground, not from sea level**. Level 0 starts
-   at the lowest hex's median, rounded down to the step, and each level adds the step. The step is automatic (the
+   at the lowest hex's median (in whole metres), and each level adds the step. The start does not depend on the step
+   (rounding it down to the step made the levels jump about while the step slider moved). The step is automatic (the
    smallest of 1, 2, 5, 10, 15, 20, 25, 50… m that keeps the map within levels 0–3) or set with a slider in the
    panel (whole metres, half metres on flat maps; from the smallest step that keeps the map within the style's levels to
    a few times the automatic one). It previews live while dragging, one drag is one undo step, and the step is saved
@@ -159,8 +160,8 @@ Panel, under the Elevation layer: *Read into hexes*, *Show by hex* (the levels i
 number and the hexes it would change outlined), *Metres per level* (slider plus *Auto*) with each level's height range and hex count,
 and *Apply levels*. The hover shows a hex's height and its range inside.
 
-Waterloo (104–138 m) gets 10 m levels: level 0 100–110 m (8 hexes), 1 110–120 (25), 2 120–130 (40) and
-3 130–140 (12), so 52 hexes change from the hand-made sketch. The sketch drew the ridges as levels 2–3 and left the
+Waterloo (hex heights 103.9–138 m) gets 10 m levels: level 0 103–113 m (12 hexes), 1 113–123 (38), 2 123–133 (32)
+and 3 133–143 (3). The sketch drew the ridges as levels 2–3 and left the
 higher ground to the south at 1.
 Hand-made levels follow the real heights only loosely (a rank correlation of about 0.2–0.35 on Waterloo, Wavre and
 Ligny). Wavre (41–111 m, the Dyle valley) gets 20 m levels and Ligny (134–156 m) 10 m levels.
