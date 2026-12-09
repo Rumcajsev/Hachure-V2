@@ -9,13 +9,13 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null }, byHex: { on: false, opacity: 0.7, view: 'cover', only: 'all' } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
   delete layers.osm.source; // there used to be a choice of source (Overpass); OpenFreeMap is the only one now
   if (!Array.isArray(layers.osm.kinds)) layers.osm.kinds = null; // null: chosen by the scale
-  for (const k of ['base', 'elev', 'cover', 'osm', 'places']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
+  for (const k of ['base', 'elev', 'cover', 'osm', 'places', 'byHex']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
@@ -27,6 +27,7 @@
     if (!api) return;
     const { el, row } = api, doc = api.doc(), box = document.querySelector('#geoForm');
     box.innerHTML = '';
+    dataRev++; // the doc may have changed under the check layers (undo, a loaded map)
     for (const k in DATA) state[k].statusEl = null;
     const g = located() ? doc.geo : null;
     if (g) {
@@ -133,6 +134,7 @@
     }
     box.append(el('p', { className: 'help', textContent: typeof D.credit === 'function' ? D.credit() : D.credit }));
     ensure(name);
+    if (D.after) D.after(box);
   }
 
   // Show + opacity rows for one check layer; toggled() after the Show box changes
@@ -178,6 +180,7 @@
       status: (g) => `ESA WorldCover 2021, ${g.level ? `overview level ${g.level}, ` : ''}${g.mPerPx.toFixed(0)} m pixels, ${g.tiles} tile${g.tiles === 1 ? '' : 's'}. Point at the map to read the class.`,
       hover: (g, x, y) => { const c = MM.Coverage.CLASSES[MM.Coverage.classAt(g, x, y)]; return c ? c[0] : ''; },
       legend: (g) => coverLegend(g),
+      after: (box) => byHexRows(box),
       credit: 'Land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium (CC-BY 4.0), via Microsoft Planetary Computer.',
     },
     osm: {
@@ -441,6 +444,153 @@
     return box;
   }
 
+  /* ---------- land cover by hex: the middle layer, saved with the map (see js/import.js) ---------- */
+  const I = () => MM.Import;
+  const coverName = (code) => (MM.Coverage.CLASSES[code] || ['No data'])[0];
+  const TERRAIN_LABEL = { forest: 'Forest', field: 'Field', water: 'Water', marsh: 'Marsh', clear: 'Clear' };
+  const terrainColor = (doc, t) => ({ forest: doc.style.forestColors[0], field: doc.style.fieldColor, water: doc.style.waterColor, marsh: doc.style.marshColor }[t] || '#f1ead6'); // clear: pale paper, so it stands apart from field
+  let reading = null, readErr = '';
+  const byHexShown = () => layers.byHex.on && api.doc().landCover && !I().stale(api.doc());
+
+  function byHexRows(box) {
+    const { el, row } = api, doc = api.doc(), lc = doc.landCover, L = layers.byHex;
+    box.append(el('h4', { textContent: 'Land cover by hex' }));
+    const why = lc ? I().stale(doc) : '';
+    box.append(el('p', { className: 'help', textContent: lc
+      ? `Saved with the map: ${Object.keys(lc.hexes).length} hexes, read ${lc.read} from ${lc.source}.`
+      : 'Each hex\'s main land cover, read from the layer above and saved with the map. Terrain and later steps are made from it.' }));
+    if (why) box.append(el('p', { className: 'help warn', textContent: 'It no longer fits the map: ' + why + ' Read it again.' }));
+    if (readErr) box.append(el('p', { className: 'help warn', textContent: 'Could not read land cover into hexes: ' + readErr }));
+    const br = el('div', { className: 'btnrow' }), can = ready('cover');
+    br.append(el('button', { type: 'button', className: lc && !why ? '' : 'primary', disabled: !can || !!reading, textContent: reading ? 'Reading…' : lc ? 'Read again' : 'Read into hexes',
+      title: can ? 'Find each hex\'s main land cover and save it with the map (one undo step)' : 'Show the Land cover layer first: hexes are read from its data' }, { click: readHexes }));
+    box.append(br);
+    if (!can && !reading) box.append(el('p', { className: 'help', textContent: lc ? 'To read it again, show Land cover above.' : 'Show Land cover above first.' }));
+    if (!lc || why) return;
+
+    layerRows(box, 'byHex', 'Show by hex');
+    const view = el('select', {}, { change: (e) => { L.view = e.target.value; saveLayers(); build(); api.drawView(); } });
+    for (const [k, t] of [['cover', 'Land cover'], ['terrain', 'Terrain it would give']]) view.append(el('option', { value: k, textContent: t, selected: L.view === k }));
+    box.append(row('Show as', view));
+    if (L.view === 'terrain') box.append(terrainLegend(doc));
+    else box.append(byHexLegend(lc));
+
+    // the terrain rule
+    box.append(el('h4', { textContent: 'Make terrain from it' }));
+    box.append(el('p', { className: 'help', textContent: 'Woodland → forest, cropland → field, water → water, wetland → marsh, everything else → clear. Heights stay as they are.' }));
+    const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
+    for (const [k, t] of [['all', 'All hexes'], ['empty', 'Only hexes with no terrain']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
+    box.append(row('Apply to', only));
+    const n = I().terrainPlan(doc, lc, L.only).changes.length, ab = el('div', { className: 'btnrow' });
+    ab.append(el('button', { type: 'button', className: 'primary', disabled: !n, textContent: n ? `Apply terrain (${n} hex${n === 1 ? '' : 'es'})` : 'Terrain already matches',
+      title: 'Paint the terrain onto the map: one undo step' }, { click: applyTerrain }));
+    box.append(ab);
+  }
+
+  async function readHexes() {
+    const doc = api.doc(), st = state.cover;
+    if (reading || !ready('cover')) return;
+    const job = (reading = {});
+    readErr = '';
+    build();
+    try {
+      const res = await I().readCover(doc, st.grid);
+      if (reading !== job || api.doc() !== doc) return; // the map was replaced meanwhile
+      api.snapshot();
+      doc.landCover = I().coverRecord(doc, res);
+      api.dropSnapshotIfUnchanged();
+      api.saveSoon();
+      if (!layers.byHex.on) { layers.byHex.on = true; saveLayers(); }
+    } catch (e) {
+      console.error(e);
+      readErr = e.message;
+    } finally {
+      if (reading === job) reading = null;
+      build(); api.drawView();
+    }
+  }
+
+  function applyTerrain() {
+    const doc = api.doc(), lc = doc.landCover;
+    if (!lc || I().stale(doc)) return;
+    const { changes } = I().terrainPlan(doc, lc, layers.byHex.only);
+    if (!changes.length) return;
+    api.snapshot();
+    I().applyTerrain(doc, changes);
+    api.dropSnapshotIfUnchanged();
+    api.changed();
+    build();
+  }
+
+  function byHexLegend(lc) {
+    const { el } = api, box = el('div', { className: 'geoLegend' });
+    for (const [code, n] of Object.entries(I().countMains(lc)).sort((a, b) => b[1] - a[1])) {
+      const r = el('div');
+      r.append(el('span', { className: 'sw', style: `background:${(MM.Coverage.CLASSES[code] || [0, 'transparent'])[1]}` }), el('span', { textContent: coverName(code) }),
+        el('span', { className: 'pct', textContent: `${n} hex${n === 1 ? '' : 'es'}` }));
+      box.append(r);
+    }
+    return box;
+  }
+  function terrainLegend(doc) {
+    const { el } = api, box = el('div', { className: 'geoLegend' }), p = I().terrainPlan(doc, doc.landCover, layers.byHex.only);
+    for (const [t, n] of Object.entries(p.counts).sort((a, b) => b[1] - a[1])) {
+      const r = el('div');
+      r.append(el('span', { className: 'sw', style: `background:${terrainColor(doc, t)}` }), el('span', { textContent: TERRAIN_LABEL[t] }),
+        el('span', { className: 'pct', textContent: `${n} hex${n === 1 ? '' : 'es'}` }));
+      box.append(r);
+    }
+    box.append(el('p', { className: 'help', textContent: p.changes.length ? `Outlined: the ${p.changes.length} hex${p.changes.length === 1 ? '' : 'es'} it would change.` : 'It would change nothing.' }));
+    return box;
+  }
+
+  /* The hexes filled by main land cover (ESA colours) or by the terrain the rule would give (map colours, with the
+     hexes it would change outlined). One path per colour, rebuilt only when the hexes, the grid or the view kind change. */
+  let byHexMemo = null;
+  function byHexGroups(doc) {
+    const L = layers.byHex, lc = doc.landCover;
+    const key = [dataRev, L.view, L.only, doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
+    if (byHexMemo && byHexMemo.lc === lc && byHexMemo.key === key) return byHexMemo;
+    const fills = new Map(), changed = new Path2D(), terrain = L.view === 'terrain';
+    const plan = terrain ? I().terrainPlan(doc, lc, L.only) : null, moved = plan ? new Set(plan.changes.map((c) => c[0])) : null;
+    const add = (p, cs) => { p.moveTo(cs[0][0], cs[0][1]); for (let i = 1; i < 6; i++) p.lineTo(cs[i][0], cs[i][1]); p.closePath(); };
+    for (const k in lc.hexes) {
+      let color;
+      if (terrain) { if (!(k in plan.result)) continue; color = terrainColor(doc, plan.result[k] || 'clear'); }
+      else color = (MM.Coverage.CLASSES[lc.hexes[k][0]] || [0, null])[1];
+      if (!color) continue;
+      const [q, r] = MM.Hex.parse(k), cs = MM.Hex.corners(...MM.Hex.center(q, r, doc), doc.hexSize, doc.orient);
+      if (!fills.has(color)) fills.set(color, new Path2D());
+      add(fills.get(color), cs);
+      if (moved && moved.has(k)) add(changed, cs);
+    }
+    return (byHexMemo = { lc, key, fills, changed: moved && moved.size ? changed : null });
+  }
+  function drawByHex(ctx, doc, v) {
+    const G = byHexGroups(doc);
+    for (const [color, p] of G.fills) { ctx.fillStyle = color; ctx.fill(p); }
+    if (G.changed) {
+      const a = ctx.globalAlpha;
+      ctx.globalAlpha = 1; ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 4 / v.z; ctx.stroke(G.changed);
+      ctx.strokeStyle = '#1b1915'; ctx.lineWidth = 2 / v.z; ctx.stroke(G.changed);
+      ctx.globalAlpha = a;
+    }
+  }
+  // the hex under the cursor: its main type and shares, and in the terrain view what it would become
+  function byHexHover(doc, x, y) {
+    const k = MM.Hex.key(...MM.Hex.fromPixel(x, y, doc)), rec = doc.landCover.hexes[k];
+    if (!rec) return '';
+    const shares = [];
+    for (let i = 1; i < rec.length && shares.length < 4; i += 2) shares.push(`${coverName(rec[i]).toLowerCase()} ${rec[i + 1]}%`);
+    const lines = [`Hex ${k}: ${coverName(rec[0])} (${shares.join(', ')})`];
+    if (layers.byHex.view === 'terrain') {
+      const t = I().terrainOf(rec[0]) || 'clear', cur = (doc.hexes[k] && doc.hexes[k].t) || 'clear';
+      lines.push(layers.byHex.only === 'empty' && cur !== 'clear' ? `Keeps its ${cur} (only hexes with no terrain)` : t === cur ? `Terrain: ${t}, as now` : `Terrain: ${t} (now ${cur})`);
+    }
+    return lines;
+  }
+
   /* ---------- check layers on the view ---------- */
   // v: { x, y, z, w, h, dpr } — the view's top-left in map units, its zoom (screen px per map unit) and size in css px
   /* The view is redrawn on every mouse move (for the cursor readouts), so the layers are drawn once into a
@@ -475,6 +625,7 @@
         }
         c.globalAlpha = 1;
       }
+      if (byHexShown()) { c.globalAlpha = layers.byHex.opacity; drawByHex(c, doc, v); c.globalAlpha = 1; }
       c.restore();
       cache.key = key;
     }
@@ -485,7 +636,7 @@
     // what each layer says under the cursor, one line per layer
     const [mx, my] = v.hover || [-1, -1];
     if (!v.hover || mx < 0 || my < 0 || mx > doc.width || my > doc.height) return;
-    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).filter(Boolean);
+    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).concat(byHexShown() ? byHexHover(doc, mx, my) : []).filter(Boolean);
     if (!lines.length) return;
     const px = 1 / v.z, lh = 17 * px, bx = mx + 14 * px, by = my + 10 * px;
     ctx.font = `600 ${12 * px}px system-ui`;
@@ -543,5 +694,14 @@
     ctx.globalAlpha = 1;
   }
 
-  MM.GeoPanel = { init(a) { api = a; }, build, draw, tile, onTile: (f) => tileWatchers.add(f), baseCredit: () => MM.Sources.baseMaps[layers.base.style].credit };
+  // the map changed (painting, Apply): the terrain preview redraws, and the panel's counts follow shortly after
+  let touchTimer = null;
+  function touched() {
+    dataRev++;
+    if (!api || !api.doc().landCover) return;
+    clearTimeout(touchTimer);
+    touchTimer = setTimeout(build, 300);
+  }
+
+  MM.GeoPanel = { init(a) { api = a; }, build, draw, touched, tile, onTile: (f) => tileWatchers.add(f), baseCredit: () => MM.Sources.baseMaps[layers.base.style].credit };
 })();

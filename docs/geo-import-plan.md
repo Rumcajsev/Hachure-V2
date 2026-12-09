@@ -16,7 +16,7 @@ Plain JS that works in the browser and in Node, like `js/styles.js` does for `ma
 | `js/sources.js` | Fetching: tile fetch queue (6 at a time, retry, progress, cancel), Nominatim search. Image decoding is passed in (a canvas in the browser, anything in Node). |
 | `js/geo-panel.js` | The *Real world* section on the Map tab and the check-layer drawing. `app.js` only gets a few hooks: build the panel, draw the layers in `drawView`, show the value under the cursor. |
 
-Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects), `maps/geonames.js` (the one-time GeoNames extract).
+Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects; land cover is done, see step 5), `maps/geonames.js` (the one-time GeoNames extract).
 
 ## Step 0: map location
 **Stored in the doc** (saved, undoable):
@@ -110,9 +110,37 @@ Measured on Waterloo and on a 60 km map round Brussels, then fixed:
   * Hover scans every road segment, which is fine up to ~125k lines.
   * Terrarium has spikes (−19 m near Brussels), so a per-hex median should be used later.
 
+## Step 5: land cover into hexes: done
+In three stages, so the editor can change how the data is used without fetching or reading it again:
+
+1. **Raw**: the WorldCover class grid (step 2). View-only, not saved.
+2. **Land cover by hex** (`doc.landCover`, **saved with the map**): each hex's main type, still in real-world
+   terms (an ESA class code), and the share of each class in it. `MM.Import.readCover` in `js/import.js` (no DOM,
+   Node can use it) puts each grid sample in the hex its centre falls in, for every hex whose centre lies on the
+   map or within one hex radius of it.
+   * Main type: water (≥ 50%), wetland and mangroves (≥ 40%) and woodland (≥ 50%) are checked in that order, and the
+     first to reach its threshold wins. Otherwise the hex is open ground, and its main type is the largest of
+     cropland, grassland, built-up, shrubland, bare, snow and moss.
+   * Cleanup, one pass over the first answers: a type that 4 or more neighbours have counts 15 points more (fills
+     gaps), and one that no neighbour has counts 15 points less (drops lone hexes).
+   * Stored as `hexes: {'q,r': [main, code, pct, code, pct, …]}` plus where the grid lay on the ground (`at`: a hex
+     and its lat/lon, `mph`, `orient`). The panel says when it no longer fits: the map was moved, rescaled, or the
+     grid shifted or turned. Extend map moves it with the painted hexes (`MM.shiftContent`). Waterloo: 85 hexes, 2.6 KB.
+3. **Rules** that turn the middle layer into map things. One so far, **terrain**: woodland → forest, cropland →
+   field, water → water, wetland → marsh, the rest → clear. Elevation is kept. It applies to all hexes or only to
+   hexes with no terrain yet, as one undo step.
+
+Panel, under the Land cover layer: *Read into hexes* (needs the raw layer loaded), *Show by hex* as land cover or
+as the terrain it would give (with the hexes it would change outlined), the hover shows a hex's shares, and
+*Apply terrain*.
+
+Waterloo (450 m/hex) reads as 63 cropland, 11 grassland, 8 built-up and 3 woodland hexes. Against the hand-made
+1815 map, 25 hexes change: today's towns (Mont-Saint-Jean, Waterloo, Plancenoit) become clear, and most 1815 woods
+are fields now. WorldCover is today's land, not 1815's.
+
 ## Later: turning the data into the map (not in the MVP)
 * Elevation: the median height per hex, then the heights split into levels 0–5 (method and thresholds to be agreed then).
-* Land cover: the fraction of each hex per terrain with a threshold per terrain, then cleanup (fill gaps, drop lone hexes).
+* Land cover: done (step 5). Later rules on the same middle layer, e.g. field parcels from cropland.
 * Roads and rivers: OSM ways joined into chains, simplified, and turned into V2 roads (chaussée / road / track) and rivers (by size).
 * Settlements: V2 villages, with duplicates merged and buildings sized by population.
 * Attribution on export: © OpenStreetMap contributors, ESA WorldCover 2021 (CC-BY 4.0), GeoNames (CC-BY 4.0), Terrarium sources.

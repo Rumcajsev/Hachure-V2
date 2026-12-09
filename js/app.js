@@ -206,8 +206,8 @@
     if (traceOnly) { saveSoon(); drawView(); } else requestRender();
   }
   // true when two serialised docs differ only in their trace placement (no re-render needed)
-  // (the real-world location is view-only too: it only moves the check layers)
-  const sansTrace = (json) => { const o = JSON.parse(json); delete o.trace; delete o.geo; return JSON.stringify(o); };
+  // (the real-world location and the saved land cover by hex are view-only too: they only change the check layers)
+  const sansTrace = (json) => { const o = JSON.parse(json); delete o.trace; delete o.geo; delete o.landCover; return JSON.stringify(o); };
   const onlyTraceDiffers = (a, b) => sansTrace(a) === sansTrace(b);
   function snapshot() {
     S.undo.push(JSON.stringify(doc));
@@ -237,6 +237,7 @@
   function changed(terrainOnlyLight) {
     requestRender(terrainOnlyLight);
     saveSoon();
+    MM.GeoPanel.touched();
   }
   // dragging a road / river / works node: a full map render takes far longer than a mouse move, so while the
   // drag lasts only the view redraws (with a live preview of the path) and the map catches up when the mouse rests
@@ -2172,7 +2173,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   window.addEventListener('resize', resizeCanvas);
   buildToolbar();
   buildHelp();
-  MM.GeoPanel.init({ doc: () => doc, el, row, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView });
+  MM.GeoPanel.init({ doc: () => doc, el, row, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView, changed });
   let initial = null;
   try { const s = localStorage.getItem(STORE); if (s) initial = loadDocText(s); } catch (e) { initial = null; }
   if (!initial) initial = MM.generateMap(MM.newDoc(), 1797);
