@@ -738,6 +738,7 @@
     const x0 = Math.max(0, v.x), y0 = Math.max(0, v.y), x1 = Math.min(doc.width, v.x + v.w / v.z), y1 = Math.min(doc.height, v.y + v.h / v.z);
     if (x1 <= x0 || y1 <= y0) return;
     const W = ctx.canvas.width, H = ctx.canvas.height;
+    if (!W || !H) return; // a view not laid out yet (a page opened in the background)
     const key = [v.x, v.y, v.z, W, H, dataKey(doc), JSON.stringify(layers), dataRev, layers.base.on ? tileRev : 0].join('|');
     if (!cache || cache.key !== key) {
       if (!cache || cache.canvas.width !== W || cache.canvas.height !== H) cache = { canvas: Object.assign(document.createElement('canvas'), { width: W, height: H }) };
