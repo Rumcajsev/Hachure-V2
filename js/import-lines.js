@@ -9,6 +9,7 @@
         edges closest to the real river) or keeps its real course. Writes doc.rivers, as one undo step.
 
    doc.lines = { source, read, osm: 'YYYY-MM-DD' (OSM data date), at, mph, orient (see MM.Import.stale),
+                 freedom: how freely rivers along hex edges may leave them, 0–1, or null (FREEDOM),
                  lines: [{ t: kind, n: name (when it has one), p: [x0, y0, x1, y1, …] map units, upstream first }] }
    Extend map moves the points and at.q / at.r (MM.shiftContent). */
 (function () {
@@ -206,7 +207,7 @@
     }
     return { lines, version: data.version || '' };
   }
-  const linesRecord = (doc, read) => MM.Import.record(doc, 'OpenStreetMap via OpenFreeMap', { osm: read.version, lines: read.lines });
+  const linesRecord = (doc, read, freedom = null) => MM.Import.record(doc, 'OpenStreetMap via OpenFreeMap', { osm: read.version, freedom, lines: read.lines });
   const countKinds = (rec) => { const c = {}; for (const l of rec.lines) c[l.t] = (c[l.t] || 0) + 1; return c; };
 
   /* ---------- hex edges ---------- */
@@ -307,16 +308,74 @@
     return best;
   }
 
+  // the point of a dense [[x, y]] line nearest (x, y)
+  function nearestOnDense(L, x, y) {
+    let best = L[0], bd = Infinity;
+    for (let i = 1; i < L.length; i++) {
+      const [ax, ay] = L[i - 1], dx = L[i][0] - ax, dy = L[i][1] - ay;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1))), qx = ax + t * dx, qy = ay + t * dy, d = Math.hypot(qx - x, qy - y);
+      if (d < bd) { bd = d; best = [qx, qy]; }
+    }
+    return best;
+  }
+  /* The points of a river along hex edges (corners: [[x, y]] of its route), for the editor to smooth. freedom 0: on
+     the edges, with two extra points near the ends of each edge so the smoothing only rounds the corners. Higher: one
+     anchor per edge may slide along its edge within its middle half (± a quarter edge at 1) and lean off it by up to
+     0.12 hex radii toward the real river; 40 passes pull each anchor toward the middle of its neighbours (0.65) and
+     the real river (0.35), so a staircase of edges straightens out, and the inner corners are cut toward the line
+     between the anchors. The river still touches every one of its border edges, away from their corners.
+     start / end: where the river must begin / end instead of its first / last corner (where it meets another).
+     centreOf(x, y): the centre of the hex (x, y) lies in; no point comes nearer a hex centre than CLEAR hex radii
+     (where a river wraps round a hex, cutting its corners would otherwise take it into the hex). */
+  const FREEDOM = 0.5, CLEAR = 0.68;
+  function swayed(corners, real, s, S, start, end, centreOf) {
+    const n = corners.length - 1, E = [];
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = corners[i], [bx, by] = corners[i + 1], len = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / len, uy = (by - ay) / len;
+      E.push({ ax, ay, len, ux, uy, nx: -uy, ny: ux });
+    }
+    const at = (e, t, o) => [e.ax + e.ux * t * e.len + e.nx * o, e.ay + e.uy * t * e.len + e.ny * o];
+    const first = start || corners[0], last = end || corners[n];
+    const T = new Float64Array(n).fill(0.5), O = new Float64Array(n), slide = 0.25 * s, lean = 0.12 * s * S;
+    if (s > 0) {
+      const realDense = [];
+      for (let i = 0; i < real.length; i += 2) realDense.push([real[i], real[i + 1]]);
+      const toward = E.map((e) => nearestOnDense(realDense, ...at(e, 0.5, 0))); // where the real river runs by each edge
+      for (let pass = 0; pass < 40; pass++)
+        for (let i = 0; i < n; i++) {
+          const e = E[i], prev = i ? at(E[i - 1], T[i - 1], O[i - 1]) : first, next = i < n - 1 ? at(E[i + 1], T[i + 1], O[i + 1]) : last;
+          const tx = 0.65 * (prev[0] + next[0]) / 2 + 0.35 * toward[i][0] - e.ax, ty = 0.65 * (prev[1] + next[1]) / 2 + 0.35 * toward[i][1] - e.ay;
+          T[i] = Math.max(0.5 - slide, Math.min(0.5 + slide, (tx * e.ux + ty * e.uy) / e.len));
+          O[i] = Math.max(-lean, Math.min(lean, tx * e.nx + ty * e.ny));
+        }
+    }
+    const clear = (q) => {
+      if (!centreOf) return q;
+      const [cx, cy] = centreOf(q[0], q[1]), d = Math.hypot(q[0] - cx, q[1] - cy), m = CLEAR * S;
+      return d >= m || !d ? q : [cx + ((q[0] - cx) * m) / d, cy + ((q[1] - cy) * m) / d];
+    };
+    const anchor = E.map((e, i) => clear(at(e, T[i], O[i]))), lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    const ctrl = [first];
+    for (let i = 0; i < n; i++) {
+      ctrl.push(anchor[i]);
+      ctrl.push(i < n - 1 ? clear(lerp(corners[i + 1], lerp(anchor[i], anchor[i + 1], 0.5), Math.min(1, s * 1.5))) : last);
+    }
+    // extra points keep the smoothing close to the straight pieces while the corners are still sharp
+    const k = 0.3 * Math.max(0, 1 - s * 1.5), out = [ctrl[0]];
+    for (let i = 1; i < ctrl.length; i++) { if (k > 0.04) out.push(lerp(ctrl[i - 1], ctrl[i], 0.5 - k), lerp(ctrl[i - 1], ctrl[i], 0.5 + k)); out.push(ctrl[i]); }
+    return out;
+  }
+
   /* ---------- 3. rule: rivers ---------- */
   /* What the rivers rule would do. o: { mode: 'edges' | 'real', only: 'all' (replace the map's rivers) | 'new' (keep
-     them, add the rivers not drawn yet), sizes: {kind: width in hexes, 0 to leave it out} }.
+     them, add the rivers not drawn yet), sizes: {kind: width in hexes, 0 to leave it out}, freedom: 0–1 (see swayed) }.
      - lines shorter than half a hex on the map are left out, and so is a line that mostly runs alongside a bigger one
        already kept (a canal beside its river);
      - edges: bigger rivers first, each along the run of hex edges closest to it. An end that touches a river already
        placed ends on that river's own corners. Where it shares that river's edges at its ends, the shared part is
        dropped; a line that would mostly share them, or a side branch of three edges or fewer between two rivers
-       (the two arms round one hex), is left out. Two extra points near the ends of each edge keep the editor's
-       smoothing on the edge, rounding only the corners;
+       (the two arms round one hex), is left out. How closely it keeps to the edges is its freedom (see swayed).
+       A stream that ends on a river meets that river's drawn line;
      - real: the real course, simplified to a twentieth of a hex;
      - a river that rises on the map narrows at its source.
      Returns { rivers: [{ pts: [[x, y]], size, taperStart, taperEnd, type, name }], counts: {kind: rivers},
@@ -324,6 +383,7 @@
      exactly these rivers (rivers is then empty) }. */
   function riversPlan(doc, rec, o = {}) {
     const mode = o.mode || 'edges', only = o.only || 'all', sizes = Object.assign({}, SIZES, o.sizes);
+    const freedom = Math.max(0, Math.min(1, o.freedom ?? FREEDOM));
     const S = doc.hexSize, across = S * SQ3, W = doc.width, H = doc.height;
     const onMap = (p) => clip(p, 0, 0, W, H).reduce((s, q) => s + length(q), 0);
     let L = rec.lines.map((l) => ({ type: l.t, name: l.n || '', p: Float32Array.from(l.p), size: sizes[sizeKey(l.t)] || 0 }))
@@ -369,14 +429,12 @@
         if (path.length < 2) continue;
         if (a0 >= 0 && b0 >= 0 && path.length - 1 <= 3) continue; // two arms round one hex
         for (let i = 1; i < path.length; i++) usedEdge.add(ek(path[i - 1], path[i]));
-        placed.push({ p, path });
-        const pts = [], at = (c) => [G.xy[c * 2], G.xy[c * 2 + 1]], r2 = (v) => +v.toFixed(2);
-        pts.push(at(path[0]).map(r2));
-        for (let i = 1; i < path.length; i++) {
-          const [ax, ay] = at(path[i - 1]), [bx, by] = at(path[i]);
-          for (const t of [0.2, 0.8]) pts.push([r2(ax + (bx - ax) * t), r2(ay + (by - ay) * t)]);
-          pts.push([r2(bx), r2(by)]);
-        }
+        const corners = path.map((c) => [G.xy[c * 2], G.xy[c * 2 + 1]]);
+        // an end on a river already placed meets that river's drawn line, wherever its freedom has taken it
+        const meet = (c) => { for (const r of placed) if (r.corners.has(c)) return nearestOnDense(r.dense, G.xy[c * 2], G.xy[c * 2 + 1]); return null; };
+        const centreOf = (x, y) => Hex.center(...Hex.fromPixel(x, y, doc), doc);
+        const pts = swayed(corners, p, freedom, S, meet(path[0]), meet(path[path.length - 1]), centreOf).map(([x, y]) => [+x.toFixed(2), +y.toFixed(2)]);
+        placed.push({ p, path, corners: new Set(path), dense: MM.smoothPath(pts, S * 0.06) });
         rivers.push({ pts, size: l.size, taperStart: a0 < 0 && source(l, p[0], p[1]), taperEnd: false, type: l.type, name: l.name });
       }
     }
@@ -405,5 +463,5 @@
     for (const r of plan.rivers) doc.rivers.push({ id: MM.uid(), pts: r.pts.map((q) => q.slice()), size: r.size, taperStart: r.taperStart, taperEnd: r.taperEnd });
   }
 
-  MM.ImportLines = { WATER, SIZES, RANK, readLines, linesRecord, countKinds, riversPlan, applyRivers, join, simplify, clip, length };
+  MM.ImportLines = { WATER, SIZES, RANK, FREEDOM, readLines, linesRecord, countKinds, riversPlan, applyRivers, join, simplify, clip, length };
 })();

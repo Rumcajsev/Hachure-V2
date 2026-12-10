@@ -182,9 +182,17 @@ The same three stages, in `js/import-lines.js` (no DOM, runs in Node). Roads com
    * **Along hex edges** (the default): each river takes the run of hex edges closest to it, the cheapest path over
      the hex corners, where an edge costs more the further it strays from the real river. At worst a corner lies
      about half a hex from the real river. Bigger rivers go first; a stream that flows into a river ends on that
-     river's own corners, and edges it would share with it at its ends are dropped. The editor smooths river lines,
-     which turned the zigzag into a wave, so each edge gets two extra points near its ends: the river stays on the
-     edge and only the corners are rounded.
+     river's own corners, and edges it would share with it at its ends are dropped.
+   * **Freedom** (a slider, saved with the lines as `doc.lines.freedom`, 50% by default; it previews live while
+     dragging and one drag is one undo step): how freely a river may leave its edges. What says which border a river
+     is on is that it touches the middle of that edge, not the corners, so at 0% it sits exactly on the edges (two
+     extra points near the ends of each edge keep the editor's smoothing from turning the zigzag into a wave) and
+     higher up each river gets one point per edge that may slide along its edge within the middle half and lean up to
+     0.12 hex radii toward the real river. Forty passes pull each point toward the middle of its neighbours and the
+     real river, so a staircase of edges straightens out (a line through the exact edge middles kept the staircase),
+     and the corners are cut toward the line between the points. No point comes nearer a hex centre than 0.68 hex
+     radii (where a river wraps round a hex). A stream that ends on a river meets that river's drawn line (within
+     0.03 hex). Nearest approach to a hex centre on Wavre, Ligny, Namur, Waterloo: 0.87 at 0%, 0.72 at 50%, 0.67 at 100%.
    * **As they are**: the real course, simplified to a twentieth of a hex.
    * Lines with less than half a hex on the map are left out, and so is a line running beside a bigger one (Namur's
      canalised Sambre beside the Sambre), and in hex-edge mode a side branch of three edges or fewer between two
@@ -193,8 +201,8 @@ The same three stages, in `js/import-lines.js` (no DOM, runs in Node). Roads com
      of a hex of one already drawn is skipped). One undo step. Bridges appear where roads cross, as before.
 
 Panel, under Rivers & roads: *Read into lines*, then *Preview* (the rivers it would draw at their width; in Replace
-mode the rivers it would remove dashed red; the hover gives a river's name, kind and width), *Course*, a width per
-kind on the map, *Apply to* and *Apply rivers*.
+mode the rivers it would remove dashed red; the hover gives a river's name, kind and width), *Course*, *Freedom*,
+a width per kind on the map, *Apply to* and *Apply rivers*.
 
 Results at 450 m a hex: Wavre, the Dyle along 16 edges; Ligny, the Ligne along 26 plus two brooks; Namur, the Meuse
 and Sambre plus the Houyoux; Waterloo, one stream (la Légère Eau). A 10 km map round Wavre (1500 m a hex): 18 rivers

@@ -490,7 +490,7 @@
     cover: { prop: 'landCover', layer: 'byHex', label: 'Land cover', what: 'land cover', read: (d, g) => I().readCover(d, g), record: (d, r) => I().coverRecord(d, r) },
     elev: { prop: 'heights', layer: 'elevHex', label: 'Elevation', what: 'heights', read: (d, g) => I().readHeights(d, g),
       record: (d, r, old) => Object.assign(I().heightsRecord(d, r), { step: old ? old.step : null }) }, // keeps a chosen step
-    osm: { prop: 'lines', layer: 'rivers', label: 'Rivers & roads', what: 'rivers', readLabel: 'Read into lines', read: (d, g) => IL().readLines(d, g), record: (d, r) => IL().linesRecord(d, r) },
+    osm: { prop: 'lines', layer: 'rivers', label: 'Rivers & roads', what: 'rivers', readLabel: 'Read into lines', read: (d, g) => IL().readLines(d, g), record: (d, r, old) => IL().linesRecord(d, r, old ? old.freedom : null) }, // keeps a chosen freedom
   };
   const midState = { cover: { reading: null, err: '' }, elev: { reading: null, err: '' }, osm: { reading: null, err: '' } };
   // the error line, the Read button and the hint under it
@@ -738,12 +738,13 @@
   // the widths offered per kind, in hexes: the hand-made maps' brooks and rivers, then the editor's sizes
   const WIDTHS = [[0, 'Leave out'], [0.04, '0.04 hex'], [0.06, '0.06 hex (brook)'], [0.1, '0.1 hex'], [0.15, '0.15 hex (river)'], [0.22, '0.22 hex'], [0.3, '0.3 hex'], [0.55, '0.55 hex'], [1.1, '1.1 hex']];
   const riverSizes = () => Object.assign({}, IL().SIZES, layers.rivers.sizes);
+  const riverFreedom = (doc) => (doc.lines && doc.lines.freedom != null ? doc.lines.freedom : IL().FREEDOM);
   // what the rule would do; kept until the map, the lines or a setting change (the hover asks on every move)
   let riverMemo = null;
   function riverPlan(doc) {
-    const L = layers.rivers, key = [dataRev, L.mode, L.only, JSON.stringify(riverSizes()), doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
+    const L = layers.rivers, freedom = riverFreedom(doc), key = [dataRev, L.mode, L.only, freedom, JSON.stringify(riverSizes()), doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
     if (!riverMemo || riverMemo.rec !== doc.lines || riverMemo.key !== key) {
-      const plan = IL().riversPlan(doc, doc.lines, { mode: L.mode, only: L.only, sizes: riverSizes() });
+      const plan = IL().riversPlan(doc, doc.lines, { mode: L.mode, only: L.only, sizes: riverSizes(), freedom });
       // smoothed as the editor draws them, for the preview and the hover
       for (const r of plan.rivers) r.dense = MM.smoothPath(r.pts, doc.hexSize * 0.06);
       riverMemo = { rec: doc.lines, key, plan };
@@ -773,6 +774,24 @@
     for (const [k, t] of [['edges', 'Along hex edges'], ['real', 'As they are']]) mode.append(el('option', { value: k, textContent: t, selected: L.mode === k }));
     box.append(row('Course', mode));
     box.lastChild.title = 'Along hex edges: each river follows the run of hex edges closest to it, so it is clear which hexes it runs between. As they are: the real course, lightly simplified.';
+    /* Freedom: how freely a river along hex edges may leave them. Dragging previews live; the whole drag is one undo
+       step, and the value is saved with the lines (like metres per level with the heights). */
+    let refresh = () => {};
+    if (L.mode === 'edges') {
+      const out = el('span', { className: 'val' }), show = () => { out.textContent = `${Math.round(riverFreedom(doc) * 100)}%`; };
+      let dragging = false;
+      const slider = el('input', { type: 'range', min: 0, max: 100, step: 5, value: Math.round(riverFreedom(doc) * 100) }, {
+        input: (e) => {
+          if (!dragging) { api.snapshot(); dragging = true; }
+          lr.freedom = +e.target.value / 100;
+          dataRev++; show(); refresh(); api.drawView();
+        },
+        change: () => { dragging = false; api.dropSnapshotIfUnchanged(); api.saveSoon(); build(); },
+      });
+      box.append(row('Freedom', [slider, out]));
+      box.lastChild.title = '0%: exactly on the hex edges. Higher: the corners are cut and each river may touch its border edges anywhere in their middle half, leaning toward the real river, so a staircase of edges straightens out. It always stays on the same borders.';
+      show();
+    }
     // a width per kind on this map
     const c = IL().countKinds(lr), sizes = riverSizes();
     for (const k of ['river', 'canal', 'stream', 'ditch']) {
@@ -785,16 +804,22 @@
     const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
     for (const [k, t] of [['all', 'Replace the map\'s rivers'], ['new', 'Only add rivers not drawn yet']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
     box.append(row('Apply to', only));
-    const p = riverPlan(doc), kinds = IL().WATER.filter((k) => p.counts[k]).map((k) => kindCount(k, p.counts[k])).join(', ');
-    const notes = [p.same ? `The map already has these rivers (${kinds}).` : p.rivers.length ? `It would draw ${kinds}.` : 'It would draw no rivers.'];
-    if (p.replaced) notes.push(`It replaces the ${plural(p.replaced, 'river', 'rivers')} on the map now (outlined in red).`);
-    if (p.skipped) notes.push(p.skipped === 1 ? '1 river is already drawn and is left as it is.' : `${p.skipped} rivers are already drawn and are left as they are.`);
-    notes.push('Short side branches and canals running beside their river are left out. Bridges appear where roads cross.');
-    box.append(el('p', { className: 'help', textContent: notes.join(' ') }));
-    const ab = el('div', { className: 'btnrow' });
-    ab.append(el('button', { type: 'button', className: 'primary', disabled: !p.rivers.length && !p.replaced, textContent: p.rivers.length ? `Apply rivers (${p.rivers.length})` : p.replaced ? 'Remove rivers' : p.same ? 'Rivers already match' : 'No rivers to add',
-      title: 'Draw the rivers on the map: one undo step' }, { click: applyRiversNow }));
-    box.append(ab);
+    // what it would do, and the Apply button; while the Freedom slider drags only these follow (rebuilding the panel would drop the drag)
+    const note = el('p', { className: 'help' }), ab = el('div', { className: 'btnrow' });
+    const apply = el('button', { type: 'button', className: 'primary', title: 'Draw the rivers on the map: one undo step' }, { click: applyRiversNow });
+    refresh = () => {
+      const p = riverPlan(doc), kinds = IL().WATER.filter((k) => p.counts[k]).map((k) => kindCount(k, p.counts[k])).join(', ');
+      const notes = [p.same ? `The map already has these rivers (${kinds}).` : p.rivers.length ? `It would draw ${kinds}.` : 'It would draw no rivers.'];
+      if (p.replaced) notes.push(`It replaces the ${plural(p.replaced, 'river', 'rivers')} on the map now (outlined in red).`);
+      if (p.skipped) notes.push(p.skipped === 1 ? '1 river is already drawn and is left as it is.' : `${p.skipped} rivers are already drawn and are left as they are.`);
+      notes.push('Short side branches and canals running beside their river are left out. Bridges appear where roads cross.');
+      note.textContent = notes.join(' ');
+      apply.disabled = !p.rivers.length && !p.replaced;
+      apply.textContent = p.rivers.length ? `Apply rivers (${p.rivers.length})` : p.replaced ? 'Remove rivers' : p.same ? 'Rivers already match' : 'No rivers to add';
+    };
+    refresh();
+    ab.append(apply);
+    box.append(note, ab);
   }
   function applyRiversNow() {
     const doc = api.doc();
