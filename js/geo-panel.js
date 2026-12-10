@@ -1,4 +1,4 @@
-/* The Real world section of the Map tab: where the map lies on the ground (doc.geo, see js/geo.js), and the check
+/* The World tab: where the map lies on the ground (doc.geo, see js/geo.js), and the check
    layers that draw fetched data raw over the map. Check layers are drawn on the view canvas only, like the trace
    image: never rendered into the map, never exported.
    app.js calls init() once with its helpers, build() whenever the doc changes, and draw() from drawView(). */
@@ -23,13 +23,126 @@
   let mphNew = 450; // metres per hex for a map that has no location yet
   let results = null, searching = false, searchErr = '';
 
-  /* ---------- panel ---------- */
+  /* ---------- panel: the World tab, one folding card per task ---------- */
+  /* Only one card is open at a time (opening one closes the other), remembered per browser. Each source's card holds
+     its steps in order: 1 look at the raw data, 2 the middle layer saved with the map, 3 the rule that makes map content. */
+  const OPEN_KEY = 'hexmap-atelier-world-open';
+  let openCard = (() => { try { return localStorage.getItem(OPEN_KEY); } catch (e) { return null; } })() || 'elev';
+  let creditsOpen = false;
+  const setOpen = (id) => { openCard = id; try { localStorage.setItem(OPEN_KEY, id || ''); } catch (e) { /* private mode */ } };
+
   function build() {
     if (!api) return;
-    const { el, row } = api, doc = api.doc(), box = document.querySelector('#geoForm');
+    const { el } = api, doc = api.doc(), box = document.querySelector('#geoForm');
     box.innerHTML = '';
     dataRev++; // the doc may have changed under the check layers (undo, a loaded map)
     for (const k in DATA) state[k].statusEl = null;
+    const g = located();
+    card(box, 'where', 'Location', g ? whereSummary(doc) : 'not placed yet', null, whereRows, !g);
+    if (g) {
+      card(box, 'elev', 'Elevation → levels', elevSummary(doc), ['elev', 'elevHex'], (b) => dataLayerRows(b, 'elev'));
+      card(box, 'cover', 'Land cover → terrain', coverSummary(doc), ['cover', 'byHex'], (b) => dataLayerRows(b, 'cover'));
+      card(box, 'osm', 'Rivers & roads → rivers', riverSummary(doc), ['osm', 'rivers'], (b) => dataLayerRows(b, 'osm'));
+      card(box, 'ref', 'Reference', refSummary(), ['base', 'places'], refRows);
+      // where the data comes from, folded away
+      const cr = el('details', { className: 'credits', open: creditsOpen });
+      cr.addEventListener('toggle', () => { creditsOpen = cr.open; });
+      cr.append(el('summary', { textContent: 'Sources and credits' }));
+      cr.append(el('p', { className: 'help', textContent: 'Base map tiles © ' + MM.Sources.baseMaps[layers.base.style].credit + '.' }));
+      for (const name in DATA) cr.append(el('p', { className: 'help', textContent: typeof DATA[name].credit === 'function' ? DATA[name].credit() : DATA[name].credit }));
+      box.append(cr);
+    } else {
+      box.append(el('p', { className: 'help worldNote', textContent: 'Once the map is placed, real heights, land cover and rivers can be read in and turned into levels, terrain and rivers.' }));
+    }
+    for (const name in DATA) ensure(name); // a layer that is on fetches its data even while its card is closed
+  }
+
+  /* One card: a header with an eye (shows or hides the card's layers on the map), its title and, while closed, a
+     short summary; fill(body) fills it while open. */
+  function card(box, id, title, summary, keys, fill, forceOpen) {
+    const { el } = api, open = !!forceOpen || openCard === id;
+    const d = el('details', { className: 'card', open });
+    const s = el('summary');
+    if (keys) s.append(eye(keys.some((k) => layers[k].on), () => toggleCard(keys), 'this card\'s layers'));
+    s.append(el('span', { className: 'cardTitle', textContent: title }), el('span', { className: 'cardSum', textContent: open ? '' : summary, title: open ? '' : summary }));
+    d.append(s);
+    // opening a card closes the one open before; the toggle event also fires for the card built open, so only a change counts
+    d.addEventListener('toggle', () => {
+      if (d.open && openCard !== id) { setOpen(id); build(); }
+      else if (!d.open && openCard === id && !forceOpen) { setOpen(null); build(); }
+    });
+    if (open) {
+      const body = el('div', { className: 'cardBody' });
+      fill(body);
+      d.append(body);
+    }
+    box.append(d);
+  }
+  // a numbered step inside a card; returns the box its rows go into
+  function step(box, n, title) {
+    const { el } = api, s = el('div', { className: 'step' }), h = el('div', { className: 'stepHead' });
+    h.append(el('span', { className: 'num', textContent: n }), el('span', { textContent: title }));
+    s.append(h);
+    box.append(s);
+    return s;
+  }
+  // an eye button: shows or hides something on the map (inside a card header it must not fold the card)
+  const EYE = '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg>';
+  const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><path d="M4 20L20 4"/></svg>';
+  function eye(on, click, what) {
+    const t = (on ? 'Hide ' : 'Show ') + what + (on ? ' from the map' : ' on the map');
+    const b = api.el('button', { type: 'button', className: 'eye' + (on ? ' on' : ''), title: t, innerHTML: on ? EYE : EYE_OFF });
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-label', t);
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); click(); });
+    return b;
+  }
+  /* A card's header eye: hides every layer of the card that is on, and brings the same ones back next time
+     (the raw layer if there is nothing to bring back). */
+  const cardHidden = {};
+  function toggleCard(keys) {
+    const on = keys.filter((k) => layers[k].on);
+    if (on.length) { cardHidden[keys[0]] = on; for (const k of on) setLayer(k, false); }
+    else for (const k of cardHidden[keys[0]] || [keys[0]]) setLayer(k, true);
+    saveLayers(); build(); api.drawView();
+  }
+  function setLayer(k, on) {
+    layers[k].on = on;
+    if (DATA[k] && !on) free(k); // a switched-off data layer lets go of its data, as with its own eye
+  }
+
+  // what a closed card says about itself
+  function whereSummary(doc) {
+    const [lat, lon] = Geo.centre(doc);
+    return `${lat.toFixed(3)}, ${lon.toFixed(3)} · ${Math.round(Geo.metresPerHex(doc))} m/hex`;
+  }
+  function elevSummary(doc) {
+    const hd = doc.heights;
+    if (!hd) return 'not read yet';
+    if (I().stale(doc, hd)) return 'read again';
+    const n = levelPlan(doc).changes.length;
+    return n ? `${n} to change` : 'levels match';
+  }
+  function coverSummary(doc) {
+    const lc = doc.landCover;
+    if (!lc) return 'not read yet';
+    if (I().stale(doc, lc)) return 'read again';
+    const n = I().terrainPlan(doc, lc, layers.byHex.only).changes.length;
+    return n ? `${n} to change` : 'terrain matches';
+  }
+  function riverSummary(doc) {
+    const lr = doc.lines;
+    if (!lr) return 'not read yet';
+    if (I().stale(doc, lr)) return 'read again';
+    if (!lr.lines.length) return 'no rivers read';
+    const p = riverPlan(doc);
+    return p.same ? 'rivers match' : p.rivers.length ? `${p.rivers.length} to draw` : p.replaced ? `${p.replaced} to remove` : 'nothing to draw';
+  }
+  const refSummary = () => [layers.base.on && 'base map', layers.places.on && 'settlements'].filter(Boolean).join(', ') || 'off';
+
+  // Location: where the map lies on the ground
+  function whereRows(box) {
+    const { el, row } = api, doc = api.doc();
     const g = located() ? doc.geo : null;
     if (g) {
       const [lat, lon] = Geo.centre(doc), [gw, gh] = Geo.groundSize(doc);
@@ -105,22 +218,25 @@
       click: () => { api.snapshot(); delete doc.geo; geoChanged(); },
     }));
     box.append(br);
+  }
 
-    // check layers
-    box.append(el('h4', { textContent: 'Check layers' }));
-    box.append(el('p', { className: 'help', textContent: 'Raw data drawn over the map to check it. Only shown while editing, never exported.' }));
+  // Reference: layers only to look at, not turned into the map
+  function refRows(box) {
+    const { el, row } = api;
     layerRows(box, 'base', 'Base map');
     const bm = el('select', {}, { change: (e) => { layers.base.style = e.target.value; saveLayers(); build(); api.drawView(); } });
     for (const [k, b] of Object.entries(MM.Sources.baseMaps)) bm.append(el('option', { value: k, textContent: b.label, selected: k === layers.base.style }));
-    box.append(row('Map', bm));
-    box.append(el('p', { className: 'help', textContent: 'Base map tiles © ' + MM.Sources.baseMaps[layers.base.style].credit + '.' }));
-    for (const name in DATA) dataLayerRows(box, name);
+    box.append(row('Style', bm));
+    dataLayerRows(box, 'places');
+    box.append(el('p', { className: 'help', textContent: 'Drawn over the map to check it. Only shown while editing, never exported.' }));
   }
 
-  // a fetched data layer's rows: Show, Opacity, its status, Try again after an error, its legend, its credit
-  function dataLayerRows(box, name) {
+  /* A fetched data layer's rows: its eye and opacity, its own controls, its status, Try again after an error, its
+     legend. A layer with a middle layer (D.after) gets them as step 1 of its card, with steps 2 and 3 after it. */
+  function dataLayerRows(cardBody, name) {
     const { el } = api, D = DATA[name], st = state[name];
-    layerRows(box, name, D.label, () => { if (!layers[name].on) free(name); ensure(name); build(); });
+    const box = D.after ? step(cardBody, 1, 'Look at the raw data') : cardBody;
+    layerRows(box, name, D.label, () => { if (!layers[name].on) free(name); });
     if (D.controls) D.controls(box);
     if (layers[name].on) {
       st.statusEl = el('p', { className: 'help' + (st.err ? ' warn' : '') });
@@ -133,20 +249,21 @@
       }
       if (st.grid && D.legend && st.key === layerKey(name)) box.append(D.legend(st.grid));
     }
-    box.append(el('p', { className: 'help', textContent: typeof D.credit === 'function' ? D.credit() : D.credit }));
-    ensure(name);
-    if (D.after) D.after(box);
+    if (D.after) D.after(cardBody);
   }
 
-  // Show + opacity rows for one check layer; toggled() after the Show box changes
+  // one line for a layer: its eye, its name and, while it shows, its opacity; toggled() after the eye changes it
   function layerRows(box, key, label, toggled) {
-    const { el, row } = api, L = layers[key];
-    box.append(row(label, el('input', { type: 'checkbox', checked: L.on }, { change: (e) => { L.on = e.target.checked; saveLayers(); if (toggled) toggled(); api.drawView(); } })));
-    const out = el('span', { className: 'val', textContent: L.opacity.toFixed(2) });
-    box.append(row('Opacity', [el('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: L.opacity }, {
-      input: (e) => { L.opacity = +e.target.value; out.textContent = L.opacity.toFixed(2); api.drawView(); },
-      change: saveLayers,
-    }), out]));
+    const { el } = api, L = layers[key], r = el('div', { className: 'row layer' });
+    r.append(eye(L.on, () => { L.on = !L.on; saveLayers(); if (toggled) toggled(); build(); api.drawView(); }, label.toLowerCase()), el('span', { textContent: label }));
+    if (L.on) {
+      const op = el('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: L.opacity, title: `Opacity ${Math.round(L.opacity * 100)}%` }, {
+        input: (e) => { L.opacity = +e.target.value; e.target.title = `Opacity ${Math.round(L.opacity * 100)}%`; api.drawView(); },
+        change: saveLayers,
+      });
+      r.append(op);
+    }
+    box.append(r);
   }
 
   // centre the map on (lat, lon); a map placed for the first time gets the base map switched on to check it
@@ -454,18 +571,18 @@
   const terrainColor = (doc, t) => ({ forest: doc.style.forestColors[0], field: doc.style.fieldColor, water: doc.style.waterColor, marsh: doc.style.marshColor }[t] || '#f1ead6'); // clear: pale paper, so it stands apart from field
   const byHexShown = () => layers.byHex.on && api.doc().landCover && !I().stale(api.doc());
 
-  function byHexRows(box) {
+  function byHexRows(card) {
     const { el, row } = api, doc = api.doc(), lc = doc.landCover, L = layers.byHex;
-    box.append(el('h4', { textContent: 'Land cover by hex' }));
+    let box = step(card, 2, 'Land cover by hex');
     const why = lc ? I().stale(doc) : '';
     box.append(el('p', { className: 'help', textContent: lc
       ? `Saved with the map: ${Object.keys(lc.hexes).length} hexes, read ${lc.read} from ${lc.source}.`
-      : 'Each hex\'s main land cover, read from the layer above and saved with the map. Terrain and later steps are made from it.' }));
+      : 'Each hex\'s main land cover, read from step 1 and saved with the map. Terrain and later steps are made from it.' }));
     if (why) box.append(el('p', { className: 'help warn', textContent: 'It no longer fits the map: ' + why + ' Read it again.' }));
     readRows(box, 'cover', 'Find each hex\'s main land cover and save it with the map (one undo step)');
     if (!lc || why) return;
 
-    layerRows(box, 'byHex', 'Show by hex');
+    layerRows(box, 'byHex', 'By hex');
     const view = el('select', {}, { change: (e) => { L.view = e.target.value; saveLayers(); build(); api.drawView(); } });
     for (const [k, t] of [['cover', 'Land cover'], ['terrain', 'Terrain it would give']]) view.append(el('option', { value: k, textContent: t, selected: L.view === k }));
     box.append(row('Show as', view));
@@ -473,7 +590,7 @@
     else box.append(byHexLegend(lc));
 
     // the terrain rule
-    box.append(el('h4', { textContent: 'Make terrain from it' }));
+    box = step(card, 3, 'Make terrain from it');
     box.append(el('p', { className: 'help', textContent: 'Woodland → forest, cropland → field, water → water, wetland → marsh, everything else → clear. Heights stay as they are.' }));
     const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
     for (const [k, t] of [['all', 'All hexes'], ['empty', 'Only hexes with no terrain']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
@@ -499,9 +616,9 @@
     if (ms.err) box.append(el('p', { className: 'help warn', textContent: `Could not read ${M.what} into hexes: ${ms.err}` }));
     const br = el('div', { className: 'btnrow' }), can = ready(name);
     br.append(el('button', { type: 'button', className: rec && !why ? '' : 'primary', disabled: !can || !!ms.reading, textContent: ms.reading ? 'Reading…' : rec ? 'Read again' : M.readLabel || 'Read into hexes',
-      title: can ? title : `Show the ${M.label} layer first: hexes are read from its data` }, { click: () => readMid(name) }));
+      title: can ? title : `Show ${M.label} in step 1 first: hexes are read from its data` }, { click: () => readMid(name) }));
     box.append(br);
-    if (!can && !ms.reading) box.append(el('p', { className: 'help', textContent: rec ? `To read it again, show ${M.label} above.` : `Show ${M.label} above first.` }));
+    if (!can && !ms.reading) box.append(el('p', { className: 'help', textContent: rec ? `To read it again, show ${M.label} in step 1.` : `Show ${M.label} in step 1 first.` }));
   }
   async function readMid(name) {
     const doc = api.doc(), M = MID[name], ms = midState[name];
@@ -625,19 +742,19 @@
   }
   const hexes = (n) => `${n} hex${n === 1 ? '' : 'es'}`;
 
-  function heightRows(box) {
+  function heightRows(card) {
     const { el, row } = api, doc = api.doc(), hd = doc.heights, L = layers.elevHex;
-    box.append(el('h4', { textContent: 'Heights by hex' }));
+    let box = step(card, 2, 'Heights by hex');
     const why = hd ? I().stale(doc, hd) : '', [lo, hi] = hd ? I().medianRange(hd) : [0, 0];
     box.append(el('p', { className: 'help', textContent: hd
       ? `Saved with the map: ${Object.keys(hd.hexes).length} hexes, read ${hd.read}. Hex heights ${Math.round(lo)}–${Math.round(hi)} m.`
-      : 'Each hex\'s height (the middle of its samples) and how steep it is inside, read from the layer above and saved with the map. Levels are made from it.' }));
+      : 'Each hex\'s height (the middle of its samples) and how steep it is inside, read from step 1 and saved with the map. Levels are made from it.' }));
     if (why) box.append(el('p', { className: 'help warn', textContent: 'It no longer fits the map: ' + why + ' Read it again.' }));
     readRows(box, 'elev', 'Find each hex\'s height and save it with the map (one undo step)');
     if (!hd || why) return;
 
-    layerRows(box, 'elevHex', 'Show by hex');
-    box.append(el('h4', { textContent: 'Make levels from it' }));
+    layerRows(box, 'elevHex', 'By hex');
+    box = step(card, 3, 'Make levels from it');
     box.append(el('p', { className: 'help', textContent: 'Level 0 starts at this map\'s lowest ground, and each level adds the same height. Terrain stays as it is.' }));
     /* Metres per level: a slider from the smallest step that keeps the map within the style's levels up to a few
        times the automatic one (half metres on flat maps). Dragging previews live; the whole drag is one undo step. */
@@ -753,22 +870,22 @@
   }
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-  function riverRows(box) {
+  function riverRows(card) {
     const { el, row } = api, doc = api.doc(), lr = doc.lines, L = layers.rivers;
-    box.append(el('h4', { textContent: 'River lines' }));
+    let box = step(card, 2, 'River lines');
     const why = lr ? I().stale(doc, lr) : '';
     if (lr) {
       const c = IL().countKinds(lr), list = IL().WATER.filter((k) => c[k]).map((k) => kindCount(k, c[k])).join(', ');
       box.append(el('p', { className: 'help', textContent: `Saved with the map: ${plural(lr.lines.length, 'line', 'lines')}${list ? ` (${list})` : ''}, read ${lr.read} from OpenStreetMap data of ${lr.osm || 'unknown date'}.` }));
     } else {
-      box.append(el('p', { className: 'help', textContent: 'The rivers and streams above, joined into whole lines and saved with the map. Rivers are made from them.' }));
+      box.append(el('p', { className: 'help', textContent: 'The rivers and streams of step 1, joined into whole lines and saved with the map. Rivers are made from them.' }));
     }
     if (why) box.append(el('p', { className: 'help warn', textContent: 'They no longer fit the map: ' + why + ' Read them again.' }));
     readRows(box, 'osm', 'Join the water lines into whole rivers and save them with the map (one undo step)');
     if (!lr || why) return;
-    if (!lr.lines.length) { box.append(el('p', { className: 'help', textContent: 'No rivers or streams were read. Choose some water kinds above, then read again.' })); return; }
+    if (!lr.lines.length) { box.append(el('p', { className: 'help', textContent: 'No rivers or streams were read. Choose some water kinds in step 1, then read again.' })); return; }
 
-    box.append(el('h4', { textContent: 'Make rivers from them' }));
+    box = step(card, 3, 'Make rivers from them');
     layerRows(box, 'rivers', 'Preview');
     const mode = el('select', {}, { change: (e) => { L.mode = e.target.value; saveLayers(); build(); api.drawView(); } });
     for (const [k, t] of [['edges', 'Along hex edges'], ['real', 'As they are']]) mode.append(el('option', { value: k, textContent: t, selected: L.mode === k }));
@@ -973,7 +1090,7 @@
   let touchTimer = null;
   function touched() {
     dataRev++;
-    if (!api || !(api.doc().landCover || api.doc().heights)) return;
+    if (!api || !(api.doc().landCover || api.doc().heights || api.doc().lines)) return;
     clearTimeout(touchTimer);
     touchTimer = setTimeout(build, 300);
   }

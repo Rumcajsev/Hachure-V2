@@ -40,7 +40,15 @@ Load a scan or screenshot of a real or historical map under *Trace image* on the
 * The placement is saved with the map and can be undone. The image file is kept in the browser. **Save** asks whether to include the image in the `.json`. If you leave it out and open the map in another browser, the panel asks you to pick the file again and keeps its placement.
 
 ## Real world
-*Real world* on the *Map* tab places the map on real ground, north up. The easiest way is **Pick on world map…**:
+The *World* tab holds everything that comes from real ground; the *Map* tab keeps the sheet itself (paper, grid, trace image).
+It is a column of folding cards, and only one is open at a time: opening a card closes the one before.
+* *Location* places the map on real ground (below). Until the map is placed, it is the only card.
+* *Elevation → levels*, *Land cover → terrain* and *Rivers & roads → rivers* each hold one source in three numbered steps: **1** look at the raw data, **2** read it into hexes or lines (saved with the map), **3** the rule that makes levels, terrain or rivers from it, with a preview and **Apply**.
+* *Reference* holds layers that are only for looking: the base map and settlements.
+* A closed card says where it stands (*59 to change*, *not read yet*). The eye on a card's header hides all its layers at once and brings the same ones back; the eye on a layer's own line shows or hides just that layer, with its opacity beside it.
+* The credits for all sources are under *Sources and credits* at the bottom.
+
+*Location* places the map on real ground, north up. The easiest way is **Pick on world map…**:
 * A world map opens with your map's frame in the middle: the paper's shape with its hex grid.
 * Drag to move the world under the frame, and scroll to zoom.
 * Zooming sets the scale. The frame label and the line below the map show how much ground one hex covers (*1 hex = 450 m*), how many km the whole map covers, and the centre.

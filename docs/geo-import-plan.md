@@ -14,7 +14,7 @@ Plain JS that works in the browser and in Node, like `js/styles.js` does for `ma
 |---|---|
 | `js/geo.js` | Pure maths: local projection (lat/lon ⇄ map units), Web Mercator tile maths, bounding boxes, Terrarium decoding, grid resampling. No DOM. |
 | `js/sources.js` | Fetching: tile fetch queue (6 at a time, retry, progress, cancel), Nominatim search. Image decoding is passed in (a canvas in the browser, anything in Node). |
-| `js/geo-panel.js` | The *Real world* section on the Map tab and the check-layer drawing. `app.js` only gets a few hooks: build the panel, draw the layers in `drawView`, show the value under the cursor. |
+| `js/geo-panel.js` | The *World* tab (one folding card per source: look → saved by hex → rule) and the check-layer drawing. `app.js` only gets a few hooks: build the panel, draw the layers in `drawView`, show the value under the cursor. |
 
 Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects; land cover is done, see step 5), `js/import-lines.js` (OSM lines → rivers, step 7), `maps/geonames.js` (the one-time GeoNames extract).
 

@@ -158,3 +158,33 @@ dialog#geoPickDialog h2 { margin: 0 0 4px; font: 700 17px "Zilla Slab", Georgia,
 .chips.osmKinds button.active .sw.line { box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
 button.small { padding: 2px 8px; font-size: 11.5px; }
 button.small.active { background: var(--accent); color: #1d1c1a; border-color: var(--accent); }
+/* World tab: one folding card per task, numbered steps inside */
+#geoForm { padding: 8px 10px 14px; }
+#geoForm details.card { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; margin: 0 0 6px; }
+#geoForm details.card > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 7px; padding: 7px 9px; min-height: 34px; }
+#geoForm details.card > summary::-webkit-details-marker { display: none; }
+#geoForm details.card > summary::after { content: '›'; color: var(--muted); font-size: 15px; line-height: 1; transition: transform .15s; }
+#geoForm details.card[open] > summary::after { transform: rotate(90deg); }
+#geoForm details.card > summary:hover { background: #36342f; border-radius: 7px; }
+#geoForm details.card[open] > summary { border-bottom: 1px solid var(--line); border-radius: 7px 7px 0 0; }
+#geoForm details.card[open] .cardTitle { color: var(--accent); }
+.cardTitle { font-weight: 600; white-space: nowrap; }
+.cardSum { flex: 1; min-width: 0; text-align: right; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cardBody { padding: 2px 10px 10px; }
+.step { position: relative; padding-left: 24px; margin-top: 10px; }
+.stepHead { display: flex; align-items: center; gap: 7px; margin-left: -24px; font-weight: 600; color: #c7c1b2; }
+.stepHead .num { width: 17px; height: 17px; flex: none; border-radius: 50%; background: rgba(201,167,90,.18); color: var(--accent); font-size: 11px; display: grid; place-items: center; }
+button.eye { width: 24px; height: 22px; padding: 0; flex: none; display: inline-grid; place-items: center; background: none; border-color: transparent; color: var(--muted); }
+button.eye:hover { border-color: var(--line); background: #36342f; }
+button.eye.on { color: var(--accent); }
+button.eye svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.row.layer { justify-content: flex-start; gap: 6px; }
+.row.layer > span { flex: 1; color: #c7c1b2; }
+#panel .row.layer input[type=range] { width: 96px; }
+#panel .step input[type=range] { width: 84px; }
+.step .row .val { width: 38px; }
+.cardBody select { max-width: 150px; text-overflow: ellipsis; }
+details.credits { margin-top: 10px; }
+details.credits > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+details.credits > summary:hover { color: var(--text); }
+.worldNote { margin: 4px 2px; }
