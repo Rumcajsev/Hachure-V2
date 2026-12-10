@@ -9,13 +9,14 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null }, byHex: { on: false, opacity: 0.7, view: 'cover', only: 'all' }, elevHex: { on: false, opacity: 0.7, only: 'all' } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null }, byHex: { on: false, opacity: 0.7, view: 'cover', only: 'all' }, elevHex: { on: false, opacity: 0.7, only: 'all' }, rivers: { on: false, opacity: 0.9, mode: 'edges', only: 'all', sizes: {} } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
   delete layers.osm.source; // there used to be a choice of source (Overpass); OpenFreeMap is the only one now
   if (!Array.isArray(layers.osm.kinds)) layers.osm.kinds = null; // null: chosen by the scale
-  for (const k of ['base', 'elev', 'cover', 'osm', 'places', 'byHex', 'elevHex']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
+  for (const k of ['base', 'elev', 'cover', 'osm', 'places', 'byHex', 'elevHex', 'rivers']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
+  if (!layers.rivers.sizes || typeof layers.rivers.sizes !== 'object') layers.rivers.sizes = {};
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
@@ -196,6 +197,7 @@
       },
       hover: (g, x, y, v) => osmHover(g, x, y, v),
       legend: (g) => osmLegend(g),
+      after: (box) => riverRows(box),
       credit: 'Rivers and roads: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors (ODbL).',
     },
     places: {
@@ -488,14 +490,15 @@
     cover: { prop: 'landCover', layer: 'byHex', label: 'Land cover', what: 'land cover', read: (d, g) => I().readCover(d, g), record: (d, r) => I().coverRecord(d, r) },
     elev: { prop: 'heights', layer: 'elevHex', label: 'Elevation', what: 'heights', read: (d, g) => I().readHeights(d, g),
       record: (d, r, old) => Object.assign(I().heightsRecord(d, r), { step: old ? old.step : null }) }, // keeps a chosen step
+    osm: { prop: 'lines', layer: 'rivers', label: 'Rivers & roads', what: 'rivers', readLabel: 'Read into lines', read: (d, g) => IL().readLines(d, g), record: (d, r) => IL().linesRecord(d, r) },
   };
-  const midState = { cover: { reading: null, err: '' }, elev: { reading: null, err: '' } };
+  const midState = { cover: { reading: null, err: '' }, elev: { reading: null, err: '' }, osm: { reading: null, err: '' } };
   // the error line, the Read button and the hint under it
   function readRows(box, name, title) {
     const { el } = api, M = MID[name], ms = midState[name], rec = api.doc()[M.prop], why = rec ? I().stale(api.doc(), rec) : '';
     if (ms.err) box.append(el('p', { className: 'help warn', textContent: `Could not read ${M.what} into hexes: ${ms.err}` }));
     const br = el('div', { className: 'btnrow' }), can = ready(name);
-    br.append(el('button', { type: 'button', className: rec && !why ? '' : 'primary', disabled: !can || !!ms.reading, textContent: ms.reading ? 'Reading…' : rec ? 'Read again' : 'Read into hexes',
+    br.append(el('button', { type: 'button', className: rec && !why ? '' : 'primary', disabled: !can || !!ms.reading, textContent: ms.reading ? 'Reading…' : rec ? 'Read again' : M.readLabel || 'Read into hexes',
       title: can ? title : `Show the ${M.label} layer first: hexes are read from its data` }, { click: () => readMid(name) }));
     box.append(br);
     if (!can && !ms.reading) box.append(el('p', { className: 'help', textContent: rec ? `To read it again, show ${M.label} above.` : `Show ${M.label} above first.` }));
@@ -725,6 +728,116 @@
       e === undefined ? `Keeps its level ${cur} (only hexes with no elevation)` : e === cur ? `Level ${e}, as now` : `Level ${e} (now ${cur})`];
   }
 
+  /* ---------- rivers: OSM lines saved with the map, then made into rivers (see js/import-lines.js) ---------- */
+  const IL = () => MM.ImportLines;
+  const riversShown = () => layers.rivers.on && api.doc().lines && !I().stale(api.doc(), api.doc().lines);
+  const KIND_LABEL = { river: 'River', canal: 'Canal', stream: 'Stream', ditch: 'Ditch & drain', drain: 'Drain' };
+  const KIND_PLURAL = { river: ['river', 'rivers'], canal: ['canal', 'canals'], stream: ['stream', 'streams'], ditch: ['ditch', 'ditches'], drain: ['drain', 'drains'] };
+  const kindCount = (k, n) => `${n} ${KIND_PLURAL[k][n === 1 ? 0 : 1]}`;
+  const SQ3 = Math.sqrt(3);
+  // the widths offered per kind, in hexes: the hand-made maps' brooks and rivers, then the editor's sizes
+  const WIDTHS = [[0, 'Leave out'], [0.04, '0.04 hex'], [0.06, '0.06 hex (brook)'], [0.1, '0.1 hex'], [0.15, '0.15 hex (river)'], [0.22, '0.22 hex'], [0.3, '0.3 hex'], [0.55, '0.55 hex'], [1.1, '1.1 hex']];
+  const riverSizes = () => Object.assign({}, IL().SIZES, layers.rivers.sizes);
+  // what the rule would do; kept until the map, the lines or a setting change (the hover asks on every move)
+  let riverMemo = null;
+  function riverPlan(doc) {
+    const L = layers.rivers, key = [dataRev, L.mode, L.only, JSON.stringify(riverSizes()), doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
+    if (!riverMemo || riverMemo.rec !== doc.lines || riverMemo.key !== key) {
+      const plan = IL().riversPlan(doc, doc.lines, { mode: L.mode, only: L.only, sizes: riverSizes() });
+      // smoothed as the editor draws them, for the preview and the hover
+      for (const r of plan.rivers) r.dense = MM.smoothPath(r.pts, doc.hexSize * 0.06);
+      riverMemo = { rec: doc.lines, key, plan };
+    }
+    return riverMemo.plan;
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+  function riverRows(box) {
+    const { el, row } = api, doc = api.doc(), lr = doc.lines, L = layers.rivers;
+    box.append(el('h4', { textContent: 'River lines' }));
+    const why = lr ? I().stale(doc, lr) : '';
+    if (lr) {
+      const c = IL().countKinds(lr), list = IL().WATER.filter((k) => c[k]).map((k) => kindCount(k, c[k])).join(', ');
+      box.append(el('p', { className: 'help', textContent: `Saved with the map: ${plural(lr.lines.length, 'line', 'lines')}${list ? ` (${list})` : ''}, read ${lr.read} from OpenStreetMap data of ${lr.osm || 'unknown date'}.` }));
+    } else {
+      box.append(el('p', { className: 'help', textContent: 'The rivers and streams above, joined into whole lines and saved with the map. Rivers are made from them.' }));
+    }
+    if (why) box.append(el('p', { className: 'help warn', textContent: 'They no longer fit the map: ' + why + ' Read them again.' }));
+    readRows(box, 'osm', 'Join the water lines into whole rivers and save them with the map (one undo step)');
+    if (!lr || why) return;
+    if (!lr.lines.length) { box.append(el('p', { className: 'help', textContent: 'No rivers or streams were read. Choose some water kinds above, then read again.' })); return; }
+
+    box.append(el('h4', { textContent: 'Make rivers from them' }));
+    layerRows(box, 'rivers', 'Preview');
+    const mode = el('select', {}, { change: (e) => { L.mode = e.target.value; saveLayers(); build(); api.drawView(); } });
+    for (const [k, t] of [['edges', 'Along hex edges'], ['real', 'As they are']]) mode.append(el('option', { value: k, textContent: t, selected: L.mode === k }));
+    box.append(row('Course', mode));
+    box.lastChild.title = 'Along hex edges: each river follows the run of hex edges closest to it, so it is clear which hexes it runs between. As they are: the real course, lightly simplified.';
+    // a width per kind on this map
+    const c = IL().countKinds(lr), sizes = riverSizes();
+    for (const k of ['river', 'canal', 'stream', 'ditch']) {
+      if (!c[k] && !(k === 'ditch' && c.drain)) continue;
+      const sel = el('select', {}, { change: (e) => { L.sizes[k] = +e.target.value; saveLayers(); build(); api.drawView(); } });
+      for (const [v, t] of WIDTHS) sel.append(el('option', { value: v, textContent: t, selected: v === sizes[k] }));
+      box.append(row(KIND_LABEL[k], sel));
+      box.lastChild.title = `How wide to draw each ${KIND_LABEL[k].toLowerCase()}, in hexes across`;
+    }
+    const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
+    for (const [k, t] of [['all', 'Replace the map\'s rivers'], ['new', 'Only add rivers not drawn yet']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
+    box.append(row('Apply to', only));
+    const p = riverPlan(doc), kinds = IL().WATER.filter((k) => p.counts[k]).map((k) => kindCount(k, p.counts[k])).join(', ');
+    const notes = [p.same ? `The map already has these rivers (${kinds}).` : p.rivers.length ? `It would draw ${kinds}.` : 'It would draw no rivers.'];
+    if (p.replaced) notes.push(`It replaces the ${plural(p.replaced, 'river', 'rivers')} on the map now (outlined in red).`);
+    if (p.skipped) notes.push(p.skipped === 1 ? '1 river is already drawn and is left as it is.' : `${p.skipped} rivers are already drawn and are left as they are.`);
+    notes.push('Short side branches and canals running beside their river are left out. Bridges appear where roads cross.');
+    box.append(el('p', { className: 'help', textContent: notes.join(' ') }));
+    const ab = el('div', { className: 'btnrow' });
+    ab.append(el('button', { type: 'button', className: 'primary', disabled: !p.rivers.length && !p.replaced, textContent: p.rivers.length ? `Apply rivers (${p.rivers.length})` : p.replaced ? 'Remove rivers' : p.same ? 'Rivers already match' : 'No rivers to add',
+      title: 'Draw the rivers on the map: one undo step' }, { click: applyRiversNow }));
+    box.append(ab);
+  }
+  function applyRiversNow() {
+    const doc = api.doc();
+    if (!doc.lines || I().stale(doc, doc.lines)) return;
+    const plan = riverPlan(doc);
+    if (!plan.rivers.length && !plan.replaced) return;
+    api.snapshot();
+    IL().applyRivers(doc, plan, layers.rivers.only);
+    api.dropSnapshotIfUnchanged();
+    api.changed();
+    build();
+  }
+  // the rivers it would draw, at their width, over the map; in Replace mode the rivers it would remove outlined in red
+  function drawRivers(ctx, doc, v) {
+    const p = riverPlan(doc), S = doc.hexSize, a = ctx.globalAlpha;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    if (p.replaced) {
+      ctx.globalAlpha = 1; ctx.strokeStyle = 'rgba(200,40,30,.9)'; ctx.lineWidth = 3.5 / v.z; ctx.setLineDash([7 / v.z, 5 / v.z]);
+      for (const r of doc.rivers) { if (r.pts.length < 2) continue; ctx.beginPath(); MM.smoothPath(r.pts, S * 0.06).forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.stroke(); }
+      ctx.setLineDash([]); ctx.globalAlpha = a;
+    }
+    for (const r of p.rivers) {
+      const path = new Path2D();
+      r.dense.forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1])));
+      ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = Math.max(r.size * SQ3 * S, 2 / v.z) + 3 / v.z; ctx.stroke(path);
+      ctx.strokeStyle = '#1f5fd1'; ctx.lineWidth = Math.max(r.size * SQ3 * S, 2 / v.z); ctx.stroke(path);
+    }
+  }
+  // the planned river under the cursor: its name, kind and width
+  function riverHover(doc, x, y, v) {
+    let best = null, bd = 7 / v.z;
+    for (const r of riverPlan(doc).rivers) {
+      const d = r.dense, w = (r.size * SQ3 * doc.hexSize) / 2;
+      for (let i = 1; i < d.length; i++) {
+        const ax = d[i - 1][0], ay = d[i - 1][1], dx = d[i][0] - ax, dy = d[i][1] - ay;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1))), dd = Math.hypot(x - ax - t * dx, y - ay - t * dy) - w;
+        if (dd < bd) { bd = dd; best = r; }
+      }
+    }
+    if (!best) return '';
+    return `${best.name || 'No name'}: ${KIND_LABEL[best.type].toLowerCase()}, ${best.size} hex wide${best.taperStart ? ', rises here' : ''}`;
+  }
+
   /* ---------- check layers on the view ---------- */
   // v: { x, y, z, w, h, dpr } — the view's top-left in map units, its zoom (screen px per map unit) and size in css px
   /* The view is redrawn on every mouse move (for the cursor readouts), so the layers are drawn once into a
@@ -762,6 +875,7 @@
       }
       if (elevHexShown()) { c.globalAlpha = layers.elevHex.opacity; drawElevHex(c, doc, v); c.globalAlpha = 1; }
       if (byHexShown()) { c.globalAlpha = layers.byHex.opacity; drawByHex(c, doc, v); c.globalAlpha = 1; }
+      if (riversShown()) { c.globalAlpha = layers.rivers.opacity; drawRivers(c, doc, v); c.globalAlpha = 1; }
       c.restore();
       cache.key = key;
     }
@@ -772,7 +886,7 @@
     // what each layer says under the cursor, one line per layer
     const [mx, my] = v.hover || [-1, -1];
     if (!v.hover || mx < 0 || my < 0 || mx > doc.width || my > doc.height) return;
-    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).concat(elevHexShown() ? elevHexHover(doc, mx, my) : [], byHexShown() ? byHexHover(doc, mx, my) : []).filter(Boolean);
+    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).concat(elevHexShown() ? elevHexHover(doc, mx, my) : [], byHexShown() ? byHexHover(doc, mx, my) : [], riversShown() ? riverHover(doc, mx, my, v) : []).filter(Boolean);
     if (!lines.length) return;
     const px = 1 / v.z, lh = 17 * px, bx = mx + 14 * px, by = my + 10 * px;
     ctx.font = `600 ${12 * px}px system-ui`;

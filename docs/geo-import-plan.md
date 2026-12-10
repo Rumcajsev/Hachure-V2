@@ -16,7 +16,7 @@ Plain JS that works in the browser and in Node, like `js/styles.js` does for `ma
 | `js/sources.js` | Fetching: tile fetch queue (6 at a time, retry, progress, cancel), Nominatim search. Image decoding is passed in (a canvas in the browser, anything in Node). |
 | `js/geo-panel.js` | The *Real world* section on the Map tab and the check-layer drawing. `app.js` only gets a few hooks: build the panel, draw the layers in `drawView`, show the value under the cursor. |
 
-Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects; land cover is done, see step 5), `maps/geonames.js` (the one-time GeoNames extract).
+Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects; land cover is done, see step 5), `js/import-lines.js` (OSM lines → rivers, step 7), `maps/geonames.js` (the one-time GeoNames extract).
 
 ## Step 0: map location
 **Stored in the doc** (saved, undoable):
@@ -166,9 +166,45 @@ higher ground to the south at 1.
 Hand-made levels follow the real heights only loosely (a rank correlation of about 0.2–0.35 on Waterloo, Wavre and
 Ligny). Wavre (41–111 m, the Dyle valley) gets 20 m levels and Ligny (134–156 m) 10 m levels.
 
+## Step 7: rivers into the map: done
+The same three stages, in `js/import-lines.js` (no DOM, runs in Node). Roads come next, on the same middle layer.
+
+1. **Raw**: the OSM ways from OpenFreeMap (step 3), view-only, cut at every tile edge.
+2. **Lines** (`doc.lines`, **saved with the map**): the water ways (river, canal, stream, ditch, drain) joined back
+   into whole lines, still in OSM terms and with their names. Ends within a hundredth of a hex are one node: tile cuts
+   meet exactly, but OSM ways can end a few metres apart. Where only two ends meet they join; at a junction a line
+   carries straight on with the end of the same name, or else the straightest one within 45°. Water only joins head
+   to tail, so every line runs downstream. Then cut to the map plus a quarter hex and simplified to a fiftieth of a
+   hex. Stored as `lines: [{ t: kind, n: name, p: [x0, y0, x1, y1, …] }]` with the same fit check as the other two
+   (`at`, `mph`, `orient`); Extend map moves the points. Wavre: 5 lines, 0.9 KB; Ligny 1.3 KB; a 10 km map 7.6 KB.
+3. **Rule: rivers.** A width per kind (river 0.15, canal 0.15, stream 0.06 hex, as in the hand-made maps; ditches
+   and drains left out) and a course:
+   * **Along hex edges** (the default): each river takes the run of hex edges closest to it, the cheapest path over
+     the hex corners, where an edge costs more the further it strays from the real river. At worst a corner lies
+     about half a hex from the real river. Bigger rivers go first; a stream that flows into a river ends on that
+     river's own corners, and edges it would share with it at its ends are dropped. The editor smooths river lines,
+     which turned the zigzag into a wave, so each edge gets two extra points near its ends: the river stays on the
+     edge and only the corners are rounded.
+   * **As they are**: the real course, simplified to a twentieth of a hex.
+   * Lines with less than half a hex on the map are left out, and so is a line running beside a bigger one (Namur's
+     canalised Sambre beside the Sambre), and in hex-edge mode a side branch of three edges or fewer between two
+     rivers (two arms round one hex, at Ligny). A river that rises on the map narrows at its source.
+   * Apply to: *Replace the map's rivers* or *Only add rivers not drawn yet* (a river that mostly runs within a third
+     of a hex of one already drawn is skipped). One undo step. Bridges appear where roads cross, as before.
+
+Panel, under Rivers & roads: *Read into lines*, then *Preview* (the rivers it would draw at their width; in Replace
+mode the rivers it would remove dashed red; the hover gives a river's name, kind and width), *Course*, a width per
+kind on the map, *Apply to* and *Apply rivers*.
+
+Results at 450 m a hex: Wavre, the Dyle along 16 edges; Ligny, the Ligne along 26 plus two brooks; Namur, the Meuse
+and Sambre plus the Houyoux; Waterloo, one stream (la Légère Eau). A 10 km map round Wavre (1500 m a hex): 18 rivers
+in about 20 ms. Wide rivers such as the Meuse come in as lines; drawing them as big rivers needs OSM's water areas,
+which are not fetched yet.
+
 ## Later: turning the data into the map (not in the MVP)
 * Elevation: done (step 6). A later rule on the same heights could show local relief (height above the surrounding hexes) or slope.
 * Land cover: done (step 5). Later rules on the same middle layer, e.g. field parcels from cropland.
-* Roads and rivers: OSM ways joined into chains, simplified, and turned into V2 roads (chaussée / road / track) and rivers (by size).
+* Rivers: done (step 7). Later: wide rivers and lakes as big rivers, from OSM's water areas.
+* Roads: the same lines, turned into V2 roads (chaussée / road / track), each passing clearly through the hexes it runs through.
 * Settlements: V2 villages, with duplicates merged and buildings sized by population.
 * Attribution on export: © OpenStreetMap contributors, ESA WorldCover 2021 (CC-BY 4.0), GeoNames (CC-BY 4.0), Terrarium sources.

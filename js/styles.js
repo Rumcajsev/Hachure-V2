@@ -171,6 +171,10 @@
       lc.hexes = moved;
       lc.at.q += sh.q; lc.at.r += sh.r;
     }
+    if (doc.lines) { // OSM lines (js/import-lines.js): flat x, y lists in map units
+      for (const l of doc.lines.lines) for (let i = 0; i < l.p.length; i += 2) { l.p[i] = +(l.p[i] + sh.x).toFixed(1); l.p[i + 1] = +(l.p[i + 1] + sh.y).toFixed(1); }
+      doc.lines.at.q += sh.q; doc.lines.at.r += sh.r;
+    }
     const t = MM.Hex.texShift(doc);
     doc.texShift = { x: t.x + sh.x, y: t.y + sh.y, q: t.q + sh.q, r: t.r + sh.r };
     return doc;

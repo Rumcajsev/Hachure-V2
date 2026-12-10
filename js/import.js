@@ -124,15 +124,15 @@
   }
 
   // a middle layer as saved with the map: its hexes plus where the hex grid lay on the ground when it was read
-  function record(doc, source, hexes) {
+  // body: what the layer holds ({ hexes } for land cover and heights, { lines } for rivers, see js/import-lines.js)
+  function record(doc, source, body) {
     const [lat, lon] = Geo.toLatLon(doc.geo, ...Hex.center(0, 0, doc));
-    return {
+    return Object.assign({
       source, read: new Date().toISOString().slice(0, 10),
       at: { q: 0, r: 0, lat: +lat.toFixed(7), lon: +lon.toFixed(7) }, mph: +Geo.metresPerHex(doc).toFixed(2), orient: doc.orient,
-      hexes,
-    };
+    }, body);
   }
-  const coverRecord = (doc, read) => record(doc, 'ESA WorldCover 2021 v200', read.hexes);
+  const coverRecord = (doc, read) => record(doc, 'ESA WorldCover 2021 v200', { hexes: read.hexes });
   /* Why a saved middle layer (land cover by default) no longer fits the map, or '' when it does: the location, the
      scale or the hex grid changed after it was read (a sub-metre drift is fine). */
   function stale(doc, lc = doc.landCover) {
@@ -209,7 +209,7 @@
     }
     return { hexes: out };
   }
-  const heightsRecord = (doc, read) => Object.assign(record(doc, 'AWS Terrain Tiles (Terrarium)', read.hexes), { step: null });
+  const heightsRecord = (doc, read) => record(doc, 'AWS Terrain Tiles (Terrarium)', { hexes: read.hexes, step: null });
 
   /* ---------- rule: height bands ---------- */
   const STEPS = [1, 2, 5, 10, 15, 20, 25, 50, 100, 200, 250, 500, 1000];
@@ -266,7 +266,7 @@
   }
 
   MM.Import = {
-    CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, STEPS, AUTO_TOP,
+    CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, STEPS, AUTO_TOP, breather, record,
     readCover, coverRecord, stale, countMains, terrainOf, terrainPlan, applyTerrain,
     readHeights, heightsRecord, autoStep, medianRange, levelBase, topLevel, levelsPlan, applyLevels,
   };
