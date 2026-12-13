@@ -9,7 +9,7 @@
   let api = null;
 
   // which check layers are on, per browser (not saved with the map, not undoable)
-  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null }, byHex: { on: false, opacity: 0.7, view: 'cover', only: 'all' }, elevHex: { on: false, opacity: 0.7, only: 'all' }, rivers: { on: false, opacity: 0.9, mode: 'edges', only: 'all', sizes: {} } }, (() => {
+  const layers = Object.assign({ base: { on: false, opacity: 0.6, style: 'topo' }, elev: { on: false, opacity: 0.75 }, cover: { on: false, opacity: 0.6 }, places: { on: false, opacity: 1 }, osm: { on: false, opacity: 0.9, kinds: null }, byHex: { on: false, opacity: 0.7, view: 'cover', only: 'all' }, elevHex: { on: false, opacity: 0.7, only: 'all' }, rivers: { on: false, opacity: 0.9, mode: 'edges', only: 'all', sizes: {} }, campRivers: { mode: 'real', only: 'all', mm: {} }, network: { on: true, opacity: 0.9 } }, (() => {
     try { return JSON.parse(localStorage.getItem(LAYER_KEY)) || {}; } catch (e) { return {}; }
   })());
   if (!MM.Sources.baseMaps[layers.base.style]) layers.base.style = 'topo';
@@ -17,9 +17,17 @@
   if (!Array.isArray(layers.osm.kinds)) layers.osm.kinds = null; // null: chosen by the scale
   for (const k of ['base', 'elev', 'cover', 'osm', 'places', 'byHex', 'elevHex', 'rivers']) layers[k] = Object.assign({ on: false, opacity: 0.6 }, layers[k]);
   if (!layers.rivers.sizes || typeof layers.rivers.sizes !== 'object') layers.rivers.sizes = {};
+  layers.campRivers = Object.assign({ mode: 'real', only: 'all' }, layers.campRivers);
+  if (!layers.campRivers.mm || typeof layers.campRivers.mm !== 'object') layers.campRivers.mm = {};
+  layers.network = Object.assign({ on: true, opacity: 0.9 }, layers.network);
   const saveLayers = () => { try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) { /* private mode */ } };
 
   const located = () => Geo.valid(api.doc().geo);
+  // a campaign map (js/campaign.js): hidden hexes, its scale set by its width, its own river choices and a Network card
+  const C = () => MM.Campaign;
+  const isCamp = () => !!(api && C() && C().isCampaign(api.doc()));
+  // a campaign map's network was laid out on the old ground: it goes (its settings and edits stay) when the ground moves
+  const groundMoved = (doc) => { if (C() && C().isCampaign(doc)) C().dropNetwork(doc); };
   let mphNew = 450; // metres per hex for a map that has no location yet
   let results = null, searching = false, searchErr = '';
 
@@ -43,6 +51,7 @@
       card(box, 'elev', 'Elevation → levels', elevSummary(doc), ['elev', 'elevHex'], (b) => dataLayerRows(b, 'elev'));
       card(box, 'cover', 'Land cover → terrain', coverSummary(doc), ['cover', 'byHex'], (b) => dataLayerRows(b, 'cover'));
       card(box, 'osm', 'Rivers & roads → rivers', riverSummary(doc), ['osm', 'rivers'], (b) => dataLayerRows(b, 'osm'));
+      for (const x of extraCards) if (!x.show || x.show(doc)) card(box, x.id, x.title, x.summary(doc), x.keys || null, x.fill);
       card(box, 'ref', 'Reference', refSummary(), ['base', 'places'], refRows);
       // where the data comes from, folded away
       const cr = el('details', { className: 'credits', open: creditsOpen });
@@ -59,6 +68,10 @@
 
   /* One card: a header with an eye (shows or hides the card's layers on the map), its title and, while closed, a
      short summary; fill(body) fills it while open. */
+  /* Cards other modules add (js/network-panel.js): { id, title, summary(doc), keys (its layers, for the eye), fill(body),
+     show(doc) (whether the card is there), draw(ctx, doc, v) and hover(doc, x, y, v) over the map, key() (what its
+     drawing depends on) }. They come after the Rivers card. */
+  const extraCards = [];
   function card(box, id, title, summary, keys, fill, forceOpen) {
     const { el } = api, open = !!forceOpen || openCard === id;
     const d = el('details', { className: 'card', open });
@@ -68,6 +81,8 @@
     d.append(s);
     // opening a card closes the one open before; the toggle event also fires for the card built open, so only a change counts
     d.addEventListener('toggle', () => {
+      // a card built open fires its toggle a moment later; by then a newer build may have replaced it
+      if (!d.isConnected) return;
       if (d.open && openCard !== id) { setOpen(id); build(); }
       else if (!d.open && openCard === id && !forceOpen) { setOpen(null); build(); }
     });
@@ -114,6 +129,7 @@
   // what a closed card says about itself
   function whereSummary(doc) {
     const [lat, lon] = Geo.centre(doc);
+    if (isCamp()) return `${lat.toFixed(3)}, ${lon.toFixed(3)} · ${Math.round(Geo.groundSize(doc)[0] / 1000)} km across`;
     return `${lat.toFixed(3)}, ${lon.toFixed(3)} · ${Math.round(Geo.metresPerHex(doc))} m/hex`;
   }
   function elevSummary(doc) {
@@ -127,7 +143,7 @@
     const lc = doc.landCover;
     if (!lc) return 'not read yet';
     if (I().stale(doc, lc)) return 'read again';
-    const n = I().terrainPlan(doc, lc, layers.byHex.only).changes.length;
+    const n = I().terrainPlan(doc, lc, layers.byHex.only, terrainOpt()).changes.length;
     return n ? `${n} to change` : 'terrain matches';
   }
   function riverSummary(doc) {
@@ -154,9 +170,11 @@
     const pick = el('div', { className: 'btnrow' });
     pick.append(el('button', { type: 'button', textContent: 'Pick on world map…', className: g ? '' : 'primary', title: 'Move the map\'s frame over the world; zooming sets the metres per hex' }, {
       click: () => MM.GeoPicker.open(doc, (lat, lon, mph) => {
-        const first = !located();
+        const first = !located(), terrain = isCamp() && located() ? C().terrainM(doc) : null;
         api.snapshot();
         doc.geo = Geo.locate(doc, lat, lon, mph);
+        if (terrain) C().setTerrain(doc, terrain); // the picker sets the width; the terrain detail stays
+        groundMoved(doc);
         mphNew = mph;
         if (first) { layers.base.on = true; saveLayers(); }
         geoChanged();
@@ -197,7 +215,8 @@
     };
     box.append(row('Coordinates', [c, el('button', { type: 'button', textContent: 'Set' }, { click: setCoords })]), cErr);
 
-    // scale
+    // scale: a campaign map's width in km and its terrain detail; a battle map's metres per hex
+    if (isCamp() && g) { campScaleRows(box); return; }
     const mph = el('input', { type: 'number', min: 1, step: 10, value: g ? +Geo.metresPerHex(doc).toFixed(1) : mphNew }, {
       change: (e) => {
         const v = +e.target.value;
@@ -218,6 +237,40 @@
       click: () => { api.snapshot(); delete doc.geo; geoChanged(); },
     }));
     box.append(br);
+  }
+
+  // a campaign map's scale: how much ground the sheet covers, and the terrain detail (the hidden hexes)
+  function campScaleRows(box) {
+    const { el, row } = api, doc = api.doc();
+    const km = el('input', { type: 'number', min: 5, max: 2000, step: 5, value: Math.round(Geo.groundSize(doc)[0] / 1000) }, {
+      change: (e) => {
+        const v = +e.target.value;
+        if (!(v > 0)) { build(); return; }
+        const terrain = C().terrainM(doc);
+        api.snapshot();
+        doc.geo = Geo.recentre(doc);
+        doc.geo.mpu = (v * 1000) / doc.width;
+        C().setTerrain(doc, terrain);
+        groundMoved(doc);
+        geoChanged();
+      },
+    });
+    box.append(row('Ground across (km)', km));
+    box.lastChild.title = 'How much ground the sheet covers from left to right. Changing it keeps the centre; the network is generated again on the new ground.';
+    const t = el('input', { type: 'number', min: 100, max: 5000, step: 100, value: Math.round(C().terrainM(doc)) }, {
+      change: (e) => {
+        const v = +e.target.value;
+        if (!(v >= 50)) { build(); return; }
+        api.snapshot();
+        C().setTerrain(doc, v);
+        api.dropSnapshotIfUnchanged();
+        api.changed();
+        build();
+      },
+    });
+    box.append(row('Terrain detail (m)', t));
+    box.lastChild.title = 'The size of the hidden hexes that woods, water, marsh and hills are read into. Smaller is finer and slower. Land cover and heights are read again after a change.';
+    box.append(el('p', { className: 'help', textContent: 'A campaign map has no visible hexes: woods, water, marsh and hills are painted from hidden hexes this many metres across.' }));
   }
 
   // Reference: layers only to look at, not turned into the map
@@ -271,6 +324,7 @@
     const doc = api.doc(), first = !located();
     api.snapshot();
     doc.geo = first ? Geo.locate(doc, lat, lon, mphNew) : Object.assign(Geo.recentre(doc), { lat, lon });
+    groundMoved(doc);
     if (first) { layers.base.on = true; saveLayers(); }
     geoChanged();
   }
@@ -304,8 +358,8 @@
     },
     osm: {
       label: 'Rivers & roads', what: 'rivers and roads',
-      extra: () => JSON.stringify(layers.osm.kinds),
-      fetch: (doc, o) => MM.Osm.riversRoads(doc, Object.assign(o, { kinds: layers.osm.kinds })),
+      extra: () => JSON.stringify(layers.osm.kinds || autoKinds()),
+      fetch: (doc, o) => MM.Osm.riversRoads(doc, Object.assign(o, { kinds: layers.osm.kinds || autoKinds() })),
       controls: (box) => osmControls(box),
       draw: (ctx, g, v) => drawOsm(ctx, g, v),
       status: (g) => {
@@ -450,10 +504,12 @@
   }
   /* Which kinds to fetch: Auto follows the scale; clicking a kind switches to your own choice. Kinds the
      map is too big for (they would need more tiles than the budget) are greyed out, with the reason as a tooltip. */
+  // what Auto fetches: on a campaign map only rivers and canals (the roads come from the network, never from OSM)
+  const autoKinds = () => (isCamp() ? ['river', 'canal'] : null);
   function osmControls(box) {
     const { el } = api, L = layers.osm, O = MM.Osm, doc = api.doc();
     const refetch = () => { saveLayers(); ensure('osm'); build(); api.drawView(); };
-    const pl = O.plan(doc, L.kinds), on = new Set(L.kinds || O.autoKinds(Geo.metresPerHex(doc)));
+    const pl = O.plan(doc, L.kinds), on = new Set(L.kinds || autoKinds() || O.autoKinds(Geo.metresPerHex(doc)));
     const head = el('div', { className: 'row' });
     head.append(el('span', { textContent: 'Kinds' }), el('button', { type: 'button', className: 'small' + (L.kinds ? '' : ' active'), textContent: 'Auto (by scale)', title: 'Fetch the kinds that suit this many metres per hex' }, {
       click: () => { if (L.kinds) { L.kinds = null; refetch(); } },
@@ -465,7 +521,7 @@
         const T = O.TYPES[k], tooBig = T.minZ > pl.zMax;
         const b = el('button', { type: 'button', className: on.has(k) && !tooBig ? 'active' : '', disabled: tooBig,
           title: tooBig ? `This map is too big for ${T.label.toLowerCase()}s: they need zoom ${T.minZ} tiles, and this map allows up to zoom ${pl.zMax}. Cover less ground (fewer metres per hex, or a smaller sheet) to get them.` : (O.HINT[k] || T.label) },
-          { click: () => { const cur = new Set(L.kinds || O.autoKinds(Geo.metresPerHex(doc))); cur.has(k) ? cur.delete(k) : cur.add(k); L.kinds = O.KINDS.filter((t) => cur.has(t)); refetch(); } });
+          { click: () => { const cur = new Set(L.kinds || autoKinds() || O.autoKinds(Geo.metresPerHex(doc))); cur.has(k) ? cur.delete(k) : cur.add(k); L.kinds = O.KINDS.filter((t) => cur.has(t)); refetch(); } });
         b.append(el('span', { className: 'sw line', style: `background:${T.color}` }), document.createTextNode(k === 'ditch' ? 'Ditch & drain' : T.label));
         chips.append(b);
       }
@@ -591,11 +647,11 @@
 
     // the terrain rule
     box = step(card, 3, 'Make terrain from it');
-    box.append(el('p', { className: 'help', textContent: 'Woodland → forest, cropland → field, water → water, wetland → marsh, everything else → clear. Heights stay as they are.' }));
+    box.append(el('p', { className: 'help', textContent: isCamp() ? 'Woodland → forest, water → water, wetland → marsh, everything else (cropland too) → clear. Heights stay as they are.' : 'Woodland → forest, cropland → field, water → water, wetland → marsh, everything else → clear. Heights stay as they are.' }));
     const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
     for (const [k, t] of [['all', 'All hexes'], ['empty', 'Only hexes with no terrain']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
     box.append(row('Apply to', only));
-    const n = I().terrainPlan(doc, lc, L.only).changes.length, ab = el('div', { className: 'btnrow' });
+    const n = I().terrainPlan(doc, lc, L.only, terrainOpt()).changes.length, ab = el('div', { className: 'btnrow' });
     ab.append(el('button', { type: 'button', className: 'primary', disabled: !n, textContent: n ? `Apply terrain (${n} hex${n === 1 ? '' : 'es'})` : 'Terrain already matches',
       title: 'Paint the terrain onto the map: one undo step' }, { click: applyTerrain }));
     box.append(ab);
@@ -643,10 +699,12 @@
     }
   }
 
+  // a campaign map leaves cropland clear: field hatching would cover most of the sheet
+  const terrainOpt = () => ({ fields: !isCamp() });
   function applyTerrain() {
     const doc = api.doc(), lc = doc.landCover;
     if (!lc || I().stale(doc)) return;
-    const { changes } = I().terrainPlan(doc, lc, layers.byHex.only);
+    const { changes } = I().terrainPlan(doc, lc, layers.byHex.only, terrainOpt());
     if (!changes.length) return;
     api.snapshot();
     I().applyTerrain(doc, changes);
@@ -666,7 +724,7 @@
     return box;
   }
   function terrainLegend(doc) {
-    const { el } = api, box = el('div', { className: 'geoLegend' }), p = I().terrainPlan(doc, doc.landCover, layers.byHex.only);
+    const { el } = api, box = el('div', { className: 'geoLegend' }), p = I().terrainPlan(doc, doc.landCover, layers.byHex.only, terrainOpt());
     for (const [t, n] of Object.entries(p.counts).sort((a, b) => b[1] - a[1])) {
       const r = el('div');
       r.append(el('span', { className: 'sw', style: `background:${terrainColor(doc, t)}` }), el('span', { textContent: TERRAIN_LABEL[t] }),
@@ -701,7 +759,7 @@
     const L = layers.byHex, lc = doc.landCover;
     return hexOverlay(doc, 'cover', lc, [L.view, L.only].join(','), () => {
       if (L.view !== 'terrain') return { colorOf: (k) => (MM.Coverage.CLASSES[lc.hexes[k][0]] || [0, null])[1] };
-      const plan = I().terrainPlan(doc, lc, L.only);
+      const plan = I().terrainPlan(doc, lc, L.only, terrainOpt());
       return { colorOf: (k) => (k in plan.result ? terrainColor(doc, plan.result[k] || 'clear') : null), moved: new Set(plan.changes.map((c) => c[0])) };
     });
   }
@@ -734,10 +792,12 @@
   const elevHexShown = () => layers.elevHex.on && api.doc().heights && !I().stale(api.doc(), api.doc().heights);
   // what the level rule would do; kept until the map, the heights or a setting change (the hover asks on every move)
   let levelMemo = null;
+  // the automatic step keeps a battle map within levels 0–3, a campaign map (more ground) within 0–4
+  const autoTop = () => (isCamp() ? 4 : I().AUTO_TOP);
   function levelPlan(doc) {
-    const key = [dataRev, layers.elevHex.only, doc.heights.step, doc.style.levels.length].join('|');
+    const key = [dataRev, layers.elevHex.only, doc.heights.step, doc.style.levels.length, autoTop()].join('|');
     if (!levelMemo || levelMemo.hd !== doc.heights || levelMemo.key !== key)
-      levelMemo = { hd: doc.heights, key, plan: I().levelsPlan(doc, doc.heights, { maxLevel: doc.style.levels.length - 1, only: layers.elevHex.only }) };
+      levelMemo = { hd: doc.heights, key, plan: I().levelsPlan(doc, doc.heights, { maxLevel: doc.style.levels.length - 1, only: layers.elevHex.only, autoTop: autoTop() }) };
     return levelMemo.plan;
   }
   const hexes = (n) => `${n} hex${n === 1 ? '' : 'es'}`;
@@ -758,13 +818,13 @@
     box.append(el('p', { className: 'help', textContent: 'Level 0 starts at this map\'s lowest ground, and each level adds the same height. Terrain stays as it is.' }));
     /* Metres per level: a slider from the smallest step that keeps the map within the style's levels up to a few
        times the automatic one (half metres on flat maps). Dragging previews live; the whole drag is one undo step. */
-    const top = doc.style.levels.length - 1, auto = I().autoStep(hd), fine = auto < 5 ? 0.5 : 1;
+    const top = doc.style.levels.length - 1, auto = I().autoStep(hd, autoTop()), fine = auto < 5 ? 0.5 : 1;
     const fits = (s) => I().topLevel(hd, s) <= top;
     let min = fine;
     while (!fits(min)) min += fine;
     const max = Math.max(auto * 4, Math.ceil(hi - lo) + 1, min + fine);
     const out = el('span', { className: 'val', textContent: '' }), autoBtn = el('button', { type: 'button', className: 'small' + (hd.step ? '' : ' active'), textContent: `Auto (${fmtM(auto)} m)`,
-      title: `The smallest round step that keeps the map within levels 0–${I().AUTO_TOP}: ${auto} m here` });
+      title: `The smallest round step that keeps the map within levels 0–${autoTop()}: ${auto} m here` });
     const show = () => { out.textContent = `${fmtM(hd.step || auto)} m`; autoBtn.classList.toggle('active', !hd.step); };
     let dragging = false;
     const slider = el('input', { type: 'range', min, max, step: fine, value: Math.min(max, Math.max(min, hd.step || auto)) }, {
@@ -854,12 +914,22 @@
   const SQ3 = Math.sqrt(3);
   // the widths offered per kind, in hexes: the hand-made maps' brooks and rivers, then the editor's sizes
   const WIDTHS = [[0, 'Leave out'], [0.04, '0.04 hex'], [0.06, '0.06 hex (brook)'], [0.1, '0.1 hex'], [0.15, '0.15 hex (river)'], [0.22, '0.22 hex'], [0.3, '0.3 hex'], [0.55, '0.55 hex'], [1.1, '1.1 hex']];
-  const riverSizes = () => Object.assign({}, IL().SIZES, layers.rivers.sizes);
+  // a campaign map's rivers: widths in mm on paper (its hexes are only the terrain detail), turned into hexes to plan
+  const CAMP_MM = { river: 1.2, canal: 1, stream: 0, ditch: 0 };
+  const WIDTHS_MM = [[0, 'Leave out'], [0.4, '0.4 mm'], [0.6, '0.6 mm'], [0.8, '0.8 mm'], [1, '1 mm'], [1.2, '1.2 mm'], [1.5, '1.5 mm'], [2, '2 mm'], [3, '3 mm']];
+  const riverSet = () => (isCamp() ? layers.campRivers : layers.rivers);
+  const riverMM = () => Object.assign({}, CAMP_MM, layers.campRivers.mm);
+  const riverSizes = () => {
+    if (!isCamp()) return Object.assign({}, IL().SIZES, layers.rivers.sizes);
+    const mm = riverMM(), out = {}, across = api.doc().hexSize * SQ3;
+    for (const k in mm) out[k] = (mm[k] * MM.PXMM) / across;
+    return out;
+  };
   const riverFreedom = (doc) => (doc.lines && doc.lines.freedom != null ? doc.lines.freedom : IL().FREEDOM);
   // what the rule would do; kept until the map, the lines or a setting change (the hover asks on every move)
   let riverMemo = null;
   function riverPlan(doc) {
-    const L = layers.rivers, freedom = riverFreedom(doc), key = [dataRev, L.mode, L.only, freedom, JSON.stringify(riverSizes()), doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
+    const L = riverSet(), freedom = riverFreedom(doc), key = [dataRev, L.mode, L.only, freedom, JSON.stringify(riverSizes()), doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
     if (!riverMemo || riverMemo.rec !== doc.lines || riverMemo.key !== key) {
       const plan = IL().riversPlan(doc, doc.lines, { mode: L.mode, only: L.only, sizes: riverSizes(), freedom });
       // smoothed as the editor draws them, for the preview and the hover
@@ -871,7 +941,7 @@
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
   function riverRows(card) {
-    const { el, row } = api, doc = api.doc(), lr = doc.lines, L = layers.rivers;
+    const { el, row } = api, doc = api.doc(), lr = doc.lines, L = riverSet();
     let box = step(card, 2, 'River lines');
     const why = lr ? I().stale(doc, lr) : '';
     if (lr) {
@@ -913,6 +983,13 @@
     const c = IL().countKinds(lr), sizes = riverSizes();
     for (const k of ['river', 'canal', 'stream', 'ditch']) {
       if (!c[k] && !(k === 'ditch' && c.drain)) continue;
+      if (isCamp()) {
+        const mm = riverMM(), sel = el('select', {}, { change: (e) => { L.mm[k] = +e.target.value; saveLayers(); build(); api.drawView(); } });
+        for (const [v, t] of WIDTHS_MM) sel.append(el('option', { value: v, textContent: t, selected: v === mm[k] }));
+        box.append(row(KIND_LABEL[k], sel));
+        box.lastChild.title = `How wide to draw each ${KIND_LABEL[k].toLowerCase()} on paper`;
+        continue;
+      }
       const sel = el('select', {}, { change: (e) => { L.sizes[k] = +e.target.value; saveLayers(); build(); api.drawView(); } });
       for (const [v, t] of WIDTHS) sel.append(el('option', { value: v, textContent: t, selected: v === sizes[k] }));
       box.append(row(KIND_LABEL[k], sel));
@@ -944,7 +1021,7 @@
     const plan = riverPlan(doc);
     if (!plan.rivers.length && !plan.replaced) return;
     api.snapshot();
-    IL().applyRivers(doc, plan, layers.rivers.only);
+    IL().applyRivers(doc, plan, riverSet().only);
     api.dropSnapshotIfUnchanged();
     api.changed();
     build();
@@ -977,7 +1054,8 @@
       }
     }
     if (!best) return '';
-    return `${best.name || 'No name'}: ${KIND_LABEL[best.type].toLowerCase()}, ${best.size} hex wide${best.taperStart ? ', rises here' : ''}`;
+    const wide = isCamp() ? `${+((best.size * SQ3 * doc.hexSize) / MM.PXMM).toFixed(1)} mm` : `${best.size} hex`;
+    return `${best.name || 'No name'}: ${KIND_LABEL[best.type].toLowerCase()}, ${wide} wide${best.taperStart ? ', rises here' : ''}`;
   }
 
   /* ---------- check layers on the view ---------- */
@@ -994,7 +1072,7 @@
     if (x1 <= x0 || y1 <= y0) return;
     const W = ctx.canvas.width, H = ctx.canvas.height;
     if (!W || !H) return; // a view not laid out yet (a page opened in the background)
-    const key = [v.x, v.y, v.z, W, H, dataKey(doc), JSON.stringify(layers), dataRev, layers.base.on ? tileRev : 0].join('|');
+    const key = [v.x, v.y, v.z, W, H, dataKey(doc), JSON.stringify(layers), dataRev, layers.base.on ? tileRev : 0, ...extraCards.map((x) => (x.key ? x.key() : ''))].join('|');
     if (!cache || cache.key !== key) {
       if (!cache || cache.canvas.width !== W || cache.canvas.height !== H) cache = { canvas: Object.assign(document.createElement('canvas'), { width: W, height: H }) };
       const c = cache.canvas.getContext('2d');
@@ -1018,6 +1096,7 @@
       if (elevHexShown()) { c.globalAlpha = layers.elevHex.opacity; drawElevHex(c, doc, v); c.globalAlpha = 1; }
       if (byHexShown()) { c.globalAlpha = layers.byHex.opacity; drawByHex(c, doc, v); c.globalAlpha = 1; }
       if (riversShown()) { c.globalAlpha = layers.rivers.opacity; drawRivers(c, doc, v); c.globalAlpha = 1; }
+      for (const x of extraCards) if (x.draw && (!x.show || x.show(doc))) x.draw(c, doc, v);
       c.restore();
       cache.key = key;
     }
@@ -1028,7 +1107,7 @@
     // what each layer says under the cursor, one line per layer
     const [mx, my] = v.hover || [-1, -1];
     if (!v.hover || mx < 0 || my < 0 || mx > doc.width || my > doc.height) return;
-    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).concat(elevHexShown() ? elevHexHover(doc, mx, my) : [], byHexShown() ? byHexHover(doc, mx, my) : [], riversShown() ? riverHover(doc, mx, my, v) : []).filter(Boolean);
+    const lines = Object.keys(DATA).filter(ready).flatMap((n) => DATA[n].hover(state[n].grid, mx, my, v)).concat(elevHexShown() ? elevHexHover(doc, mx, my) : [], byHexShown() ? byHexHover(doc, mx, my) : [], riversShown() ? riverHover(doc, mx, my, v) : [], ...extraCards.map((x) => (x.hover && (!x.show || x.show(doc)) ? x.hover(doc, mx, my, v) : ''))).filter(Boolean);
     if (!lines.length) return;
     const px = 1 / v.z, lh = 17 * px, bx = mx + 14 * px, by = my + 10 * px;
     ctx.font = `600 ${12 * px}px system-ui`;
@@ -1095,5 +1174,11 @@
     touchTimer = setTimeout(build, 300);
   }
 
-  MM.GeoPanel = { init(a) { api = a; }, build, draw, touched, tile, onTile: (f) => tileWatchers.add(f), baseCredit: () => MM.Sources.baseMaps[layers.base.style].credit };
+  MM.GeoPanel = {
+    init(a) { api = a; }, build, draw, touched, tile, onTile: (f) => tileWatchers.add(f), baseCredit: () => MM.Sources.baseMaps[layers.base.style].credit,
+    // for cards in other modules: add one, and the pieces to build it with
+    addCard: (x) => extraCards.push(x),
+    open: (id) => { setOpen(id); build(); }, // open a card (and close the one open)
+    kit: () => ({ api, layers, saveLayers, step, layerRows, eye, build, located, isCamp, terrainOpt, riverSizes, riverSet, autoTop, autoKinds }),
+  };
 })();

@@ -53,14 +53,15 @@
     }
   }
 
-  /* The places on the map plus one hex on every side, largest population first, each with its map position.
+  /* The places on the map plus a margin (opt.margin in map units, one hex by default), largest population first,
+     each with its map position.
      Returns { places: [{ id, name, lat, lon, code, group, pop, hist, x, y }], counts: {group: n}, tiles, built }.
      Throws a readable error when the tiles have not been built on this computer. */
   async function settlements(doc, opt = {}) {
     try { await loadScript(BASE + '_meta.js'); } catch (e) {
       throw new Error('there is no settlement data on this computer yet. Run once, in the project folder: node maps/geonames.js (it downloads about 630 MB from GeoNames and builds data/places/).');
     }
-    const meta = window.PLACES_META, have = new Set(meta.tiles), m = doc.hexSize * Math.sqrt(3);
+    const meta = window.PLACES_META, have = new Set(meta.tiles), m = opt.margin ?? doc.hexSize * Math.sqrt(3);
     const b = Geo.bbox(doc, m), names = [];
     for (let la = Math.floor(b.s); la <= Math.floor(b.n); la++)
       for (let lo = Math.floor(b.w); lo <= Math.floor(b.e); lo++) { const t = tileName(la + 0.5, lo + 0.5); if (have.has(t)) names.push(t); }

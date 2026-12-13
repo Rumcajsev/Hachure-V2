@@ -72,6 +72,18 @@ Or, without the world map, search for a place (**Find** asks OpenStreetMap's Nom
 
 The plan for importing elevation, land cover, roads, rivers and settlements is in `docs/geo-import-plan.md`.
 
+## Campaign maps
+A campaign map is a point-to-point map: towns joined by roads, made from real ground. **File → New map…**, pick *Campaign map*, set the paper, the ground across (km) and the terrain detail, then *Pick the area…* on the world map. The app reads the land cover, heights, rivers and settlements there and makes the map: the towns, the roads between them, woods, water, marsh, hills and rivers. It needs the settlement data (`node maps/geonames.js`, see *Settlements* above).
+* There is no visible hex grid. Woods, water, marsh and hills are painted from hidden hexes the terrain detail across (1000 m by default); sizes of dots, roads and names are in mm on paper, so a finer terrain detail does not change the look.
+* Every move is one road, from town to town, so roads are made about as long as each other. **Spacing** is the road length aimed at and **Give or take** the tolerance: at 15 and 3, no two towns are closer than 12 km, gaps are filled so neighbours come within 18 km, and only roads of 12–18 km (town to town, in a straight line) are built, except where a town would otherwise be cut off because there is no settlement to put in the gap (a forest, a marsh, mountains). On the test areas 97–100% of roads fall within the band.
+* The **Network** card on the *World* tab holds the settings (spacing, give or take, key towns, bend, roads per town, meander, and whether roads show their km), how many roads fall within the band, a preview (what *Apply network* would change: new in blue, gone in red; roads outside the band in orange), and *Make the whole map* to read everything and make it again in one undo step.
+* **Editing**, with the Select tool. Everything you change is kept when the network is made again; *Reset edits* on the Network card forgets it.
+  * A **town**: drag the dot to move it (its roads follow), drag the name to move the name. Its panel renames it, makes it a key town, keeps it as a point whatever the spacing (*Always a point*), and lists its roads with their km town to town (and whether each is outside the band). **Del** removes it: the gap is refilled and the roads are made again.
+  * A **road**: drag a point on it to reshape it (it then keeps its line), double-click to add a point. Drag an end onto another town to join the road there instead. Its panel gives its km town to town and along the road, sets *Chaussée* or *Road* and the width; *Reset shape* gives the line back to the generator. **Del** takes the road away (with a warning when that would cut a town off).
+  * The **Road** tool draws a new road: start on a town, click along the way, finish on another town. Roads always run between two towns.
+  * With the *Settlements* layer on (World → Reference), click a settlement that is not a town yet and *Make it a point*.
+* The battle-map tools (fields, entrenchments, villages, buildings, forts, markers) are hidden on a campaign map. The plan and its notes are in `docs/campaign-map-plan.md`.
+
 ## Paper
 **File → New map…** opens a dialog where you pick the paper first: A0–A5 in portrait or landscape, or a custom size in mm. You also set a margin in mm and its colour, the hex size (mm across flats) and the hex orientation. You can turn on random terrain there too.
 The map fills the sheet minus the margins. You can change the paper later on the *Map* tab. What is already drawn stays where it is, in the top-left corner.

@@ -153,13 +153,15 @@
   const terrainOf = (main) => TERRAIN[main] || null;
   /* What the terrain rule would do. only: 'all' (every hex the land cover covers) or 'empty' (only hexes with no
      terrain yet; a hex painted clear by hand counts as empty). Returns { result: {'q,r': terrain|null} for every
-     hex it applies to, changes: [['q,r', terrain|null]], counts: {terrain|'clear': hexes} }. */
-  function terrainPlan(doc, lc, only = 'all') {
-    const result = {}, changes = [], counts = {};
+     hex it applies to, changes: [['q,r', terrain|null]], counts: {terrain|'clear': hexes} }.
+     o.fields false: cropland stays clear (a campaign map, where field hatching would cover most of the sheet). */
+  function terrainPlan(doc, lc, only = 'all', o = {}) {
+    const result = {}, changes = [], counts = {}, fields = o.fields !== false;
     for (const key in lc.hexes) {
       const cur = (doc.hexes[key] && doc.hexes[key].t) || null;
       if (only === 'empty' && cur) continue;
-      const t = terrainOf(lc.hexes[key][0]);
+      let t = terrainOf(lc.hexes[key][0]);
+      if (t === 'field' && !fields) t = null;
       result[key] = t;
       counts[t || 'clear'] = (counts[t || 'clear'] || 0) + 1;
       if (t !== cur) changes.push([key, t]);
@@ -223,9 +225,9 @@
   const levelBase = (hd) => Math.floor(medianRange(hd)[0]);
   // the highest level the map reaches at this step
   const topLevel = (hd, step) => Math.floor((medianRange(hd)[1] - levelBase(hd)) / step);
-  // the smallest round step that keeps the map within levels 0..AUTO_TOP
-  function autoStep(hd) {
-    for (const s of STEPS) if (topLevel(hd, s) <= AUTO_TOP) return s;
+  // the smallest round step that keeps the map within levels 0..top (AUTO_TOP; a campaign map allows 4)
+  function autoStep(hd, top = AUTO_TOP) {
+    for (const s of STEPS) if (topLevel(hd, s) <= top) return s;
     return STEPS[STEPS.length - 1];
   }
   /* The level each hex gets: floor((median - base) / step), base = the lowest median in whole metres,
@@ -234,7 +236,7 @@
      only: 'all' or 'empty' (only hexes with no elevation yet; level 0 counts as none). Returns { base, step, top,
      result: {'q,r': level}, changes: [['q,r', level]], counts: [hexes per level] }. */
   function levelsPlan(doc, hd, o = {}) {
-    const step = o.step || hd.step || autoStep(hd), maxLevel = o.maxLevel ?? 5, only = o.only || 'all';
+    const step = o.step || hd.step || autoStep(hd, o.autoTop), maxLevel = o.maxLevel ?? 5, only = o.only || 'all';
     const base = levelBase(hd);
     const band = (m) => Math.max(0, Math.min(maxLevel, Math.floor((m - base) / step)));
     const raw = {};

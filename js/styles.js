@@ -47,6 +47,9 @@
     gridMode: 'ticks', gridColor: '#2c2c28', gridAlpha: 0.72, gridWidth: 0.026, gridTick: 0.4, gridHand: 0.6,
     // markers
     markerFill: '#f3f0e3', markerText: '#ada27a',
+    // campaign maps (js/campaign.js): the points' dots (radius) and names (letter size), in mm on paper, and the pale
+    // halo round the names
+    netDot: 0.75, netKeyDot: 1.2, netLabel: 2.5, netKeyLabel: 3.4, netHalo: '#eee6c4',
     // Look: 'watercolour' (the Rivoli wash) or 'ink' (pen-and-ink battle plan). The ink* keys are read only by the
     // ink look; line weights are in mm, hachure length in hex radii, the others are multipliers.
     look: 'watercolour',
@@ -164,6 +167,11 @@
     for (const name of SHIFT_LISTS) for (const o of doc[name] || []) shiftObj(o, sh.x, sh.y);
     if (doc.trace) { doc.trace.x += sh.x; doc.trace.y += sh.y; }
     if (doc.geo) { doc.geo.x += sh.x; doc.geo.y += sh.y; } // the real-world ground stays under the drawing
+    if (doc.network) { // a campaign map's points (js/campaign.js) and any moved by hand; their roads are in doc.roads
+      for (const n of doc.network.nodes || []) shiftObj(n, sh.x, sh.y);
+      const mv = (doc.network.edits || {}).moved || {};
+      for (const id in mv) { mv[id][0] += sh.x; mv[id][1] += sh.y; }
+    }
     for (const lc of [doc.landCover, doc.heights]) { // land cover and heights by hex (js/import.js) move with the painted hexes
       if (!lc) continue;
       const moved = {};

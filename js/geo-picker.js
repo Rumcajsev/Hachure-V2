@@ -1,7 +1,9 @@
 /* Pick the map's ground on a world map. The map's frame (its paper shape, with its hex grid) stays in the middle of
    the dialog. Drag to move the world under it, and use the wheel to zoom. Zooming changes how much ground the frame covers, so
    it sets the scale, shown live as metres per hex. "Use this area" hands back the centre and metres per hex.
-   MM.GeoPicker.open(doc, onPick(lat, lon, metresPerHex)). Base map tiles come from MM.GeoPanel.tile. */
+   MM.GeoPicker.open(doc, onPick(lat, lon, metresPerHex), start). Base map tiles come from MM.GeoPanel.tile.
+   start (optional): { lat, lon, mph } to open at, for a map not placed yet. On a campaign map (js/campaign.js) the
+   hexes are hidden, so the frame tells how many km the map covers instead. */
 (function () {
   const MM = window.MM;
   const Geo = MM.Geo, M = Geo.merc, SQ3 = Math.sqrt(3);
@@ -9,6 +11,7 @@
   const EARTH = 2 * Math.PI * 6378137; // Web Mercator circumference
 
   let doc = null, onPick = null;
+  const campaign = () => !!(MM.Campaign && MM.Campaign.isCampaign(doc));
   // the frame's centre and scale; the zoom is derived from them and the frame's size on screen
   const st = { lat: 48.5, lon: 10, mph: 0 };
   let fw = 0, fh = 0, cw = 0, ch = 0, dpr = 1, drag = null, results = null;
@@ -95,7 +98,7 @@
     }
     c.lineWidth = 2; c.strokeStyle = '#c9a75a'; c.strokeRect(fx, fy, fw, fh);
     // the scale, on the frame
-    const label = `1 hex = ${fmtM(st.mph)}`;
+    const label = campaign() ? `${fmtM(groundW())} across` : `1 hex = ${fmtM(st.mph)}`;
     c.font = '600 13px system-ui'; c.textBaseline = 'bottom'; c.textAlign = 'left';
     const lw = c.measureText(label).width;
     c.fillStyle = '#c9a75a'; c.fillRect(fx, fy - 22, lw + 14, 22);
@@ -114,7 +117,9 @@
   function info() {
     const [gw, gh] = [groundW(), groundW() * (doc.height / doc.width)];
     const r = doc.hexSize, cols = doc.orient === 'flat' ? doc.width / (1.5 * r) : doc.width / (SQ3 * r), rows = doc.orient === 'flat' ? doc.height / (SQ3 * r) : doc.height / (1.5 * r);
-    $('#geoPickInfo').textContent = `1 hex = ${fmtM(st.mph)} across · the map covers ${fmtM(gw)} × ${fmtM(gh)} (about ${Math.round(cols)} × ${Math.round(rows)} hexes) · centre ${Geo.fmtLatLon(st.lat, st.lon, 4)}`;
+    $('#geoPickInfo').textContent = campaign() ? `The map covers ${fmtM(gw)} × ${fmtM(gh)} · centre ${Geo.fmtLatLon(st.lat, st.lon, 4)}`
+      : `1 hex = ${fmtM(st.mph)} across · the map covers ${fmtM(gw)} × ${fmtM(gh)} (about ${Math.round(cols)} × ${Math.round(rows)} hexes) · centre ${Geo.fmtLatLon(st.lat, st.lon, 4)}`;
+    $('#geoPickMph').parentElement.style.display = campaign() ? 'none' : ''; // a campaign map's scale is its width, set by zooming
     const inp = $('#geoPickMph');
     if (document.activeElement !== inp) inp.value = +st.mph.toFixed(1);
   }
@@ -167,7 +172,8 @@
   }
   function jump(lat, lon) {
     st.lat = Math.max(-80, Math.min(80, lat)); st.lon = lon;
-    if (st.mph > 5000) st.mph = 450; // from a world view, land at a battle-map scale
+    if (st.mph > 5000 && !campaign()) st.mph = 450; // from a world view, land at a battle-map scale
+    else if (campaign() && groundW() > 400000) st.mph *= 100000 / groundW(); // a campaign map lands 100 km across
     redraw();
   }
 
@@ -190,7 +196,7 @@
     MM.GeoPanel.onTile(redraw);
   }
 
-  function open(d, cb) {
+  function open(d, cb, start) {
     doc = d; onPick = cb;
     wire();
     $('#geoPickResults').innerHTML = '';
@@ -199,6 +205,9 @@
     if (Geo.valid(doc.geo)) {
       [st.lat, st.lon] = Geo.centre(doc);
       st.mph = Geo.metresPerHex(doc);
+    } else if (start) {
+      if (start.lat != null) { st.lat = start.lat; st.lon = start.lon; }
+      if (start.mph) st.mph = start.mph;
     } else if (!st.mph) {
       st.mph = clampMph(round3(mphForZoom(4))); // a first look: most of Europe
     }

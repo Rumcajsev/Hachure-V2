@@ -167,11 +167,16 @@
       g.closePath();
       g.fill();
     }
-    if (!any) return null;
+    if (!any) { free(c); return null; }
     const d = g.getImageData(0, 0, W, H).data, a = new Float32Array(W * H);
+    free(c);
     for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
     return a;
   }
+  /* A scratch canvas's pixels live outside the script heap, so the browser frees them only when it gets round to
+     collecting the canvas. A large render makes a dozen full-size ones; left to pile up they ran a 200 dpi export
+     of a 175 km campaign map out of canvas memory, and its terrain came out empty. Done with one: free it now. */
+  function free(c) { c.width = c.height = 0; }
 
   // blur (rounds hex corners), warp (organic wobble), then signed distance in px (+ inside)
   // post(F): optional last change to the warped field before the distance pass (river lines stay crisp)
@@ -323,8 +328,9 @@
     g.setTransform(k, 0, 0, k, -win.ox, -win.oy);
     g.fillStyle = g.strokeStyle = '#fff';
     g.lineCap = g.lineJoin = 'round';
-    if (!draw(g)) return null;
+    if (!draw(g)) { free(c); return null; }
     const d = g.getImageData(0, 0, W, H).data, a = new Float32Array(W * H);
+    free(c);
     for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
     return a;
   }
@@ -623,7 +629,7 @@
       base.getContext('2d').putImageData(img, dx0, dy0);
       if (base.woods || ovImg) {
         if (!base.woods) { base.woods = document.createElement('canvas'); base.woods.width = W; base.woods.height = H; }
-        const wc = base.woods.getContext('2d');
+        const wc = base.woods.getContext('2d', { willReadFrequently: true });
         if (ovImg) wc.putImageData(ovImg, dx0, dy0); else wc.clearRect(dx0, dy0, dw, dy1 - dy0);
       }
       // keep the full-size marsh field (used by the marsh ink in stage 2) in step
@@ -656,13 +662,18 @@
       }
       return base;
     }
+    // the cached terrain lives in memory, not on the graphics card: under memory pressure (a large export) the browser
+    // may wipe a GPU canvas, and the map would go blank until the terrain was drawn again
     const c = document.createElement('canvas');
     c.width = W; c.height = H;
-    c.getContext('2d').putImageData(img, 0, 0);
+    const cg = c.getContext('2d', { willReadFrequently: true });
+    cg.putImageData(img, 0, 0);
+    // every terrain pixel is opaque: a transparent one means the browser could not make the canvas (out of memory)
+    if (!cg.getImageData(W >> 1, H >> 1, 1, 1).data[3]) { free(c); throw new Error(`the browser ran out of memory for the terrain at ${W} × ${H} pixels`); }
     if (ovImg) {
       c.woods = document.createElement('canvas');
       c.woods.width = W; c.woods.height = H;
-      c.woods.getContext('2d').putImageData(ovImg, 0, 0);
+      c.woods.getContext('2d', { willReadFrequently: true }).putImageData(ovImg, 0, 0);
     }
     if (marsh) c.marsh = { D: marsh.D, pool, W, H, k };
     if (water) c.water = { D: water.D, W, H, k };
@@ -689,8 +700,10 @@
     return r;
   };
 
+  // step: about 1 mm on a battle map's hex (6% of its radius); a campaign map's hexes are only its terrain detail, so
+  // its paths take the same step on paper (markScale) instead of one six times finer, with six times the points
   MM.densePaths = function (doc) {
-    const S = doc.hexSize, step = S * 0.06;
+    const S = doc.hexSize, step = (MM.Campaign ? MM.Campaign.markScale(doc) : S) * 0.06;
     const roads = doc.roads.filter((r) => r.pts.length >= 2).map((r) => ({ ref: r, pts: MM.smoothPath(r.pts, step) }));
     const rivers = doc.rivers.filter((r) => r.pts.length >= 2).map((r) => {
       const pts = MM.smoothPath(r.pts, step), cum = MM.cumLen(pts), tot = cum[cum.length - 1] || 1;
@@ -1042,15 +1055,38 @@
      their width), big-river outlines minus islands, and lake hexes. Close enough to the painted edge for bridges,
      which overhang the banks anyway. kind: 'line' | 'area' (big river or lake) | null */
   MM.waterTest = function (doc, dense) {
-    const S = doc.hexSize, step = S * 0.05;
+    const S = doc.hexSize, step = (MM.Campaign ? MM.Campaign.markScale(doc) : S) * 0.05;
     const bigs = (doc.bigRivers || []).filter((b) => b.pts.length >= 3).map((b) => {
       const p = MM.closedSmooth(b.pts, step), xs = p.map((q) => q[0]), ys = p.map((q) => q[1]);
       return { p, island: !!b.island, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
     });
+    /* river lines: each one's segments filed in square buckets as wide as the river, so a point only measures the
+       segments near it (a long river has thousands; measuring them all for every road point took seconds) */
     const lines = dense.rivers.map((rv) => {
-      const xs = rv.pts.map((q) => q[0]), ys = rv.pts.map((q) => q[1]), m = Math.max(...rv.widths) / 2;
-      return { rv, x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m };
+      const P = rv.pts, xs = P.map((q) => q[0]), ys = P.map((q) => q[1]), m = Math.max(...rv.widths) / 2, B = Math.max(2 * m, S * 0.25), cells = new Map();
+      for (let i = 0; i < P.length - 1; i++) {
+        const [ax, ay] = P[i], [bx, by] = P[i + 1];
+        for (let cx = Math.floor((Math.min(ax, bx) - m) / B); cx <= Math.floor((Math.max(ax, bx) + m) / B); cx++)
+          for (let cy = Math.floor((Math.min(ay, by) - m) / B); cy <= Math.floor((Math.max(ay, by) + m) / B); cy++) {
+            const k = cx + ',' + cy;
+            (cells.get(k) || cells.set(k, []).get(k)).push(i);
+          }
+      }
+      return { rv, B, cells, x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m };
     });
+    // the nearest point of a river line to (x, y) among the segments filed where (x, y) falls: [distance, segment]
+    const nearLine = (l, x, y) => {
+      const list = l.cells.get(Math.floor(x / l.B) + ',' + Math.floor(y / l.B)), P = l.rv.pts;
+      let bd = Infinity, bi = -1;
+      if (list) for (const i of list) {
+        const a = P[i], b = P[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1e-9;
+        let t = ((x - a[0]) * dx + (y - a[1]) * dy) / l2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const d = Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t);
+        if (d < bd) { bd = d; bi = i; }
+      }
+      return [bd, bi];
+    };
     const inside = (P, x, y) => {
       let o = false;
       for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
@@ -1069,8 +1105,8 @@
       if (area) return 'area';
       for (const l of lines) {
         if (!box(l, x, y)) continue;
-        const n = MM.nearestOnPath(l.rv.pts, x, y);
-        if (n && n.d < l.rv.widths[n.idx] / 2) return 'line';
+        const [d, i] = nearLine(l, x, y);
+        if (i >= 0 && d < l.rv.widths[i] / 2) return 'line';
       }
       return null;
     };
@@ -1569,26 +1605,33 @@
     if (!dense.roads.length || clr <= 0) return;
     const hasInk = (doc.parcels && doc.parcels.length) || Object.values(doc.hexes).some((h) => h.t === 'field' || h.t === 'marsh');
     if (!hasInk) return;
+    // the roads' bands, sharp, then blurred once as a whole: a blur filter on every road's stroke cost a full-canvas
+    // blur pass per road (15 s for the 400 roads of a campaign map at 200 dpi)
+    const sharp = document.createElement('canvas');
+    sharp.width = W; sharp.height = H;
+    const sg = sharp.getContext('2d');
+    sg.setTransform(k, 0, 0, k, 0, 0);
+    sg.lineCap = sg.lineJoin = 'round';
+    sg.strokeStyle = '#000';
+    for (const rd of dense.roads) {
+      sg.lineWidth = st.roadWidth * S * (rd.ref.w ?? 1) + clr * 1.5;
+      polyPath(sg, rd.pts);
+      sg.stroke();
+    }
     const layer = document.createElement('canvas');
     layer.width = W; layer.height = H;
     const g = layer.getContext('2d');
-    g.setTransform(k, 0, 0, k, 0, 0);
-    g.lineCap = g.lineJoin = 'round';
     g.filter = `blur(${Math.max(0.5, clr * 0.3 * k).toFixed(2)}px)`;
-    g.strokeStyle = '#000';
-    for (const rd of dense.roads) {
-      g.lineWidth = st.roadWidth * S * (rd.ref.w ?? 1) + clr * 1.5;
-      polyPath(g, rd.pts);
-      g.stroke();
-    }
+    g.drawImage(sharp, 0, 0);
+    free(sharp);
     g.filter = 'none';
-    g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalCompositeOperation = 'source-in';
     g.drawImage(base, 0, 0);
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(layer, 0, 0);
     ctx.restore();
+    free(layer);
   }
 
   function drawRoads(ctx, doc, dense, k, W, H) {
@@ -1628,13 +1671,16 @@
       ctx.drawImage(layer, 0, 0);
       ctx.restore();
     }
+    free(layer);
   }
 
   // bridge styles: stone (pale deck, dark side lines), plank (plain dark-brown block), pontoon (red-brown deck on boats); fords are a pale dashed band
   function drawBridges(ctx, doc, dense) {
-    const st = doc.style, S = doc.hexSize, style = st.bridgeStyle || 'stone';
+    // S: the hex radius the bridge's own marks are sized by (the reference hex on a campaign map); the deck's
+    // thickness follows the road width, which is already converted
+    const st = doc.style, S = MM.Campaign ? MM.Campaign.markScale(doc) : doc.hexSize, style = st.bridgeStyle || 'stone';
     for (const b of MM.bridges(doc, dense)) {
-      const L = b.w + S * 0.14, T = st.roadWidth * S * 1.8 * Math.max(0.8, b.rw ?? 1);
+      const L = b.w + S * 0.14, T = st.roadWidth * doc.hexSize * 1.8 * Math.max(0.8, b.rw ?? 1);
       ctx.save();
       ctx.translate(b.x, b.y);
       ctx.rotate(b.ang);
@@ -2084,6 +2130,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 0.96;
     ctx.drawImage(layer, x0, y0);
+    free(layer);
     ctx.restore();
   }
 
@@ -2531,6 +2578,53 @@
     if (town.name) drawText(ctx, doc.style, MM.townLabel(town, doc));
   };
 
+  /* A campaign map's points (js/campaign.js): km or step badges half way along the roads, a dot for every point on the
+     sheet (a ring round key towns), and the names beside them, placed clear of each other, the dots and the roads.
+     look: the colours and the name lettering, so the ink look can draw them its own way. */
+  const WATERCOLOUR_NET = (st) => ({ fill: st.townRed, edge: st.townDark, ink: st.labelColor, badge: 'rgba(250,246,230,0.92)', halo: st.netHalo, haloAlpha: 0.75, text: null });
+  function drawNetwork(ctx, doc, dense, look) {
+    const net = doc.network, C = MM.Campaign;
+    if (!C || !C.isCampaign(doc) || !net || !net.nodes.length) return;
+    const st = doc.style, mm = MM.PXMM, L = look || WATERCOLOUR_NET(st);
+    const roads = dense.roads.filter((rd) => rd.ref.net);
+    ctx.save();
+    if (net.show === 'km') {
+      const edges = new Map(net.edges.map((e) => [e.id, e])), size = st.netLabel * mm * 0.8;
+      ctx.font = `600 ${size}px "${st.labelFont}"`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const rd of roads) {
+        const e = edges.get(rd.ref.id);
+        if (!e) continue;
+        const half = rd.cum[rd.cum.length - 1] / 2;
+        let i = 1;
+        while (i < rd.cum.length - 1 && rd.cum[i] < half) i++;
+        const a = rd.pts[i - 1], b = rd.pts[i], t = (half - rd.cum[i - 1]) / ((rd.cum[i] - rd.cum[i - 1]) || 1), x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
+        const text = e.km.toFixed(0), h = size * 1.3, w = Math.max(h, ctx.measureText(text).width + size * 0.6);
+        ctx.fillStyle = L.badge; ctx.strokeStyle = L.edge; ctx.lineWidth = 0.16 * mm;
+        ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, h / 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = L.ink; ctx.fillText(text, x, y + size * 0.04);
+      }
+    }
+    for (const n of net.nodes) {
+      if (!C.onSheet(doc, n)) continue;
+      ctx.beginPath(); ctx.arc(n.x, n.y, (n.key ? st.netKeyDot : st.netDot) * mm, 0, 7);
+      ctx.fillStyle = L.fill; ctx.fill(); ctx.lineWidth = 0.24 * mm; ctx.strokeStyle = L.edge; ctx.stroke();
+      if (n.key) { ctx.beginPath(); ctx.arc(n.x, n.y, st.netKeyDot * 1.6 * mm, 0, 7); ctx.lineWidth = 0.28 * mm; ctx.stroke(); }
+    }
+    const measure = (text, font, spacing) => { ctx.font = font; if ('letterSpacing' in ctx) ctx.letterSpacing = spacing + 'px'; return ctx.measureText(text).width; };
+    const names = C.placeNames(doc, roads.map((rd) => rd.pts), measure);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    for (const l of names) {
+      if (L.text) { L.text(ctx, l); continue; }
+      ctx.font = l.font;
+      if ('letterSpacing' in ctx) ctx.letterSpacing = l.spacing + 'px';
+      ctx.globalAlpha = L.haloAlpha; ctx.lineWidth = 0.6 * mm; ctx.strokeStyle = L.halo; ctx.strokeText(l.text, l.x, l.y);
+      ctx.globalAlpha = 1; ctx.fillStyle = L.ink; ctx.fillText(l.text, l.x, l.y);
+    }
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    ctx.restore();
+  }
+
   function drawLabels(ctx, doc) {
     const st = doc.style;
     for (const t of doc.towns) if (t.name) drawText(ctx, st, MM.townLabel(t, doc));
@@ -2588,7 +2682,7 @@
     'worksWobble', 'fortGround', 'roadColor', 'roadAlpha', 'bridgeColor', 'bridgeEdge', 'bridgeStyle', 'townRed', 'townDark', 'wallColor',
     'buildingScale', 'townStone', 'townGlacis', 'townRampart', 'labelFont', 'labelWeight', 'labelColor', 'labelSize', 'labelSpacing',
     'labelRot', 'labelUpper', 'titleFont', 'subFont', 'gridMode', 'gridColor', 'gridAlpha', 'gridWidth', 'gridTick', 'gridHand',
-    'markerFill', 'markerText', 'palette',
+    'markerFill', 'markerText', 'palette', 'netDot', 'netKeyDot', 'netLabel', 'netKeyLabel', 'netHalo',
     'waterBank', 'waterOutline', // no longer used; older maps still carry them
     'levelSmooth', 'levelWarp', 'slopeWidth']); // the old hill outline: only the ink look's ridges read the first two now
   function terrainKeys(doc) {
@@ -2600,7 +2694,11 @@
     return { gkey: JSON.stringify(g), pkey: JSON.stringify(p) };
   }
 
-  MM.renderMap = function (doc, k) {
+  /* opt.once: a one-off size (an export). Its terrain is drawn without the cache: nothing of it is kept afterwards,
+     and the view's cached terrain and fields stay as they are. Keeping an export's terrain held hundreds of MB (a
+     200 dpi A3 sheet: about 0.4 GB) and dropped the view's fields, so the next edit drew the whole map again. */
+  MM.renderMap = function (doc, k, opt = {}) {
+    if (MM.Campaign) doc = MM.Campaign.renderDoc(doc); // a campaign map's mark sizes, converted for its hexes
     if (doc.style.look === 'ink' && MM.renderInk) return MM.renderInk(doc, k);
     const W = Math.max(1, Math.round(doc.width * k)), H = Math.max(1, Math.round(doc.height * k));
     const { gkey, pkey } = terrainKeys(doc);
@@ -2621,7 +2719,7 @@
       const xs = o.pts.map((p) => p[0]), ys = o.pts.map((p) => p[1]), m = doc.hexSize * 0.5;
       waters.set('d' + (o.id || i), [JSON.stringify([o.pts, o.w]), { x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m }]);
     });
-    let tc = terrainCache.get(k), mode = 'cached';
+    let tc = opt.once ? null : terrainCache.get(k), mode = 'cached';
     const t0 = performance.now();
     // hexes whose contents changed since the cached terrain was drawn
     let dirty = null;
@@ -2651,7 +2749,10 @@
       const sg = terrainSig(doc);
       mode = !!tc.canvas.marsh === !!sg.marsh && !!tc.canvas.water === !!sg.water && area < W * H * 0.5 ? 'partial' : 'full';
     }
-    if (mode === 'full') {
+    if (mode === 'full' && opt.once) {
+      tc = { canvas: renderTerrain(doc, k) };
+      tc.canvas.fields = null;
+    } else if (mode === 'full') {
       tc = { gkey, pkey, hexes, waters, canvas: renderTerrain(doc, k) };
       if (terrainCache.size > 3) terrainCache.clear();
       terrainCache.set(k, tc);
@@ -2670,7 +2771,10 @@
     const ctx = out.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(tc.canvas, 0, 0);
     ctx.setTransform(k, 0, 0, k, 0, 0);
+    // how long each layer takes (stats.stages, ms), to find what makes a render slow
+    const stages = [], tick = (name) => { const now = performance.now(); stages.push([name, Math.round(now - (tick.t || t1))]); tick.t = now; };
     const dense = MM.densePaths(doc);
+    tick('paths');
     drawFields(ctx, doc);
     if (doc.parcels && doc.parcels.length) {
       drawParcels(ctx, doc, k);
@@ -2679,20 +2783,21 @@
       if (tc.canvas.woods) ctx.drawImage(tc.canvas.woods, 0, 0);
       ctx.setTransform(k, 0, 0, k, 0, 0);
     }
-    drawMarsh(ctx, doc, tc.canvas.marsh);
-    drawVerges(ctx, doc, dense, tc.canvas, k, W, H);
+    drawMarsh(ctx, doc, tc.canvas.marsh); tick('marsh');
+    drawVerges(ctx, doc, dense, tc.canvas, k, W, H); tick('verges');
     drawFortGrounds(ctx, doc);
     drawTownGrounds(ctx, doc, dense);
-    drawStreaks(ctx, doc, dense, tc.canvas.water);
-    drawRoads(ctx, doc, dense, k, W, H);
-    drawBridges(ctx, doc, dense);
+    drawStreaks(ctx, doc, dense, tc.canvas.water); tick('streaks');
+    drawRoads(ctx, doc, dense, k, W, H); tick('roads');
+    drawBridges(ctx, doc, dense); tick('bridges');
     drawWorks(ctx, doc, dense);
     drawForts(ctx, doc, dense);
-    drawTowns(ctx, doc, dense);
+    drawTowns(ctx, doc, dense); tick('towns');
     drawGrid(ctx, doc);
     drawMarkers(ctx, doc);
-    drawLabels(ctx, doc);
-    drawSpeckles(ctx, doc);
+    drawNetwork(ctx, doc, dense); tick('network');
+    drawLabels(ctx, doc); tick('labels');
+    drawSpeckles(ctx, doc); tick('speckles');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     // paper grain + vignette over everything (so ink and roads sit "in" the paper)
@@ -2703,13 +2808,14 @@
       d[p] *= m; d[p + 1] *= m; d[p + 2] *= m;
     }
     ctx.putImageData(id, 0, 0);
-    out.stats = { terrain: t1 - t0, total: performance.now() - t0, mode };
+    tick('finish');
+    out.stats = { terrain: t1 - t0, total: performance.now() - t0, mode, stages };
     return out;
   };
 
   /* Pieces the ink look (render-ink.js) shares with this renderer. */
   MM._render = {
     polyPath, closedDense, getFinish, townWalls, townColor, handWork, drawCurtain, townTrace, townCurtain,
-    drawWorks, drawForts, drawFortGrounds, drawGrid, drawMarkers,
+    drawWorks, drawForts, drawFortGrounds, drawGrid, drawMarkers, drawNetwork,
   };
 })();

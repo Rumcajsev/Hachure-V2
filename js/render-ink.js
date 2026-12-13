@@ -59,7 +59,7 @@
       let x = 0, y = 0, c = 0;
       for (let k = -r; k <= r; k++) {
         let j = i + k;
-        if (closed) j = (j + n) % n; else if (j < 0 || j >= n) continue;
+        if (closed) j = ((j % n) + n) % n; else if (j < 0 || j >= n) continue; // a loop shorter than the window wraps more than once
         x += p[j][0]; y += p[j][1]; c++;
       }
       return [x / c, y / c];
@@ -101,8 +101,9 @@
       x.closePath(); x.fill();
       any = true;
     }
-    if (!any) return null;
+    if (!any) { c.width = c.height = 0; return null; }
     const d = x.getImageData(0, 0, g.gw, g.gh).data, a = new Float32Array(g.gw * g.gh);
+    c.width = c.height = 0; // its pixels live outside the script heap: free them now (see free() in render.js)
     for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
     return a;
   }
@@ -113,8 +114,9 @@
     x.setTransform(1 / g.step, 0, 0, 1 / g.step, -g.ox / g.step, -g.oy / g.step);
     x.fillStyle = x.strokeStyle = '#fff';
     x.lineCap = x.lineJoin = 'round';
-    if (!draw(x)) return null;
+    if (!draw(x)) { c.width = c.height = 0; return null; }
     const d = x.getImageData(0, 0, g.gw, g.gh).data, a = new Float32Array(g.gw * g.gh);
+    c.width = c.height = 0;
     for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
     return a;
   }
@@ -478,7 +480,8 @@
         }
       }
       // lone trees and little clumps on open ground (not on fields, marsh or water)
-      const n = Math.round(((doc.width * doc.height) / (S * S)) * 0.35 * (st.inkLoneTrees ?? 0.4));
+      const M = MM.Campaign ? MM.Campaign.markScale(doc) : S; // lone trees a hex (the reference hex on a campaign map)
+      const n = Math.round(((doc.width * doc.height) / (M * M)) * 0.35 * (st.inkLoneTrees ?? 0.4));
       for (let k = 0; k < n; k++) {
         const x = rand() * doc.width, y = rand() * doc.height, c = rand() < 0.3 ? 2 + Math.floor(rand() * 3) : 1;
         const [q, r] = MM.Hex.fromPixel(x, y, doc), h = doc.hexes[MM.Hex.key(q, r)];
@@ -712,6 +715,16 @@
     { const ts = MM.Hex.texShift(doc); for (const [x, y, r] of treeLayer(doc, dense, blocked, depKey)) drawTree(ctx, x, y, r, st, J, ts); }
 
     R.drawMarkers(ctx, doc);
+    // a campaign map's points: red dots edged in ink, names in the hand lettering on a paper halo
+    R.drawNetwork(ctx, Object.assign({}, doc, { style: Object.assign({}, st, { labelFont: st.inkLabelFont }) }), dense, {
+      fill: st.inkRoof, edge: st.inkColor, ink: st.inkColor, badge: st.inkPaper, halo: st.inkPaper, haloAlpha: 0.85,
+      text: (c, l) => {
+        c.save(); c.font = l.font; c.globalAlpha = 0.85; c.lineWidth = 0.6 * MM.PXMM; c.strokeStyle = st.inkPaper; c.lineJoin = 'round';
+        if ('letterSpacing' in c) c.letterSpacing = l.spacing + 'px';
+        c.textAlign = 'left'; c.textBaseline = 'middle'; c.strokeText(l.text, l.x, l.y); c.restore();
+        drawText(c, st, { text: l.text, x: l.x, y: l.y, size: l.size, align: 'left', spacing: l.spacing / (l.size * 0.1), font: st.inkLabelFont, weight: +l.font.split(' ')[0] });
+      },
+    });
     for (const t of doc.towns) if (t.name) drawText(ctx, st, MM.townLabel(t, doc));
     for (const l of doc.labels) if (l.text) drawText(ctx, st, l);
     ctx.setTransform(1, 0, 0, 1, 0, 0);

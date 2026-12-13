@@ -26,6 +26,8 @@
   };
 
   const canvas = $('#view'), vctx = canvas.getContext('2d');
+  // the browser may wipe the view under memory pressure (a large export); draw it again when it gives it back
+  canvas.addEventListener('contextrestored', () => drawView());
   const isPath = (t) => t === 'road' || t === 'river' || t === 'work';
   const PATH_LIST = { road: () => doc.roads, river: () => doc.rivers, works: () => doc.works, work: () => doc.works };
   // closed outlines edited by their corners: field parcels and big rivers (with islands)
@@ -135,14 +137,76 @@
     p.hidden = force !== undefined ? !force : !p.hidden;
     $('#btnHelp').classList.toggle('active', !p.hidden);
   }
+  // tools that only make sense on a hex battle map; a campaign map (js/campaign.js) hides them
+  const HEX_ONLY = new Set(['field', 'works', 'town', 'house', 'fort', 'marker']);
+  const campaign = () => MM.Campaign.isCampaign(doc);
+  function syncTools() {
+    document.querySelectorAll('#tools button').forEach((b) => { b.hidden = campaign() && HEX_ONLY.has(b.dataset.tool); });
+    if (campaign() && HEX_ONLY.has(S.tool)) setTool('select');
+  }
+  // a campaign map's roads run between its towns
+  const hintFor = (t) => (doc && campaign() && t === 'road' ? 'Click a town, then along the way, and finish on another town · <b>Enter</b> finishes' : HINTS[t]);
+  /* ---------- campaign maps: editing the network by hand (the rules are in js/campaign.js) ---------- */
+  const C = MM.Campaign;
+  // the points' names where the map draws them, with their boxes (for picking and dragging them)
+  function netNames() {
+    const ink = doc.style.look === 'ink', d = ink ? Object.assign({}, doc, { style: Object.assign({}, doc.style, { labelFont: doc.style.inkLabelFont }) }) : doc;
+    const roads = MM.densePaths(doc).roads.filter((r) => r.ref.net).map((r) => r.pts);
+    const measure = (text, font, sp) => { vctx.save(); vctx.font = font; if ('letterSpacing' in vctx) vctx.letterSpacing = sp + 'px'; const w = vctx.measureText(text).width; vctx.restore(); return w; };
+    return C.placeNames(d, roads, measure).map((l) => { const w = measure(l.text, l.font, l.spacing), h = l.size * 0.8; return Object.assign(l, { x0: l.x, x1: l.x + w, y0: l.y - h / 2, y1: l.y + h / 2 }); });
+  }
+  /* After an edit that changes which points and roads there are: generate the network again (the snapshot is taken
+     before the edit), then select sel ({ type: 'point' | 'road', id }) again if it is still there. */
+  async function campaignRegen(sel) {
+    $('#busy').hidden = false;
+    $('#busy').textContent = 'Generating the network…';
+    try {
+      await MM.NetworkPanel.regenerate();
+    } catch (e) {
+      const prev = S.undo.pop();
+      if (prev) setDoc(JSON.parse(prev), true);
+      $('#busy').hidden = true; $('#busy').textContent = 'Rendering…';
+      alert('Could not generate the network: ' + e.message);
+      return;
+    }
+    $('#busy').textContent = 'Rendering…';
+    dropSnapshotIfUnchanged();
+    S.sel = null;
+    if (sel && sel.type === 'point') { const n = C.nodeById(doc, sel.id); if (n) S.sel = { type: 'point', obj: n }; }
+    if (sel && sel.type === 'road') { const r = C.roadById(doc, sel.id); if (r) S.sel = { type: 'road', obj: r }; }
+    buildSelection();
+    changed();
+    MM.GeoPanel.build();
+  }
+  // a network road's point let go: a middle one reshapes the road; an end dropped on another town joins it there
+  function netVertexDone(dr) {
+    const r = dr.hit.obj, vi = dr.hit.vi, e = C.edgeById(doc, r.id), last = r.pts.length - 1;
+    if (!e) return;
+    if (vi !== 0 && vi !== last) { C.reshaped(doc, r.id); dropSnapshotIfUnchanged(); buildSelection(); return; }
+    const fromId = vi === 0 ? e.a : e.b, otherId = vi === 0 ? e.b : e.a, from = C.nodeById(doc, fromId), p = r.pts[vi];
+    const to = C.pointAt(doc, p[0], p[1], 12 / S.view.z);
+    const back = (msg) => { r.pts[vi] = [from.x, from.y]; dropSnapshotIfUnchanged(); requestRender(); buildSelection(); if (msg) flash(msg); };
+    if (!to || to.id === fromId) return back(to ? '' : 'A road\'s end stays on a town: drop it on another town to join the road there.');
+    if (to.id === otherId || C.edgeById(doc, 'c' + C.linkKey(to.id, otherId))) return back(`${to.name} and ${C.nodeById(doc, otherId).name} already have a road.`);
+    const id = C.reconnect(doc, r.id, fromId, to.id);
+    campaignRegen({ type: 'road', id });
+  }
+
+  // a message in the hint line for a few seconds
+  function flash(html) {
+    $('#hint').innerHTML = html;
+    clearTimeout(flash.t);
+    flash.t = setTimeout(() => { $('#hint').innerHTML = hintFor(S.tool); }, 5000);
+  }
   function setTool(t) {
+    if (doc && campaign() && HEX_ONLY.has(t)) return;
     if (S.drawing) finishPath();
     // picking a drawing tool swaps the panel from the selected object to that tool's options
     if (t !== 'select' && S.sel) { S.sel = null; buildSelection(); }
     S.tool = t;
     document.querySelectorAll('#tools button').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
     if (t !== 'trace') S.align = null;
-    $('#hint').innerHTML = HINTS[t];
+    $('#hint').innerHTML = hintFor(t);
     buildToolOptions();
     if (t === 'trace') { setTab('map'); $('#traceSection').scrollIntoView({ block: 'nearest' }); }
     else if (!$('#toolOptions').hidden) setTab('edit');
@@ -200,6 +264,7 @@
     doc = d;
     S.sel = null; S.drawing = null; S.align = null;
     buildMapForm(); buildStyleForm(); buildSelection(); buildToolOptions(); buildTraceForm();
+    syncTools();
     syncTraceImage();
     if ($('#exportScale').options.length) updateExportOptions();
     if (!keepView) fitView();
@@ -250,7 +315,7 @@
     drawView();
     saveSoon();
     clearTimeout(liveTimer);
-    if (kind !== 'town') liveTimer = setTimeout(requestRender, 180);
+    if (kind !== 'town' && kind !== 'point' && kind !== 'pointLabel') liveTimer = setTimeout(requestRender, 180);
   }
   function liveDone() {
     clearTimeout(liveTimer);
@@ -283,6 +348,7 @@
     const k = S.previewK;
     try {
       S.rendered = MM.renderMap(doc, k);
+      renderRev++;
       const st = S.rendered.stats;
       $('#renderInfo').textContent = '';
       $('#previewQ').title = `Preview quality (export is always full quality)
@@ -311,25 +377,48 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   const marginPx = () => ((doc.paper && doc.paper.margin) || 0) * MM.PXMM;
   const toMap = (sx, sy) => [sx / S.view.z + S.view.x, sy / S.view.z + S.view.y];
 
+  /* The sheet as the view shows it (the background, the paper and the map, scaled to the view) is kept in a
+     screen-sized canvas and only drawn again when the view or the map changes: the view is redrawn on every mouse
+     move (cursor readouts, hover), and scaling the map with the best smoothing costs ~20 ms a frame once it fills
+     the window, so zoomed in every move lagged. While the view is moving (wheel, pan) the map is scaled with
+     cheaper smoothing, and once it rests for a moment it is drawn again at the best. */
+  let sheetCache = null, settleTimer = null, renderRev = 0;
+  function viewMoved() {
+    S.viewMoving = true;
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => { S.viewMoving = false; drawView(); }, 180);
+  }
+  function drawSheet(ctx, z, dpr) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#151413';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr * z, 0, 0, dpr * z, -S.view.x * dpr * z, -S.view.y * dpr * z);
+    const m = marginPx();
+    ctx.shadowColor = 'rgba(0,0,0,.5)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = m ? (doc.paper.marginColor || '#ffffff') : '#c9bf8a';
+    ctx.fillRect(-m, -m, doc.width + 2 * m, doc.height + 2 * m);
+    ctx.shadowBlur = 0;
+    if (m) { ctx.fillStyle = '#c9bf8a'; ctx.fillRect(0, 0, doc.width, doc.height); }
+    if (S.rendered) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = S.viewMoving ? 'low' : 'high';
+      ctx.drawImage(S.rendered, 0, 0, doc.width, doc.height);
+    }
+  }
   function drawView() {
     if (!doc) return;
-    const dpr = window.devicePixelRatio || 1, z = S.view.z;
-    vctx.setTransform(1, 0, 0, 1, 0, 0);
-    vctx.fillStyle = '#151413';
-    vctx.fillRect(0, 0, canvas.width, canvas.height);
-    vctx.setTransform(dpr * z, 0, 0, dpr * z, -S.view.x * dpr * z, -S.view.y * dpr * z);
-    const m = marginPx();
-    vctx.shadowColor = 'rgba(0,0,0,.5)';
-    vctx.shadowBlur = 18;
-    vctx.fillStyle = m ? (doc.paper.marginColor || '#ffffff') : '#c9bf8a';
-    vctx.fillRect(-m, -m, doc.width + 2 * m, doc.height + 2 * m);
-    vctx.shadowBlur = 0;
-    if (m) { vctx.fillStyle = '#c9bf8a'; vctx.fillRect(0, 0, doc.width, doc.height); }
-    if (S.rendered) {
-      vctx.imageSmoothingEnabled = true;
-      vctx.imageSmoothingQuality = 'high';
-      vctx.drawImage(S.rendered, 0, 0, doc.width, doc.height);
+    const dpr = window.devicePixelRatio || 1, z = S.view.z, W = canvas.width, H = canvas.height;
+    if (!W || !H) return;
+    const key = [S.view.x, S.view.y, z, dpr, W, H, doc.width, doc.height, marginPx(), doc.paper.marginColor, renderRev, !!S.viewMoving].join('|');
+    if (!sheetCache || sheetCache.key !== key) {
+      if (!sheetCache || sheetCache.canvas.width !== W || sheetCache.canvas.height !== H) sheetCache = { canvas: Object.assign(document.createElement('canvas'), { width: W, height: H }) };
+      drawSheet(sheetCache.canvas.getContext('2d'), z, dpr);
+      sheetCache.key = key;
     }
+    vctx.setTransform(1, 0, 0, 1, 0, 0);
+    vctx.drawImage(sheetCache.canvas, 0, 0);
+    vctx.setTransform(dpr * z, 0, 0, dpr * z, -S.view.x * dpr * z, -S.view.y * dpr * z);
     drawTrace(vctx, z);
     MM.GeoPanel.draw(vctx, { x: S.view.x, y: S.view.y, z, w: canvas.width / dpr, h: canvas.height / dpr, dpr, hover: S.hover });
     drawOverlay(vctx, z);
@@ -557,8 +646,32 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         ctx.beginPath(); ctx.arc(f[0], f[1], 7 * px, 0, Math.PI * 2); guideStroke(ctx, px);
       }
     }
+    // a campaign town or its name being dragged: the dot, its roads and its name where they are going
+    if (S.live && (S.live.kind === 'point' || S.live.kind === 'pointLabel')) {
+      const n = S.live.obj;
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.strokeStyle = doc.style.roadColor; ctx.globalAlpha = 0.9;
+      ctx.lineWidth = Math.max(2 * px, C.renderDoc(doc).style.roadWidth * doc.hexSize);
+      for (const e of C.edgesAt(doc, n.id)) {
+        const r = C.roadById(doc, e.id);
+        if (!r) continue;
+        ctx.beginPath(); MM.smoothPath(r.pts, C.markScale(doc) * 0.06).forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.arc(n.x, n.y, (n.key ? doc.style.netKeyDot : doc.style.netDot) * MM.PXMM, 0, Math.PI * 2);
+      ctx.fillStyle = doc.style.townRed; ctx.fill();
+      const l = netNames().find((q) => q.n === n);
+      if (l) { ctx.font = l.font; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = doc.style.labelColor; ctx.fillText(l.text, l.x, l.y); }
+    }
     // selection outline
-    if (S.sel) {
+    if (S.sel && (S.sel.type === 'point' || S.sel.type === 'pointLabel' || S.sel.type === 'place')) {
+      const n = S.sel.obj, R = ((S.sel.type === 'place' ? doc.style.netDot : n.key ? doc.style.netKeyDot * 1.6 : doc.style.netDot) * MM.PXMM) + 5 * px;
+      ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 2 * px; ctx.setLineDash([5 * px, 3 * px]);
+      ctx.beginPath(); ctx.arc(n.x, n.y, R, 0, Math.PI * 2); guideStroke(ctx, px);
+      const l = S.sel.type !== 'place' && netNames().find((q) => q.n === n);
+      if (l) { ctx.beginPath(); ctx.rect(l.x0 - 3 * px, l.y0 - 3 * px, l.x1 - l.x0 + 6 * px, l.y1 - l.y0 + 6 * px); guideStroke(ctx, px, 0.4); }
+      ctx.setLineDash([]);
+    } else if (S.sel) {
       ctx.strokeStyle = '#ffd36a';
       ctx.lineWidth = 2 * px;
       ctx.setLineDash([5 * px, 3 * px]);
@@ -617,6 +730,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const i = S.sel.obj.pts.findIndex((p) => Math.hypot(p[0] - mx, p[1] - my) < tol);
       if (i >= 0) return { type: S.sel.type, obj: S.sel.obj, vi: i };
     }
+    if (campaign()) {
+      for (const l of netNames()) if (mx >= l.x0 - 2 && mx <= l.x1 + 2 && my >= l.y0 - 2 && my <= l.y1 + 2) return { type: 'pointLabel', obj: l.n };
+      const n = C.pointAt(doc, mx, my, Math.max(tol, doc.style.netKeyDot * 1.6 * MM.PXMM));
+      if (n && C.onSheet(doc, n)) return { type: 'point', obj: n };
+    }
     for (const m of [...doc.markers].reverse()) if (Math.hypot(m.x - mx, m.y - my) < Sx * 0.24) return { type: 'marker', obj: m };
     for (const l of [...doc.labels].reverse()) if (hitLabel(l, mx, my)) return { type: 'label', obj: l };
     if (doc.houses && doc.houses.length) {
@@ -634,7 +752,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const [list, type] of [[dense.roads, 'road'], [dense.rivers, 'river']])
       for (const d of list) {
         const n = MM.nearestOnPath(d.pts, mx, my);
-        const w = type === 'river' ? d.widths[n.idx] / 2 : (doc.style.roadWidth * Sx) / 2;
+        const w = type === 'river' ? d.widths[n.idx] / 2 : (C.renderDoc(doc).style.roadWidth * Sx * (d.ref.w ?? 1)) / 2;
         if (n && n.d < w + tol) {
           const vi = d.ref.pts.findIndex((p) => Math.hypot(p[0] - mx, p[1] - my) < tol);
           return { type, obj: d.ref, vi: vi >= 0 ? vi : undefined };
@@ -651,6 +769,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const bigs = [...(doc.bigRivers || [])].reverse();
     for (const b of [...bigs.filter((b) => b.island), ...bigs.filter((b) => !b.island)]) if (inPolygon(b.pts, mx, my)) return { type: 'bigriver', obj: b };
     for (const f of [...doc.parcels].reverse()) if (inPolygon(f.pts, mx, my)) return { type: 'field', obj: f };
+    if (campaign()) { const p = MM.NetworkPanel.placeAt(doc, mx, my, tol); if (p) return { type: 'place', obj: p }; }
     return null;
   }
 
@@ -690,6 +809,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       let bv = null;
       for (const v of MM.Hex.corners(cx, cy, doc.hexSize, doc.orient)) if (!bv || Math.hypot(v[0] - p[0], v[1] - p[1]) < Math.hypot(bv[0] - p[0], bv[1] - p[1])) bv = v;
       return [bv[0], bv[1]];
+    }
+    if (type === 'road' && campaign()) {
+      for (const n of doc.network.nodes) consider(n.x, n.y, Math.hypot(n.x - p[0], n.y - p[1]) * 0.6);
+      return best ? [best.x, best.y] : [p[0], p[1]];
     }
     for (const r of [...doc.roads, ...doc.rivers]) for (const q of r.pts) if (q) consider(q[0], q[1], Math.hypot(q[0] - p[0], q[1] - p[1]));
     if (S.drawing) for (const q of S.drawing.pts) consider(q[0], q[1], Math.hypot(q[0] - p[0], q[1] - p[1]));
@@ -755,6 +878,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         buildSelection();
         changed();
       }
+      drawView();
+      return;
+    }
+    if (d.type === 'road' && campaign()) {
+      const tol = 12 / S.view.z, a = pts.length >= 2 && C.pointAt(doc, pts[0][0], pts[0][1], tol), b = pts.length >= 2 && C.pointAt(doc, pts[pts.length - 1][0], pts[pts.length - 1][1], tol);
+      if (!a || !b || a === b) flash('A road on a campaign map runs between two towns: start on a town and finish on another.');
+      else if (C.edgeById(doc, 'c' + C.linkKey(a.id, b.id))) flash(`${a.name} and ${b.name} already have a road.`);
+      else { snapshot(); campaignRegen({ type: 'road', id: C.addRoad(doc, a.id, b.id, pts) }); }
       drawView();
       return;
     }
@@ -905,6 +1036,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         if (n.d < bd) { bd = n.d; bi = i; }
       }
       pts.splice(bi + 1, 0, [mx, my]);
+      if (hit.obj.net) C.reshaped(doc, hit.obj.id);
       S.sel = { type: hit.type, obj: hit.obj, vi: bi + 1 };
       buildSelection();
       changed();
@@ -924,10 +1056,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
           S.dragGroup = group;
           drag = { kind: 'fieldVertex', group, hit };
         }
-      } else if (hit.vi !== undefined) drag = { kind: 'vertex', hit };
+      } else if (hit.type === 'point') drag = { kind: 'point', ox: mx - o.x, oy: my - o.y, hit };
+      else if (hit.type === 'pointLabel') { const l = netNames().find((q) => q.n === o); drag = { kind: 'pointLabel', ox: mx - (l ? l.x : o.x), oy: my - (l ? l.y : o.y), hit }; }
+      else if (hit.type === 'place') drag = null;
+      else if (hit.vi !== undefined) drag = { kind: 'vertex', hit };
+      else if (o.net) drag = null; // a network road moves with its towns, not on its own
       else if (hit.type === 'townLabel') drag = { kind: 'move', ox: mx - (o.x + (o.labelDx ?? 0)), oy: my - (o.y + (o.labelDy ?? doc.hexSize * 0.42)), hit };
       else if (isPath(hit.type)) drag = { kind: 'path', lx: mx, ly: my, hit };
       else drag = { kind: 'move', ox: mx - o.x, oy: my - o.y, hit };
+      if (!drag) dropSnapshotIfUnchanged(); // selected only: nothing to drag
     }
     drawView();
   });
@@ -942,16 +1079,25 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (drag.kind === 'pan') {
       S.view.x = drag.vx - (sx - drag.sx) / S.view.z;
       S.view.y = drag.vy - (sy - drag.sy) / S.view.z;
+      viewMoved();
       drawView();
     } else if (drag.kind === 'paint') {
       paintAt(mx, my, drag.erase);
       drawView();
+    } else if (drag.kind === 'point') {
+      C.movePoint(doc, drag.hit.obj.id, mx - drag.ox, my - drag.oy);
+      liveChanged(drag.hit.obj, 'point');
+    } else if (drag.kind === 'pointLabel') {
+      const n = drag.hit.obj;
+      C.placeName(doc, n.id, [mx - drag.ox - n.x, my - drag.oy - n.y]);
+      liveChanged(n, 'pointLabel');
     } else if (drag.kind === 'vertex') {
       const { obj, vi, type } = drag.hit;
       const save = obj.pts[vi];
       obj.pts[vi] = null; // don't snap to itself
       const others = obj.pts;
-      const p = snapPoint([mx, my], type, e.altKey);
+      // a network road's middle points go where they are put; its ends snap to towns
+      const p = snapPoint([mx, my], type, e.altKey || (obj.net && vi > 0 && vi < obj.pts.length - 1));
       others[vi] = p || save;
       liveChanged(obj);
     } else if (drag.kind === 'fieldVertex') {
@@ -990,13 +1136,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
 
   window.addEventListener('mouseup', () => {
     if (!drag) return;
-    const kind = drag.kind;
+    const kind = drag.kind, dr = drag;
     drag = null;
     if (kind !== 'pan') dropSnapshotIfUnchanged();
     if (kind === 'paint') S.painting = false;
     if (kind === 'fieldVertex') S.dragGroup = null;
     if (S.live) liveDone();
-    if (kind === 'move' || kind === 'vertex' || kind === 'fieldVertex') buildSelection();
+    if (kind === 'move' || kind === 'vertex' || kind === 'fieldVertex' || kind === 'point' || kind === 'pointLabel') buildSelection();
+    if (kind === 'vertex' && dr.hit.obj.net && campaign()) netVertexDone(dr);
     if (kind === 'traceMove' || kind === 'traceCorner') buildTraceForm();
   });
 
@@ -1030,7 +1177,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     $('#hint').innerHTML = ALIGN_STEPS[0] + ' <b>Esc</b> cancels.';
     drawView();
   }
-  function cancelAlign() { S.align = null; $('#hint').innerHTML = HINTS[S.tool]; drawView(); }
+  function cancelAlign() { S.align = null; $('#hint').innerHTML = hintFor(S.tool); drawView(); }
   function alignClick(mx, my, noSnap) {
     const a = S.align, t = doc.trace;
     if (a.img.length < 2) a.img.push(MM.Trace.toImage(t, mx, my));
@@ -1074,6 +1221,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     S.view.z = Math.max(0.08, Math.min(8, S.view.z * f));
     S.view.x = mx - sx / S.view.z;
     S.view.y = my - sy / S.view.z;
+    viewMoved();
     drawView();
   }, { passive: false });
 
@@ -1124,6 +1272,33 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function deleteSelection() {
     const s = S.sel;
     if (!s) return;
+    if (campaign() && s.type === 'place') return;
+    if (campaign() && (s.type === 'point' || s.type === 'pointLabel')) {
+      snapshot();
+      C.removePoint(doc, s.obj.id);
+      S.sel = null;
+      campaignRegen(null);
+      return;
+    }
+    if (campaign() && s.type === 'road' && s.obj.net) {
+      const r = s.obj;
+      if (s.vi !== undefined) {
+        if (s.vi === 0 || s.vi === r.pts.length - 1 || r.pts.length <= 2) return flash('A road\'s ends stay on its towns. Select the road (not a point on it) and press <b>Del</b> to take it away.');
+        snapshot();
+        r.pts.splice(s.vi, 1);
+        C.reshaped(doc, r.id);
+        S.sel = { type: 'road', obj: r };
+        buildSelection();
+        changed();
+        return;
+      }
+      if (C.splits(doc, r.id) && !confirm('Taking this road away splits the network in two. Take it away anyway?')) return;
+      snapshot();
+      C.removeRoad(doc, r.id);
+      S.sel = null;
+      campaignRegen(null);
+      return;
+    }
     snapshot();
     if (isPoly(s.type) && s.vi !== undefined && s.obj.pts.length > 3) {
       s.obj.pts.splice(s.vi, 1);
@@ -1459,6 +1634,64 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   }
 
   /* ---------- selection panel ---------- */
+  /* ---------- panels for a campaign map's towns, roads and settlements ---------- */
+  const fmtPop = (n) => (n ? `${n.toLocaleString()} people` : 'size not known');
+  function pointPanel(box, n) {
+    const ed = doc.network.edits, sel = { type: 'point', id: n.id };
+    box.append(el('h3', { textContent: n.key ? 'Key town' : 'Town' }));
+    const name = el('input', { type: 'text', value: n.name }, { change: (e) => {
+      const v = e.target.value.trim();
+      if (!v || v === n.name) { e.target.value = n.name; return; }
+      snapshot(); C.rename(doc, n.id, v); dropSnapshotIfUnchanged(); changed(); buildSelection();
+    } });
+    box.append(row('Name', name));
+    box.append(row('Key town', el('input', { type: 'checkbox', checked: !!n.key }, { change: (e) => { snapshot(); C.setKey(doc, n.id, e.target.checked); campaignRegen(sel); } })));
+    box.lastChild.title = 'A key town is always a point and gets chaussées to its neighbouring key towns';
+    box.append(row('Always a point', el('input', { type: 'checkbox', checked: ed.pinned.includes(n.id) }, { change: (e) => { snapshot(); C.pin(doc, n.id, e.target.checked); campaignRegen(sel); } })));
+    box.lastChild.title = 'Kept as a point whatever the spacing and the towns round it';
+    const kind = (MM.Places.CODES[n.code] || n.code || '').replace(/^./, (c) => c.toUpperCase());
+    box.append(el('p', { className: 'help', textContent: `${fmtPop(n.pop)} · ${kind} · ${MM.Geo.fmtLatLon(n.lat, n.lon)}${ed.moved[n.id] ? ' · moved by hand' : ''}` }));
+    const byId = new Map(doc.network.nodes.map((q) => [q.id, q])), roads = C.edgesAt(doc, n.id);
+    if (roads.length) box.append(el('p', { className: 'help', innerHTML: roads.map((e) => { const o = byId.get(e.a === n.id ? e.b : e.a); const out = C.bandOf(doc, e); return `→ ${o ? o.name : '?'}: ${C.roadDist(doc, e).toFixed(1)} km${out ? ` <b>(${out === 'long' ? 'longer' : 'shorter'} than the band)</b>` : ''}${e.major ? ', chaussée' : ''}`; }).join('<br>') }));
+    const br = el('div', { className: 'btnrow' });
+    if (ed.moved[n.id]) br.append(el('button', { textContent: 'Back to its place', title: 'Put the town back where it really is' }, { click: () => {
+      const [x, y] = MM.Geo.toMap(doc.geo, n.lat, n.lon);
+      snapshot(); C.movePoint(doc, n.id, x, y); delete ed.moved[n.id]; doc.network.made = C.madeKey(doc.network.params, ed); dropSnapshotIfUnchanged(); changed(); buildSelection();
+    } }));
+    if (n.labelDx != null) br.append(el('button', { textContent: 'Name back in place', title: 'Let the map place the name again' }, { click: () => { snapshot(); C.placeName(doc, n.id, null); changed(); buildSelection(); } }));
+    br.append(el('button', { textContent: 'Remove', className: 'danger', title: 'Take the town away: the gap is refilled and the roads are made again' }, { click: deleteSelection }));
+    box.append(br);
+    box.append(el('p', { className: 'help', innerHTML: 'Drag the dot to move the town, the name to move the name. <kbd>Del</kbd> removes the town. Everything set here is kept when the network is made again.' }));
+    return name;
+  }
+  function netRoadPanel(box, r) {
+    const e = C.edgeById(doc, r.id);
+    box.append(el('h3', { textContent: r.cls === 'main' ? 'Chaussée' : 'Road' }));
+    if (!e) return;
+    const A = C.nodeById(doc, e.a), B = C.nodeById(doc, e.b);
+    const bd = C.band(doc, doc.network.params), out = C.bandOf(doc, e);
+    box.append(el('p', { className: 'help', textContent: `${A ? A.name : '?'} – ${B ? B.name : '?'}: ${C.roadDist(doc, e).toFixed(1)} km town to town, ${e.km.toFixed(1)} km along the road.`
+      + (out ? ` ${out === 'long' ? 'Longer' : 'Shorter'} than the band (${+bd.loKm.toFixed(1)}–${+bd.hiKm.toFixed(1)} km): ${out === 'long' ? 'no town to put between' : 'a town kept close by hand'}.` : '') }));
+    const cls = el('select', {}, { change: (ev) => { snapshot(); C.setMajor(doc, r.id, ev.target.value === 'main'); dropSnapshotIfUnchanged(); changed(); buildSelection(); MM.GeoPanel.build(); } });
+    for (const [v, t] of [['main', 'Chaussée'], ['road', 'Road']]) cls.append(el('option', { value: v, textContent: t, selected: r.cls === v }));
+    box.append(row('Class', cls));
+    box.append(row('Width', control(r, 'w', { type: 'range', min: 0.3, max: 2.5, step: 0.05 }, () => changed())));
+    const br = el('div', { className: 'btnrow' });
+    if (r.hand) br.append(el('button', { textContent: 'Reset shape', title: 'Let the generator draw this road\'s line again' }, { click: () => { snapshot(); C.resetShape(doc, r.id); campaignRegen({ type: 'road', id: r.id }); } }));
+    br.append(el('button', { textContent: 'Delete road', className: 'danger' }, { click: () => { S.sel = { type: 'road', obj: r }; deleteSelection(); } }));
+    box.append(br);
+    box.append(el('p', { className: 'help', innerHTML: `${r.hand ? 'Shaped by hand: kept when the network is made again. ' : ''}Drag a point on it to reshape it; drag an end onto another town to join the road there instead. Double-click adds a point, <kbd>Del</kbd> removes it.` }));
+  }
+  function placePanel(box, p) {
+    box.append(el('h3', { textContent: 'Settlement' }));
+    const kind = (MM.Places.CODES[p.code] || p.code || '').replace(/^./, (c) => c.toUpperCase());
+    box.append(el('p', { className: 'help', textContent: `${p.name} · ${fmtPop(p.pop)} · ${kind}` }));
+    const br = el('div', { className: 'btnrow' });
+    br.append(el('button', { className: 'primary', textContent: 'Make it a point', title: 'Always a point from now on: the roads are made again round it' }, { click: () => { snapshot(); C.pin(doc, p.id); campaignRegen({ type: 'point', id: p.id }); } }));
+    box.append(br);
+    box.append(el('p', { className: 'help', textContent: 'Not a point of the network. Points are chosen by size and spacing; making this one a point keeps it whatever they say.' }));
+  }
+
   function buildSelection(focusName) {
     const box = $('#selection');
     box.innerHTML = '';
@@ -1469,6 +1702,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (s.obj !== buildSelection.last) { buildSelection.last = s.obj; setTab('edit'); }
     const o = s.obj, upd = () => changed();
     let focusEl = null;
+    if (campaign() && (s.type === 'point' || s.type === 'pointLabel' || s.type === 'place' || (s.type === 'road' && o.net))) {
+      if (s.type === 'road') netRoadPanel(box, o);
+      else if (s.type === 'place') placePanel(box, o);
+      else focusEl = pointPanel(box, o);
+      if (focusName && focusEl) setTimeout(() => { focusEl.focus(); focusEl.select && focusEl.select(); }, 0);
+      return;
+    }
     if (s.type === 'town' || s.type === 'townLabel') {
       box.append(el('h3', { textContent: 'Village' }));
       const name = control(o, 'name', { type: 'text' }, upd);
@@ -1627,6 +1867,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const ext = el('div', { className: 'btnrow' });
     ext.append(el('button', { type: 'button', textContent: 'Extend map…', title: 'A bigger (or smaller) sheet, with your map kept on the side you pick' }, { click: extendMapDialog }));
     box.append(ext, el('p', { className: 'help', textContent: 'Changing the paper above keeps the map in the top-left corner. To grow it on another side, or all round, use Extend map.' }));
+    if (campaign()) {
+      box.append(el('p', { className: 'help', textContent: 'A campaign map has no visible hex grid. Its ground, width and terrain detail are on the World tab, under Location.' }));
+      box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
+      MM.GeoPanel.build();
+      return;
+    }
     const hexMM = el('input', { type: 'number', step: 0.5, min: 3, value: hexFlatsMM(doc.hexSize) }, {
       change: (e) => { const v = +e.target.value; if (!(v > 0)) return; snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); MM.GeoPanel.build(); },
     });
@@ -1779,10 +2025,24 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function newMapDialog() {
     const dlg = $('#newDialog'), form = $('#newForm');
     const p = Object.assign({}, doc.paper || MM.defaultPaper());
-    const opts = { hexMM: hexFlatsMM(doc.hexSize), orient: doc.orient || 'pointy', random: false };
+    const opts = { kind: campaign() ? 'campaign' : 'hex', hexMM: campaign() ? 42 : hexFlatsMM(doc.hexSize), orient: doc.orient || 'pointy', random: false,
+      km: campaign() && doc.geo ? Math.round(MM.Geo.groundSize(doc)[0] / 1000) : 100, terrain: campaign() && doc.geo ? Math.round(MM.Campaign.terrainM(doc)) : 1000 };
     const draw = () => {
       form.innerHTML = '';
+      const kinds = el('div', { className: 'chips' });
+      for (const [k, label, tip] of [['hex', 'Hex battle map', 'A battle map on a hex grid'], ['campaign', 'Campaign map', 'Towns joined by roads (point to point), made from real ground: you pick the area, the app makes the map']])
+        kinds.append(el('button', { type: 'button', textContent: label, title: tip, className: opts.kind === k ? 'active' : '' }, { click: () => { opts.kind = k; draw(); } }));
+      form.append(row('Kind', kinds));
       form.append(...paperControls(p, draw));
+      $('#newCreate').textContent = opts.kind === 'campaign' ? 'Pick the area…' : 'Create map';
+      if (opts.kind === 'campaign') {
+        form.append(row('Ground across (km)', el('input', { type: 'number', step: 5, min: 5, max: 2000, value: opts.km }, { change: (e) => { if (+e.target.value > 0) opts.km = +e.target.value; } })));
+        form.lastChild.title = 'How much ground the sheet covers from left to right, to start with: zooming the world map changes it';
+        form.append(row('Terrain detail (m)', el('input', { type: 'number', step: 100, min: 100, max: 5000, value: opts.terrain }, { change: (e) => { if (+e.target.value >= 50) opts.terrain = +e.target.value; } })));
+        form.lastChild.title = 'The size of the hidden hexes woods, water, marsh and hills are read into: smaller is finer and slower';
+        form.append(el('p', { className: 'help', textContent: 'Next you pick the area on a world map. The app then reads the land cover, heights, rivers and settlements there, and makes the map: the towns, the roads between them, woods, hills and rivers. It needs the settlement data on this computer (node maps/geonames.js).' }));
+        return;
+      }
       form.append(row('Hex size (mm across flats)', el('input', { type: 'number', step: 0.5, min: 3, value: opts.hexMM }, {
         change: (e) => { if (+e.target.value > 0) opts.hexMM = +e.target.value; draw(); },
       })));
@@ -1797,9 +2057,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     draw();
     $('#newCancel').onclick = () => dlg.close();
     $('#newCreate').onclick = () => {
+      if (opts.kind === 'campaign') { newCampaign(p, opts); dlg.close(); return; }
       snapshot();
       const d = MM.newDoc(p);
       d.style = JSON.parse(JSON.stringify(doc.style));
+      // from a campaign map: the battle map's own grid, roads and slope band instead of the campaign's
+      if (campaign()) for (const k in MM.Campaign.STYLE) d.style[k] = JSON.parse(JSON.stringify(MM.DEFAULT_STYLE[k]));
       d.hexSize = hexRadiusPx(opts.hexMM);
       d.orient = opts.orient;
       if (opts.random) MM.generateMap(d, Math.floor(Math.random() * 1e6));
@@ -1809,6 +2072,27 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       updateExportOptions();
     };
     dlg.showModal();
+  }
+
+  /* A new campaign map: the sheet, then the area on the world map (its frame starts opts.km across, on the current
+     map's centre if it has one), then the World tab's Network card makes the whole map. Cancelling the world map
+     leaves the current map as it is. */
+  function newCampaign(p, opts) {
+    const C = MM.Campaign, d = MM.newDoc(p);
+    d.style = JSON.parse(JSON.stringify(campaign() ? doc.style : Object.assign({}, doc.style, C.STYLE)));
+    d.kind = 'campaign'; // the world map shows the width in km
+    d.hexSize = (opts.terrain / SQ3) / ((opts.km * 1000) / d.width);
+    const start = { mph: opts.terrain };
+    if (doc.geo && MM.Geo.valid(doc.geo)) [start.lat, start.lon] = MM.Geo.centre(doc);
+    MM.GeoPicker.open(d, (lat, lon, mph) => {
+      snapshot();
+      C.setup(d, { lat, lon, widthKm: (mph * d.width) / (d.hexSize * SQ3) / 1000, terrain: opts.terrain });
+      setDoc(d);
+      updateExportOptions();
+      setTab('world');
+      MM.GeoPanel.open('network');
+      MM.NetworkPanel.makeAll();
+    }, start);
   }
 
   /* ---------- style form ---------- */
@@ -1872,6 +2156,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['labelSpacing', 'Letter spacing', 'range', -0.5, 3, 0.05], ['labelRot', 'Default rotation', 'range', -180, 180, 1],
       ['labelUpper', 'Village names in capitals', 'check'],
     ]],
+    // campaign maps only (js/campaign.js): the points' dots and names, in mm
+    ['Campaign points', [
+      ['netDot', 'Dot', 'range', 0.3, 2.5, 0.05], ['netKeyDot', 'Key town dot', 'range', 0.5, 3, 0.05],
+      ['netLabel', 'Name size', 'range', 1.5, 6, 0.1], ['netKeyLabel', 'Key town name size', 'range', 2, 8, 0.1],
+      ['netHalo', 'Halo round names', 'color'],
+    ], 'campaign'],
     ['Hex grid & markers', [
       ['gridMode', 'Grid', 'select', [['ticks', 'Edge ticks'], ['lines', 'Full lines'], ['none', 'Hidden']]],
       ['gridColor', 'Grid colour', 'color'], ['gridAlpha', 'Grid opacity', 'range', 0, 1, 0.01],
@@ -1922,11 +2212,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     labelSpacing: (v) => `${(v * 10).toFixed(1)}%`, // of the letter height
     inkLineWeight: (v) => `${v.toFixed(2)} mm`, inkHachWeight: (v) => `${v.toFixed(2)} mm`,
     inkBrookMax: (v) => `${v.toFixed(2)} hex`,
+    netDot: (v) => `${v.toFixed(2)} mm`, netKeyDot: (v) => `${v.toFixed(2)} mm`, netLabel: (v) => `${v.toFixed(1)} mm`, netKeyLabel: (v) => `${v.toFixed(1)} mm`,
     hillShape: (v) => v.toFixed(2), hillSimplify: (v) => v.toFixed(2), hillWobble: (v) => v.toFixed(2),
   };
   // watercolour-only groups; the rest (fieldworks, labels, grid) serve both looks
   const WATERCOLOUR_ONLY = new Set(['Paper & watercolour', 'Elevation', 'Woods & fields', 'Field parcels', 'Marsh', 'Water', 'Roads & villages']);
   const groupLook = (group, tag) => tag || (WATERCOLOUR_ONLY.has(group) ? 'watercolour' : 'both');
+  const CAMPAIGN_HIDES = new Set(['Field parcels', 'Fieldworks', 'Hex grid & markers']);
 
   function buildStyleForm() {
     const box = $('#styleForm');
@@ -1955,7 +2247,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['Export style…', () => download(new Blob([JSON.stringify(doc.style, null, 2)], { type: 'application/json' }), 'map-style.json')],
       ['Import style…', () => pickFile((txt) => { snapshot(); doc.style = Object.assign({}, MM.DEFAULT_STYLE, MM.migrateHillStyle(JSON.parse(txt))); buildStyleForm(); buildToolOptions(); changed(); })],
       '-',
-      ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(MM.DEFAULT_STYLE)); buildStyleForm(); buildToolOptions(); changed(); }],
+      ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, campaign() ? MM.Campaign.STYLE : {}))); buildStyleForm(); buildToolOptions(); changed(); }],
     ]);
     const head = el('div', { className: 'stylehead' });
     head.append(el('h3', { textContent: look === 'ink' ? 'Style file' : 'Season', title: look === 'ink' ? 'Reset, export or import the style' : 'Seasons change colours only; strengths, sizes and fonts stay.' }), more);
@@ -1964,8 +2256,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (look === 'watercolour') top.append(seasons);
     box.append(top);
     // one group open at a time; remember which across rebuilds
+    const camp = campaign();
     for (const [group, items, tag] of STYLE_UI) {
-      const gl = groupLook(group, tag);
+      // a campaign map has no fields, fieldworks, hex grid or markers to style; only it has points
+      if (tag === 'campaign' ? !camp : camp && CAMPAIGN_HIDES.has(group)) continue;
+      const gl = tag === 'campaign' ? 'both' : groupLook(group, tag);
       if (gl !== 'both' && gl !== look) continue;
       const d = el('details', { className: 'acc', open: S.styleOpen === group });
       d.append(el('summary', { textContent: group }));
@@ -1976,7 +2271,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const body = el('div', { className: 'accbody' });
       for (const [key, label, type, a, b, c] of items) {
         let spec;
-        if (type === 'range') spec = { type, min: a, max: b, step: c, def: MM.getPath(MM.DEFAULT_STYLE, key), log: STYLE_LOG.has(key), unit: STYLE_UNITS[key] };
+        if (type === 'range') {
+          // a campaign map's own starting values are its defaults, and its sliders reach them
+          const def = camp && key in MM.Campaign.STYLE ? MM.Campaign.STYLE[key] : MM.getPath(MM.DEFAULT_STYLE, key);
+          spec = { type, min: def < a ? def * 0.5 : a, max: def > b ? def * 2 : b, step: c, def, log: STYLE_LOG.has(key), unit: STYLE_UNITS[key] };
+        }
         else if (type === 'select') spec = { type, options: a, numeric: !!b };
         else spec = { type };
         body.append(row(label, control(doc.style, key, spec, () => { changed(); if (key.startsWith('levels') || key.startsWith('forest') || key === 'fieldColor' || key.startsWith('parcel') || key === 'waterColor' || key === 'marshColor') buildToolOptions(); })));
@@ -2022,6 +2321,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const r of d.rivers) MM.migrateRiver(r, d.style);
     MM.applyPaper(d, d.paper || MM.paperFromSize(d));
     if (d.geo && !MM.Geo.valid(d.geo)) delete d.geo;
+    MM.Campaign.normalize(d);
     if (d.trace) {
       if (!(d.trace.w > 0 && d.trace.h > 0 && d.trace.scale > 0)) delete d.trace;
       else {
@@ -2075,6 +2375,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     const want = [...sel.options].find((o) => o.value === keep && !o.disabled) || [...sel.options].find((o) => o.value === String(Math.min(best, 200)));
     if (want) sel.value = want.value;
+  }
+  // whether a rendered canvas holds anything: a few pixels across it are not all fully transparent
+  function drew(c) {
+    const g = c && c.width && c.getContext('2d', { willReadFrequently: true });
+    if (!g) return false;
+    for (let j = 1; j < 8; j++) for (let i = 1; i < 8; i++) if (g.getImageData(Math.floor((c.width * i) / 8), Math.floor((c.height * j) / 8), 1, 1).data[3]) return true;
+    return false;
   }
   // PNG pHYs chunk so the file prints at the right physical size
   function withDpi(buf, dpi) {
@@ -2134,11 +2441,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     $('#busy').hidden = false;
     $('#busy').textContent = 'Exporting…';
     await new Promise((r) => setTimeout(r, 30));
+    let map = null, sheet = null;
     try {
       await document.fonts.ready;
       const { k, W, H } = exportSize(dpi);
-      const map = MM.renderMap(doc, k);
-      const sheet = document.createElement('canvas');
+      map = MM.renderMap(doc, k, { once: true });
+      // a browser short of memory hands back a canvas that draws nothing: say so rather than save an empty file
+      if (!drew(map)) throw new Error(`the browser ran out of memory for ${W} × ${H} pixels. Try a lower dpi, or close other tabs`);
+      sheet = document.createElement('canvas');
       sheet.width = W; sheet.height = H;
       const sc = sheet.getContext('2d');
       sc.fillStyle = doc.paper.marginColor || '#ffffff';
@@ -2152,9 +2462,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         download(makePdf(new Uint8Array(await jpg.arrayBuffer()), W, H, doc.paper.w, doc.paper.h, title), name);
       } else {
         const blob = await new Promise((res) => sheet.toBlob(res, 'image/png'));
+        if (!blob) throw new Error('the browser could not encode the image');
         download(withDpi(await blob.arrayBuffer(), dpi), name);
       }
     } catch (e) { alert('Export failed: ' + e.message); }
+    // let go of the big canvases now, not whenever the browser gets round to it
+    if (map) map.width = map.height = 0;
+    if (sheet) sheet.width = sheet.height = 0;
     $('#busy').textContent = 'Rendering…';
     $('#busy').hidden = true;
   };
