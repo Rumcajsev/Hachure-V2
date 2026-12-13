@@ -703,7 +703,7 @@
   // step: about 1 mm on a battle map's hex (6% of its radius); a campaign map's hexes are only its terrain detail, so
   // its paths take the same step on paper (markScale) instead of one six times finer, with six times the points
   MM.densePaths = function (doc) {
-    const S = doc.hexSize, step = (MM.Campaign ? MM.Campaign.markScale(doc) : S) * 0.06;
+    const S = doc.hexSize, step = MM.Kinds.markScale(doc) * 0.06;
     const roads = doc.roads.filter((r) => r.pts.length >= 2).map((r) => ({ ref: r, pts: MM.smoothPath(r.pts, step) }));
     const rivers = doc.rivers.filter((r) => r.pts.length >= 2).map((r) => {
       const pts = MM.smoothPath(r.pts, step), cum = MM.cumLen(pts), tot = cum[cum.length - 1] || 1;
@@ -1055,7 +1055,7 @@
      their width), big-river outlines minus islands, and lake hexes. Close enough to the painted edge for bridges,
      which overhang the banks anyway. kind: 'line' | 'area' (big river or lake) | null */
   MM.waterTest = function (doc, dense) {
-    const S = doc.hexSize, step = (MM.Campaign ? MM.Campaign.markScale(doc) : S) * 0.05;
+    const S = doc.hexSize, step = MM.Kinds.markScale(doc) * 0.05;
     const bigs = (doc.bigRivers || []).filter((b) => b.pts.length >= 3).map((b) => {
       const p = MM.closedSmooth(b.pts, step), xs = p.map((q) => q[0]), ys = p.map((q) => q[1]);
       return { p, island: !!b.island, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
@@ -1678,7 +1678,7 @@
   function drawBridges(ctx, doc, dense) {
     // S: the hex radius the bridge's own marks are sized by (the reference hex on a campaign map); the deck's
     // thickness follows the road width, which is already converted
-    const st = doc.style, S = MM.Campaign ? MM.Campaign.markScale(doc) : doc.hexSize, style = st.bridgeStyle || 'stone';
+    const st = doc.style, S = MM.Kinds.markScale(doc), style = st.bridgeStyle || 'stone';
     for (const b of MM.bridges(doc, dense)) {
       const L = b.w + S * 0.14, T = st.roadWidth * doc.hexSize * 1.8 * Math.max(0.8, b.rw ?? 1);
       ctx.save();
@@ -2671,12 +2671,12 @@
   /* Terrain cache keys. The terrain is built in two steps with different costs:
      - fields (distance fields, blurs, noise): the slow part. gkey = what they depend on.
      - painting the pixels from the fields: pkey = every other style key the terrain reads.
-     Style keys in INK_ONLY are only read by the vector ink and finish (stages 2 and 3), so changing them
-     leaves the terrain as it is. A style key in neither list counts as a paint key: a new setting can cost a
+     Style keys in OVERLAY_KEYS are only read by the vector layers and finish drawn over the terrain (stages 2 and 3),
+     so changing them leaves the terrain as it is; neither are other looks' keys (MM.lookOwning). A style key in neither list counts as a paint key: a new setting can cost a
      repaint it didn't need, but never leaves a stale terrain. */
   const TERRAIN_GEOM = ['washScale', 'hillShape', 'hillSimplify', 'hillWobble', 'forestSmooth', 'forestWarp', 'waterSmooth', 'waterWarp',
     'marshSmooth', 'marshWarp', 'marshPools', 'roadWidth', 'riverWidth'];
-  const INK_ONLY = new Set(['grain', 'speckle', 'speckleColors', 'vignette', 'fieldColor', 'fieldAlpha', 'parcelTints', 'parcelInk',
+  const OVERLAY_KEYS = new Set(['grain', 'speckle', 'speckleColors', 'vignette', 'fieldColor', 'fieldAlpha', 'parcelTints', 'parcelInk',
     'parcelPale', 'parcelTint', 'parcelTooth', 'marshColor', 'marshReed', 'marshAlpha', 'marshSpacing', 'marshTufts', 'waterStreaks',
     'waterStreak', 'riverFill', 'riverEdge', 'riverOutline', 'worksColor', 'worksEarth', 'worksEarthAlpha', 'worksWidth', 'worksTicks',
     'worksWobble', 'fortGround', 'roadColor', 'roadAlpha', 'bridgeColor', 'bridgeEdge', 'bridgeStyle', 'townRed', 'townDark', 'wallColor',
@@ -2689,8 +2689,8 @@
     const st = doc.style, g = [doc.width, doc.height, doc.hexSize, doc.orient, doc.gridOffset, doc.gridAnchor, doc.seed, doc.texShift || 0, (st.levels || []).length];
     for (const key of TERRAIN_GEOM) g.push(st[key]);
     const p = {};
-    // the ink look's own keys (ink*, look) never touch the watercolour terrain
-    for (const key of Object.keys(st).sort()) if (!INK_ONLY.has(key) && !TERRAIN_GEOM.includes(key) && key !== 'look' && !key.startsWith('ink')) p[key] = st[key];
+    // other looks' own keys (ink*, …) and the look itself never touch the watercolour terrain
+    for (const key of Object.keys(st).sort()) if (!OVERLAY_KEYS.has(key) && !TERRAIN_GEOM.includes(key) && key !== 'look' && !MM.lookOwning(key)) p[key] = st[key];
     return { gkey: JSON.stringify(g), pkey: JSON.stringify(p) };
   }
 
@@ -2698,8 +2698,12 @@
      and the view's cached terrain and fields stay as they are. Keeping an export's terrain held hundreds of MB (a
      200 dpi A3 sheet: about 0.4 GB) and dropped the view's fields, so the next edit drew the whole map again. */
   MM.renderMap = function (doc, k, opt = {}) {
-    if (MM.Campaign) doc = MM.Campaign.renderDoc(doc); // a campaign map's mark sizes, converted for its hexes
-    if (doc.style.look === 'ink' && MM.renderInk) return MM.renderInk(doc, k);
+    doc = MM.Kinds.renderDoc(doc); // a map with hidden hexes: its mark sizes, converted for its hexes
+    return MM.lookOf(doc.style).render(doc, k, opt);
+  };
+
+  /* The watercolour look (the Rivoli wash): cached raster terrain, then the vector layers and the paper finish. */
+  function renderWatercolour(doc, k, opt = {}) {
     const W = Math.max(1, Math.round(doc.width * k)), H = Math.max(1, Math.round(doc.height * k));
     const { gkey, pkey } = terrainKeys(doc);
     const hexes = new Map();
@@ -2811,7 +2815,10 @@
     tick('finish');
     out.stats = { terrain: t1 - t0, total: performance.now() - t0, mode, stages };
     return out;
-  };
+  }
+  MM.defineLook('watercolour', {
+    label: 'Watercolour', tip: 'Hand-painted watercolour wash (the Rivoli look)', render: renderWatercolour, seasons: true,
+  });
 
   // the cached terrain (washes, woods, water, hills; no roads, towns or names) at preview scale k, or null: the
   // campaign graph view's background, so the old network does not show under the graph

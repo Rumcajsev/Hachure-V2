@@ -50,16 +50,9 @@
     // campaign maps (js/campaign.js): the points' dots (radius) and names (letter size), in mm on paper, and the pale
     // halo round the names
     netDot: 0.75, netKeyDot: 1.2, netLabel: 2.5, netKeyLabel: 3.4, netHalo: '#eee6c4',
-    // Look: 'watercolour' (the Rivoli wash) or 'ink' (pen-and-ink battle plan). The ink* keys are read only by the
-    // ink look; line weights are in mm, hachure length in hex radii, the others are multipliers.
+    // Look: which renderer draws the map, a name in MM.LOOKS (see MM.defineLook below). The keys above are the
+    // watercolour look's and the shared ones; every other look adds its own, under its prefix, when it registers.
     look: 'watercolour',
-    inkPaper: '#fcfbf6', inkColor: '#1c1b19', inkLineWeight: 0.25, inkJitter: 1, inkGrain: 0.12,
-    inkHachColor: '#2f2c28', inkHachLength: 0.25, inkHachDensity: 1, inkHachWeight: 0.15, inkFestoon: true,
-    inkTreeColors: ['#3f8b3b', '#4b9a43', '#35793a', '#5aa24a'], inkTreeOutline: '#1d3a1b', inkTreeSize: 1.4, inkTreeSpacing: 1, inkLoneTrees: 0.4,
-    inkOlive: '#adc35a', inkOliveEdge: '#4f5d22', inkParcelTints: ['#c8c75c', '#adc35a', '#93b453', '#7aa04a'],
-    inkWater: '#2350d2', inkWaterFill: '#b3d0f2', inkBrookMax: 0.2, inkMarsh: '#2b7186',
-    inkBuilding: '#1c1b19', inkRoof: '#c9452f',
-    inkLabelFont: 'Patrick Hand SC', inkLetterJitter: 1,
   };
 
   /* A style saved before the hill controls existed (it carries the old contour keys but no hillShape) opens close to
@@ -69,6 +62,34 @@
     st.hillShape = 0;
     st.hillWobble = st.levelWarp ?? 0.45;
     return st;
+  };
+
+  /* Looks: the art styles a map can be drawn in (style.look). The map's content is the same in every look; a look
+     only decides how it is drawn. Each look's renderer file registers it:
+       MM.defineLook(name, {
+         label, tip,          the Look button in Art style, and its tooltip
+         render(doc, k, opt)  draws the whole map at scale k; returns a canvas doc.width*k × doc.height*k
+         prefix,              the start of the look's own style keys ('ink' → inkPaper, inkColor…); keys with another
+                              look's prefix never touch this look's caches. None for watercolour: its keys are the base.
+         defaults,            those keys' starting values, added to MM.DEFAULT_STYLE
+         labelFont(st),       the font the look letters names in (picking campaign names on the map must match it)
+         seasons,             true when the season colour presets apply
+       })
+     Its settings go in the Art style panel as STYLE_UI groups tagged with its name (js/app.js). Shared pieces of
+     drawing (grid, markers, fieldworks, forts, town walls, campaign points) are in MM._render (js/render.js). */
+  MM.LOOKS = {};
+  MM.defineLook = function (name, spec) {
+    const look = Object.assign({ name, label: name, tip: '', prefix: null, defaults: {}, labelFont: (st) => st.labelFont, seasons: false }, spec);
+    for (const key in look.defaults) if (!(key in MM.DEFAULT_STYLE)) MM.DEFAULT_STYLE[key] = JSON.parse(JSON.stringify(look.defaults[key]));
+    MM.LOOKS[name] = look;
+    return look;
+  };
+  // the look a style is drawn in; an unknown look (a map from a newer version) falls back to watercolour
+  MM.lookOf = (style) => MM.LOOKS[style && style.look] || MM.LOOKS.watercolour;
+  // the look whose own key this is (by prefix), or null for a base / shared key
+  MM.lookOwning = function (key) {
+    for (const name in MM.LOOKS) { const p = MM.LOOKS[name].prefix; if (p && key.startsWith(p) && key.length > p.length && key[p.length] === key[p.length].toUpperCase()) return name; }
+    return null;
   };
 
   /* Colour presets (seasons). They only change colours; strengths, sizes and fonts stay as you set them. */

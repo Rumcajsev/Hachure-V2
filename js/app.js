@@ -152,7 +152,7 @@
   const C = MM.Campaign;
   // the points' names where the map draws them, with their boxes (for picking and dragging them)
   function netNames() {
-    const ink = doc.style.look === 'ink', d = ink ? Object.assign({}, doc, { style: Object.assign({}, doc.style, { labelFont: doc.style.inkLabelFont }) }) : doc;
+    const font = MM.lookOf(doc.style).labelFont(doc.style), d = font === doc.style.labelFont ? doc : Object.assign({}, doc, { style: Object.assign({}, doc.style, { labelFont: font }) });
     const roads = MM.densePaths(doc).roads.filter((r) => r.ref.net).map((r) => r.pts);
     const measure = (text, font, sp) => { vctx.save(); vctx.font = font; if ('letterSpacing' in vctx) vctx.letterSpacing = sp + 'px'; const w = vctx.measureText(text).width; vctx.restore(); return w; };
     return C.placeNames(d, roads, measure).map((l) => { const w = measure(l.text, l.font, l.spacing), h = l.size * 0.8; return Object.assign(l, { x0: l.x, x1: l.x + w, y0: l.y - h / 2, y1: l.y + h / 2 }); });
@@ -681,11 +681,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const n = S.live.obj;
       ctx.lineCap = ctx.lineJoin = 'round';
       ctx.strokeStyle = doc.style.roadColor; ctx.globalAlpha = 0.9;
-      ctx.lineWidth = Math.max(2 * px, C.renderDoc(doc).style.roadWidth * doc.hexSize);
+      ctx.lineWidth = Math.max(2 * px, MM.Kinds.renderDoc(doc).style.roadWidth * doc.hexSize);
       for (const e of C.edgesAt(doc, n.id)) {
         const r = C.roadById(doc, e.id);
         if (!r) continue;
-        ctx.beginPath(); MM.smoothPath(r.pts, C.markScale(doc) * 0.06).forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
+        ctx.beginPath(); MM.smoothPath(r.pts, MM.Kinds.markScale(doc) * 0.06).forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
       }
       ctx.globalAlpha = 1;
       ctx.beginPath(); ctx.arc(n.x, n.y, (n.key ? doc.style.netKeyDot : doc.style.netDot) * MM.PXMM, 0, Math.PI * 2);
@@ -818,7 +818,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const [list, type] of [[dense.roads, 'road'], [dense.rivers, 'river']])
       for (const d of list) {
         const n = MM.nearestOnPath(d.pts, mx, my);
-        const w = type === 'river' ? d.widths[n.idx] / 2 : (C.renderDoc(doc).style.roadWidth * Sx * (d.ref.w ?? 1)) / 2;
+        const w = type === 'river' ? d.widths[n.idx] / 2 : (MM.Kinds.renderDoc(doc).style.roadWidth * Sx * (d.ref.w ?? 1)) / 2;
         if (n && n.d < w + tol) {
           const vi = d.ref.pts.findIndex((p) => Math.hypot(p[0] - mx, p[1] - my) < tol);
           return { type, obj: d.ref, vi: vi >= 0 ? vi : undefined };
@@ -2286,14 +2286,16 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }, start);
   }
 
-  /* ---------- style form ---------- */
+  /* ---------- style form ----------
+     [group, items, tag]: tag is the look the group belongs to (a name in MM.LOOKS), 'campaign' for campaign maps
+     only, or none for a group every look reads. A new look adds its groups here, tagged with its name. */
   const STYLE_UI = [
     ['Paper & watercolour', [
       ['wash.0', 'Wash colour A', 'color'], ['wash.1', 'Wash colour B', 'color'],
       ['washAmount', 'Wash strength', 'range', 0, 1, 0.01], ['washLum', 'Wash light/dark', 'range', 0, 1, 0.01],
       ['washScale', 'Wash size', 'range', 150, 2000, 10], ['bloom', 'Bloom edges', 'range', 0, 1.5, 0.01],
       ['grain', 'Paper grain', 'range', 0, 2.5, 0.01], ['speckle', 'Speckles', 'range', 0, 3, 0.01], ['vignette', 'Vignette', 'range', 0, 1, 0.01],
-    ]],
+    ], 'watercolour'],
     ['Elevation', [
       ['levels.0', 'Level 0', 'color'], ['levels.1', 'Level 1', 'color'], ['levels.2', 'Level 2', 'color'],
       ['levels.3', 'Level 3', 'color'], ['levels.4', 'Level 4', 'color'], ['levels.5', 'Level 5', 'color'],
@@ -2303,31 +2305,31 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['slopeColor', 'Stipple colour', 'color'],
       ['slopeDensity', 'Stipple density', 'range', 0, 1, 0.01], ['slopeFalloff', 'Stipple falloff', 'range', 0.3, 4, 0.05],
       ['slopeDotSize', 'Stipple dot size', 'range', 0.005, 0.04, 0.001], ['slopeDotSpacing', 'Stipple spacing', 'range', 0.02, 0.12, 0.001],
-    ]],
+    ], 'watercolour'],
     ['Woods & fields', [
       ['forestColors.0', 'Wood colour A', 'color'], ['forestColors.1', 'Wood colour B', 'color'], ['forestTint', 'Under-tint', 'color'],
       ['forestTintAmt', 'Under-tint amount', 'range', 0, 1, 0.01], ['forestDensity', 'Dot density', 'range', 0, 1, 0.01],
       ['forestDotSize', 'Dot size', 'range', 0.01, 0.07, 0.001], ['forestDotSpacing', 'Dot spacing', 'range', 0.04, 0.25, 0.001],
       ['forestSmooth', 'Outline smoothing', 'range', 0, 1.4, 0.01], ['forestWarp', 'Outline wobble', 'range', 0, 0.8, 0.01],
       ['fieldColor', 'Field hatching', 'color'], ['fieldAlpha', 'Hatching strength', 'range', 0, 0.8, 0.01],
-    ]],
+    ], 'watercolour'],
     ['Field parcels', [
       ['parcelTints.0', 'Yellow-green', 'color'], ['parcelTints.1', 'Light green', 'color'], ['parcelTints.2', 'Green', 'color'], ['parcelTints.3', 'Deep green', 'color'],
       ['parcelInk', 'Line ink', 'color'], ['parcelPale', 'Pale line ink', 'color'],
       ['parcelTint', 'Tint strength', 'range', 0, 2, 0.01], ['parcelTooth', 'Paper tooth', 'range', 0, 1.5, 0.01],
-    ]],
+    ], 'watercolour'],
     ['Marsh', [
       ['marshColor', 'Water dashes', 'color'], ['marshAlpha', 'Dash strength', 'range', 0, 1, 0.01],
       ['marshSpacing', 'Dash row spacing', 'range', 0.03, 0.2, 0.001], ['marshTint', 'Under-tint', 'color'],
       ['marshTintAmt', 'Under-tint amount', 'range', 0, 1, 0.01], ['marshPools', 'Pools', 'range', 0, 1, 0.01],
       ['marshReed', 'Reed colour', 'color'], ['marshTufts', 'Reed tufts', 'range', 0, 1, 0.01],
       ['marshSmooth', 'Outline smoothing', 'range', 0, 1.4, 0.01], ['marshWarp', 'Outline wobble', 'range', 0, 0.8, 0.01],
-    ]],
+    ], 'watercolour'],
     ['Water', [
       ['waterColor', 'Water colour', 'color'], ['waterEdge', 'Bank colour', 'color'],
       ['waterStreaks', 'Flow streaks', 'range', 0, 1, 0.01], ['waterStreak', 'Streak colour', 'color'],
       ['waterSmooth', 'Lake smoothing', 'range', 0, 1.6, 0.01], ['waterWarp', 'Bank wobble', 'range', 0, 0.8, 0.01],
-    ]],
+    ], 'watercolour'],
     ['Fieldworks', [
       ['worksColor', 'Parapet & ditch', 'color'], ['worksEarth', 'Earth', 'color'], ['worksEarthAlpha', 'Earth strength', 'range', 0, 1, 0.01],
       ['worksTicks', 'Ditch ticks', 'range', 0, 1, 0.01], ['worksWidth', 'Size', 'range', 0.4, 2.5, 0.05],
@@ -2340,7 +2342,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['townRed', 'Red roofs', 'color'], ['townDark', 'Dark roofs', 'color'], ['wallColor', 'Walls', 'color'],
       ['townStone', 'Grey stone town', 'color'], ['townGlacis', 'Glacis round it', 'color'], ['townRampart', 'Stone rampart', 'color'],
       ['buildingScale', 'Building size', 'range', 0.4, 2.5, 0.05],
-    ]],
+    ], 'watercolour'],
     ['Labels', [
       ['labelFont', 'Village font', 'select', MM.FONTS], ['labelWeight', 'Weight', 'select', [400, 500, 600, 700], true],
       ['labelColor', 'Colour', 'color'], ['labelSize', 'Default size', 'range', 0.08, 0.6, 0.01],
@@ -2360,7 +2362,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['gridHand', 'Hand-drawn', 'range', 0, 1, 0.01],
       ['markerFill', 'Marker fill', 'color'], ['markerText', 'Marker letter', 'color'],
     ]],
-    // ink look (style.look === 'ink')
+    // ink look (js/render-ink.js)
     ['Ink & paper', [
       ['inkPaper', 'Paper', 'color'], ['inkColor', 'Ink', 'color'],
       ['inkLineWeight', 'Line weight (mm)', 'range', 0.1, 0.6, 0.01], ['inkJitter', 'Hand wobble', 'range', 0, 1.6, 0.05],
@@ -2406,18 +2408,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     netDot: (v) => `${v.toFixed(2)} mm`, netKeyDot: (v) => `${v.toFixed(2)} mm`, netLabel: (v) => `${v.toFixed(1)} mm`, netKeyLabel: (v) => `${v.toFixed(1)} mm`,
     hillShape: (v) => v.toFixed(2), hillSimplify: (v) => v.toFixed(2), hillWobble: (v) => v.toFixed(2),
   };
-  // watercolour-only groups; the rest (fieldworks, labels, grid) serve both looks
-  const WATERCOLOUR_ONLY = new Set(['Paper & watercolour', 'Elevation', 'Woods & fields', 'Field parcels', 'Marsh', 'Water', 'Roads & villages']);
-  const groupLook = (group, tag) => tag || (WATERCOLOUR_ONLY.has(group) ? 'watercolour' : 'both');
   const CAMPAIGN_HIDES = new Set(['Field parcels', 'Fieldworks', 'Hex grid & markers']);
 
   function buildStyleForm() {
     const box = $('#styleForm');
     box.innerHTML = '';
-    const look = doc.style.look === 'ink' ? 'ink' : 'watercolour';
+    const L = MM.lookOf(doc.style), look = L.name;
     // Look: which renderer draws the map. Each keeps its own settings, so switching back and forth loses nothing.
     const looks = el('div', { className: 'chips' });
-    for (const [name, label, tip] of [['watercolour', 'Watercolour', 'Hand-painted watercolour wash (the Rivoli look)'], ['ink', 'Ink plan', 'Pen-and-ink battle plan: hachured ridges, tree symbols, flat colour']]) {
+    for (const { name, label, tip } of Object.values(MM.LOOKS)) {
       looks.append(el('button', { textContent: label, className: look === name ? 'active' : '', title: tip }, {
         click: () => { if (look === name) return; snapshot(); doc.style.look = name; buildStyleForm(); changed(); },
       }));
@@ -2441,18 +2440,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, campaign() ? MM.Campaign.STYLE : {}))); buildStyleForm(); buildToolOptions(); changed(); }],
     ]);
     const head = el('div', { className: 'stylehead' });
-    head.append(el('h3', { textContent: look === 'ink' ? 'Style file' : 'Season', title: look === 'ink' ? 'Reset, export or import the style' : 'Seasons change colours only; strengths, sizes and fonts stay.' }), more);
+    head.append(el('h3', { textContent: L.seasons ? 'Season' : 'Style file', title: L.seasons ? 'Seasons change colours only; strengths, sizes and fonts stay.' : 'Reset, export or import the style' }), more);
     const top = el('section');
     top.append(head);
-    if (look === 'watercolour') top.append(seasons);
+    if (L.seasons) top.append(seasons);
     box.append(top);
     // one group open at a time; remember which across rebuilds
     const camp = campaign();
     for (const [group, items, tag] of STYLE_UI) {
       // a campaign map has no fields, fieldworks, hex grid or markers to style; only it has points
       if (tag === 'campaign' ? !camp : camp && CAMPAIGN_HIDES.has(group)) continue;
-      const gl = tag === 'campaign' ? 'both' : groupLook(group, tag);
-      if (gl !== 'both' && gl !== look) continue;
+      if (tag && tag !== 'campaign' && tag !== look) continue;
       const d = el('details', { className: 'acc', open: S.styleOpen === group });
       d.append(el('summary', { textContent: group }));
       d.addEventListener('toggle', () => {

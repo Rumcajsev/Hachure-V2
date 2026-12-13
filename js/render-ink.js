@@ -480,7 +480,7 @@
         }
       }
       // lone trees and little clumps on open ground (not on fields, marsh or water)
-      const M = MM.Campaign ? MM.Campaign.markScale(doc) : S; // lone trees a hex (the reference hex on a campaign map)
+      const M = MM.Kinds.markScale(doc); // lone trees a hex (the reference hex on a map with hidden hexes)
       const n = Math.round(((doc.width * doc.height) / (M * M)) * 0.35 * (st.inkLoneTrees ?? 0.4));
       for (let k = 0; k < n; k++) {
         const x = rand() * doc.width, y = rand() * doc.height, c = rand() < 0.3 ? 2 + Math.floor(rand() * 3) : 1;
@@ -738,4 +738,20 @@
     out.stats = { terrain: 0, total: performance.now() - t0, mode: 'ink' };
     return out;
   };
+
+  /* Line weights are in mm, hachure length in hex radii, the others are multipliers. The ink look also reads a few
+     shared keys: roadWidth, buildingScale, forest/water/marsh smoothing, levelSmooth / levelWarp (ridge outlines). */
+  MM.defineLook('ink', {
+    label: 'Ink plan', tip: 'Pen-and-ink battle plan: hachured ridges, tree symbols, flat colour', render: MM.renderInk,
+    prefix: 'ink', labelFont: (st) => st.inkLabelFont,
+    defaults: {
+      inkPaper: '#fcfbf6', inkColor: '#1c1b19', inkLineWeight: 0.25, inkJitter: 1, inkGrain: 0.12,
+      inkHachColor: '#2f2c28', inkHachLength: 0.25, inkHachDensity: 1, inkHachWeight: 0.15, inkFestoon: true,
+      inkTreeColors: ['#3f8b3b', '#4b9a43', '#35793a', '#5aa24a'], inkTreeOutline: '#1d3a1b', inkTreeSize: 1.4, inkTreeSpacing: 1, inkLoneTrees: 0.4,
+      inkOlive: '#adc35a', inkOliveEdge: '#4f5d22', inkParcelTints: ['#c8c75c', '#adc35a', '#93b453', '#7aa04a'],
+      inkWater: '#2350d2', inkWaterFill: '#b3d0f2', inkBrookMax: 0.2, inkMarsh: '#2b7186',
+      inkBuilding: '#1c1b19', inkRoof: '#c9452f',
+      inkLabelFont: 'Patrick Hand SC', inkLetterJitter: 1,
+    },
+  });
 })();
