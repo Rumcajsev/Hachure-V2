@@ -356,6 +356,46 @@ for (const A of process.argv.includes('--file') ? [] : AREAS) {
   check(rid && !C.edgeById(doc, e3.id) && C.edgeById(doc, rid), `a road's end moved onto another point (${node(other).name} → ${target.name}) makes that road instead`);
 }
 
+/* ---------- editing the graph (graph view): local edits, then the lines ---------- */
+{
+  console.log('\nEditing the graph (local: nothing generated again)');
+  const doc = C.setup(MM.newDoc(), { lat: 50.7231, lon: 23.252, widthKm: 100 }), places = loadPlaces(doc, doc.network.params), net = () => doc.network;
+  C.applyNetwork(doc, C.plan(doc, places, net().params, net().edits, { shapes: false }));
+  for (const r of doc.roads) if (r.net) r.unshaped = true;
+  net().unshaped = true;
+  const shaped = C.shapeNetwork(doc), topo = () => JSON.stringify([net().nodes.map((n) => n.id).sort(), net().edges.map((e) => e.id).sort()]);
+  check(shaped === net().edges.length && !net().unshaped && doc.roads.filter((r) => r.net).every((r) => r.pts.length > 2 && !r.unshaped), `the straight network gets its lines (${shaped} roads), with no town or road changed`);
+  const t0 = topo(), lines0 = JSON.stringify(doc.roads.filter((r) => r.net).map((r) => r.pts));
+  const inner = net().nodes.filter((n) => C.onSheet(doc, n) && n.x > 300 && n.x < doc.width - 300 && n.y > 300 && n.y < doc.height - 300);
+  const m = inner[0], before = C.edgesAt(doc, m.id).map((e) => e.id), others = doc.roads.filter((r) => r.net && !before.includes(r.id)).map((r) => JSON.stringify(r.pts));
+  C.graphMove(doc, m.id, m.x + 25, m.y);
+  check(topo() === t0 && C.edgesAt(doc, m.id).every((e) => C.roadById(doc, e.id).unshaped) && net().edits.moved[m.id], 'moving a town changes nothing else, and marks only its roads');
+  C.shapeNetwork(doc);
+  const othersAfter = doc.roads.filter((r) => r.net && !before.includes(r.id)).map((r) => JSON.stringify(r.pts));
+  check(JSON.stringify(othersAfter) === JSON.stringify(others) && C.edgesAt(doc, m.id).every((e) => { const r = C.roadById(doc, e.id), q = e.a === m.id ? r.pts[0] : r.pts[r.pts.length - 1]; return Math.hypot(q[0] - m.x, q[1] - m.y) < 0.11; }),
+    'only that town\'s roads are drawn again, ending on it');
+  // join two towns, take a road away, take a town off, add a settlement
+  let pair = null;
+  for (const a of inner) for (const b of inner) { if (+a.id >= +b.id || C.edgeById(doc, 'c' + C.linkKey(a.id, b.id))) continue; const d = Math.hypot(a.x - b.x, a.y - b.y); if (!pair || d < pair.d) pair = { a, b, d }; }
+  const nid = C.graphConnect(doc, pair.a.id, pair.b.id);
+  check(nid && C.edgeById(doc, nid) && C.roadById(doc, nid).unshaped && net().edits.links[nid.slice(1)] === 'add' && net().edges.length === JSON.parse(t0)[1].length + 1, `joining ${pair.a.name} and ${pair.b.name} adds that one road`);
+  check(C.graphConnect(doc, pair.a.id, pair.b.id) === null, 'joining them again does nothing');
+  const cut = net().edges.find((e) => e.id !== nid);
+  C.graphDisconnect(doc, cut.id);
+  check(!C.edgeById(doc, cut.id) && !C.roadById(doc, cut.id) && net().edits.links[cut.id.slice(1)] === 'remove', 'a road taken away goes, and stays away');
+  const off = inner.find((n) => n.id !== m.id && n.id !== pair.a.id && n.id !== pair.b.id), nTowns = net().nodes.length;
+  const offRoads = C.edgesAt(doc, off.id).map((e) => e.id);
+  C.graphRemoveTown(doc, off.id);
+  check(!C.nodeById(doc, off.id) && net().nodes.length === nTowns - 1 && offRoads.every((id) => !C.edgeById(doc, id) && !C.roadById(doc, id)) && net().edits.removed.includes(off.id), `a town taken off (${off.name}) goes with its roads, and nothing else`);
+  const back = places.find((p) => p.id === off.id), added = C.graphAddTown(doc, back);
+  check(added && C.nodeById(doc, off.id) && !net().edits.removed.includes(off.id) && net().edits.pinned.includes(off.id) && C.edgesAt(doc, off.id).length === 0, 'added back: a town again, kept, with no roads until joined');
+  C.shapeNetwork(doc);
+  check(C.roadById(doc, nid).pts.length > 2 && !net().unshaped && net().made === C.madeKey(net().params, net().edits), 'the new road gets its line; the network counts as made with these edits');
+  // settings that make the network again keep the graph edits
+  const pl = C.plan(doc, places, net().params, net().edits, { shapes: false }), ids = new Set(pl.edges.map((e) => e.id)), nodes = new Set(pl.nodes.map((n) => n.id));
+  check(ids.has(nid) && !ids.has(cut.id) && nodes.has(off.id) && pl.nodes.find((n) => n.id === m.id).x === net().edits.moved[m.id][0], 'made again from the settings, the graph edits stay');
+}
+
 /* ---------- the World tab's rules on a campaign map ---------- */
 {
   console.log('\nThe rules on a campaign map');

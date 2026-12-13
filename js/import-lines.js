@@ -118,6 +118,32 @@
     return { add, near };
   }
 
+  // the pieces of a line [[x, y], …] outside the box, each cut exactly at the box edge; first: the piece starts where
+  // the line does
+  function outside(pts, x0, y0, x1, y1) {
+    const inside = ([x, y]) => x > x0 && x < x1 && y > y0 && y < y1, out = [];
+    let run = inside(pts[0]) ? null : { pts: [pts[0]], first: true };
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1];
+      // the stretch of a–b inside the box, t0 to t1 (Liang–Barsky)
+      let t0 = 0, t1 = 1;
+      for (const [p, q] of [[-dx, a[0] - x0], [dx, x1 - a[0]], [-dy, a[1] - y0], [dy, y1 - a[1]]]) {
+        if (!p) { if (q <= 0) t1 = -1; continue; }
+        if (p < 0) t0 = Math.max(t0, q / p); else t1 = Math.min(t1, q / p);
+      }
+      const at = (t) => [a[0] + dx * t, a[1] + dy * t];
+      if (t1 - t0 > 1e-9) {
+        if (run) { if (t0 > 0) run.pts.push(at(t0)); out.push(run); run = null; }
+        if (t1 < 1) run = { pts: [at(t1), b], first: false };
+      } else {
+        if (!run) run = { pts: [a], first: false };
+        run.pts.push(b);
+      }
+    }
+    if (run) out.push(run);
+    return out.filter((r) => r.pts.length >= 2);
+  }
+
   /* ---------- joining ---------- */
   /* Join ways cut at tile edges (and split by OSM wherever a tag changes) back into whole lines: ends within tol map
      units are one node. Where only two ends of one kind meet, they join; at a junction a line carries straight on with
@@ -368,7 +394,8 @@
 
   /* ---------- 3. rule: rivers ---------- */
   /* What the rivers rule would do. o: { mode: 'edges' | 'real', only: 'all' (replace the map's rivers) | 'new' (keep
-     them, add the rivers not drawn yet), sizes: {kind: width in hexes, 0 to leave it out}, freedom: 0–1 (see swayed) }.
+     them, add the rivers not drawn yet), sizes: {kind: width in hexes, 0 to leave it out}, freedom: 0–1 (see swayed),
+     beyond: [x0, y0, x1, y1] (only the parts outside this box, as 'new': Extend map filling in its new ground) }.
      - lines shorter than half a hex on the map are left out, and so is a line that mostly runs alongside a bigger one
        already kept (a canal beside its river);
      - edges: bigger rivers first, each along the run of hex edges closest to it. An end that touches a river already
@@ -382,7 +409,7 @@
      replaced: rivers removed (only 'all'), skipped: rivers already drawn (only 'new'), same: the map already has
      exactly these rivers (rivers is then empty) }. */
   function riversPlan(doc, rec, o = {}) {
-    const mode = o.mode || 'edges', only = o.only || 'all', sizes = Object.assign({}, SIZES, o.sizes);
+    const mode = o.mode || 'edges', only = o.beyond ? 'new' : o.only || 'all', sizes = Object.assign({}, SIZES, o.sizes);
     const freedom = Math.max(0, Math.min(1, o.freedom ?? FREEDOM));
     const S = doc.hexSize, across = S * SQ3, W = doc.width, H = doc.height;
     const onMap = (p) => clip(p, 0, 0, W, H).reduce((s, q) => s + length(q), 0);
@@ -439,12 +466,30 @@
       }
     }
 
+    // beyond: only the new ground round the box o.beyond (the map before Extend map made it bigger). Each river keeps
+    // its parts outside the box; a part starting or ending on the box edge carries on from a river drawn there.
+    let out = rivers;
+    if (o.beyond) {
+      const [bx0, by0, bx1, by1] = o.beyond, ends = [];
+      for (const r of doc.rivers) if (r.pts.length >= 2) ends.push(r.pts[0], r.pts[r.pts.length - 1]);
+      const onEdge = ([x, y]) => Math.min(Math.abs(x - bx0), Math.abs(x - bx1), Math.abs(y - by0), Math.abs(y - by1)) < 1e-3;
+      const meet = (p) => { let best = null, bd = S * 0.9; for (const e of ends) { const d = Math.hypot(e[0] - p[0], e[1] - p[1]); if (d < bd) { bd = d; best = e; } } return best; };
+      out = [];
+      for (const r of rivers) for (const piece of outside(r.pts, bx0, by0, bx1, by1)) {
+        const pts = piece.pts;
+        if (length(Float32Array.from(pts.flat())) < across * 0.5) continue;
+        if (onEdge(pts[0])) { const m = meet(pts[0]); if (m) pts[0] = m.slice(); }
+        if (onEdge(pts[pts.length - 1])) { const m = meet(pts[pts.length - 1]); if (m) pts[pts.length - 1] = m.slice(); }
+        out.push(Object.assign({}, r, { pts: pts.map(([x, y]) => [+x.toFixed(2), +y.toFixed(2)]), taperStart: piece.first && r.taperStart }));
+      }
+    }
+
     // only new: a river that mostly runs along one already on the map is skipped
-    let skipped = 0, out = rivers;
+    let skipped = 0;
     if (only === 'new' && doc.rivers.length) {
       const have = pointIndex(doc);
       for (const r of doc.rivers) if (r.pts.length >= 2) have.add(Float32Array.from(r.pts.flat()), 1);
-      out = rivers.filter((r) => {
+      out = out.filter((r) => {
         const sm = samples(Float32Array.from(r.pts.flat()), across * 0.1), close = sm.filter(([x, y]) => have.near(x, y) < across * 0.35).length;
         if (close / sm.length > 0.6) { skipped++; return false; }
         return true;

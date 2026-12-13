@@ -812,11 +812,83 @@
     if (r) delete r.hand;
   }
 
+  /* ---------- editing the graph (graph view) ----------
+     Local edits: each changes only what it touches, and nothing is generated again; the network as it stands is the
+     one confirmed. Roads made or moved here are straight and marked `unshaped` (and the network too) until
+     shapeNetwork() draws their lines, on the way back to the painted map. Every edit is recorded (moved, links,
+     removed, pinned), so settings that make the network again keep them. */
+  function markUnshaped(doc, r) { if (r && !r.hand) { r.unshaped = true; doc.network.unshaped = true; } }
+  // a town moved: its roads are shaped again later (a road shaped by hand keeps its line, its end moves along)
+  function graphMove(doc, id, x, y) {
+    movePoint(doc, id, x, y);
+    for (const e of edgesAt(doc, id)) markUnshaped(doc, roadById(doc, e.id));
+  }
+  // two towns joined by a new road (null if they already are)
+  function graphConnect(doc, a, b) {
+    const A = nodeById(doc, a), B = nodeById(doc, b), k = linkKey(a, b), id = 'c' + k;
+    if (!A || !B || a === b || edgeById(doc, id)) return null;
+    doc.network.edits.links[k] = 'add';
+    const lo = +a < +b ? A : B, hi = lo === A ? B : A, d = (dist(A, B) * doc.geo.mpu) / 1000;
+    doc.network.edges.push({ id, a: lo.id, b: hi.id, major: false, km: Math.round(d * 10) / 10, dist: Math.round(d * 10) / 10 });
+    const r = { id, pts: [[lo.x, lo.y], [hi.x, hi.y]], cls: 'road', w: 1, net: true };
+    doc.roads.push(r);
+    markUnshaped(doc, r);
+    remade(doc);
+    return id;
+  }
+  // a road taken away (never built again)
+  function graphDisconnect(doc, edgeId) {
+    removeRoad(doc, edgeId);
+    doc.network.edges = doc.network.edges.filter((e) => e.id !== edgeId);
+    remade(doc);
+  }
+  // a town taken off the map: back among the settlements not chosen, never chosen again unless added back; its roads go
+  function graphRemoveTown(doc, id) {
+    const gone = new Set(edgesAt(doc, id).map((e) => e.id));
+    removePoint(doc, id);
+    doc.network.nodes = doc.network.nodes.filter((n) => n.id !== id);
+    doc.network.edges = doc.network.edges.filter((e) => !gone.has(e.id));
+    remade(doc);
+  }
+  // a settlement (an MM.Places record) made a town: always a point from now on, with no roads until joined
+  function graphAddTown(doc, p) {
+    if (nodeById(doc, p.id)) return null;
+    pin(doc, p.id);
+    const ed = doc.network.edits, mv = ed.moved[p.id];
+    const n = { id: p.id, name: ed.names[p.id] ?? p.name, lat: p.lat, lon: p.lon, code: p.code, pop: p.pop || 0, x: mv ? mv[0] : p.x, y: mv ? mv[1] : p.y, key: false, pinned: true };
+    doc.network.nodes.push(n);
+    remade(doc);
+    return n;
+  }
+  /* Draw the lines of the roads marked unshaped, among the network as it stands (no town or road changes): the same
+     wandering line the generator draws. Their km follow the line. */
+  function shapeNetwork(doc) {
+    const net = doc.network, P = params(net.params), idx = new Map(net.nodes.map((n, i) => [n.id, i]));
+    const nodes = net.nodes.map((n, i) => Object.assign({}, n, { i }));
+    const edges = net.edges.filter((e) => idx.has(e.a) && idx.has(e.b)).map((e) => ({ a: idx.get(e.a), b: idx.get(e.b), major: e.major, ref: e }));
+    const todo = edges.filter((e) => { const r = roadById(doc, e.ref.id); return r && r.unshaped && !r.hand; });
+    if (todo.length) {
+      const ctx = { sp: spacingUnits(doc, P), meander: P.meander, hexSize: doc.hexSize, ground: groundGrid(doc, nodes), rivers: riverIndex(doc.rivers) };
+      const eps = 0.15 * (MM.PXMM || 5);
+      for (const e of todo) {
+        let pts = roadShape(nodes, edges, e, ctx).map((p) => [p.x, p.y]);
+        if (+nodes[e.a].id > +nodes[e.b].id) pts.reverse(); // from the end with the lower id
+        const r = roadById(doc, e.ref.id);
+        e.ref.km = ROUND(pathLength(pts.map(([x, y]) => ({ x, y }))) * doc.geo.mpu / 1000);
+        r.pts = simplify(pts, eps).map(([x, y]) => [ROUND(x), ROUND(y)]);
+      }
+    }
+    for (const r of doc.roads) if (r.net) delete r.unshaped;
+    delete net.unshaped;
+    return todo.length;
+  }
+
   MM.Campaign = {
     PARAMS, SKIP, REAL, GROUND, SHOW, linkKey, roadId, margin, score, candidates, choosePoints, delaunay, edgesOf, buildNetwork, shapeRoads, plan,
     isCampaign, blankNetwork, terrainM, setTerrain, onSheet, setup, simplify, applyNetwork, regenerate, normalize,
     REF_HEX_MM, MARK_KEYS, STYLE, markScale, renderDoc, placeNames, madeKey, dropNetwork,
     nodeById, edgeById, roadById, edgesAt, pointAt, movePoint, rename, placeName, setMajor, reshaped, band, roadDist, bandOf,
     removePoint, pin, setKey, splits, removeRoad, addRoad, reconnect, resetShape,
+    graphMove, graphConnect, graphDisconnect, graphRemoveTown, graphAddTown, shapeNetwork,
   };
 })();

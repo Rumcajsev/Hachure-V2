@@ -2813,6 +2813,10 @@
     return out;
   };
 
+  // the cached terrain (washes, woods, water, hills; no roads, towns or names) at preview scale k, or null: the
+  // campaign graph view's background, so the old network does not show under the graph
+  MM.cachedTerrain = (k) => { const tc = terrainCache.get(k); return tc && tc.canvas ? tc.canvas : null; };
+
   /* Pieces the ink look (render-ink.js) shares with this renderer. */
   MM._render = {
     polyPath, closedDense, getFinish, townWalls, townColor, handWork, drawCurtain, townTrace, townCurtain,

@@ -141,6 +141,7 @@
   // tools that only make sense on a hex battle map; a campaign map (js/campaign.js) hides them
   const HEX_ONLY = new Set(['field', 'works', 'town', 'house', 'fort', 'marker']);
   const campaign = () => MM.Campaign.isCampaign(doc);
+  const graphView = () => !!(doc && campaign() && MM.NetworkPanel && MM.NetworkPanel.graphOn());
   function syncTools() {
     document.querySelectorAll('#tools button').forEach((b) => { b.hidden = campaign() && HEX_ONLY.has(b.dataset.tool); });
     if (campaign() && HEX_ONLY.has(S.tool)) setTool('select');
@@ -179,6 +180,14 @@
     changed();
     MM.GeoPanel.build();
   }
+  // after an edit of the graph (graph view): the graph, the card and the panel follow; the map stays paused
+  function graphEdited() {
+    MM.NetworkPanel.touch();
+    saveSoon();
+    buildSelection();
+    MM.GeoPanel.build();
+    drawView();
+  }
   // a network road's point let go: a middle one reshapes the road; an end dropped on another town joins it there
   function netVertexDone(dr) {
     const r = dr.hit.obj, vi = dr.hit.vi, e = C.edgeById(doc, r.id), last = r.pts.length - 1;
@@ -201,6 +210,7 @@
   }
   function setTool(t) {
     if (doc && campaign() && HEX_ONLY.has(t)) return;
+    if (t !== 'select' && graphView()) { flash('Graph view: only towns and roads of the graph can be changed. Switch the Network card back to <b>Map</b> for the other tools.'); return; }
     if (S.drawing) finishPath();
     // picking a drawing tool swaps the panel from the selected object to that tool's options
     if (t !== 'select' && S.sel) { S.sel = null; buildSelection(); }
@@ -344,6 +354,11 @@
   function doRender() {
     renderQueued = false;
     if (rendering) return;
+    // a campaign map in graph view is not painted; one whose roads were left straight there gets their shapes first
+    if (campaign() && MM.NetworkPanel) {
+      if (MM.NetworkPanel.graphOn()) { $('#busy').hidden = true; drawView(); return; }
+      if (doc.network && doc.network.unshaped) { $('#busy').textContent = 'Drawing the roads…'; MM.NetworkPanel.finish(); return; }
+    }
     rendering = true;
     // painting stays at the chosen preview quality: hex edits only redraw the terrain around the touched hexes
     const k = S.previewK;
@@ -401,17 +416,19 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     ctx.fillRect(-m, -m, doc.width + 2 * m, doc.height + 2 * m);
     ctx.shadowBlur = 0;
     if (m) { ctx.fillStyle = '#c9bf8a'; ctx.fillRect(0, 0, doc.width, doc.height); }
-    if (S.rendered) {
+    // in a campaign map's graph view, the terrain alone (the network is drawn as a graph over it)
+    const img = (graphView() && MM.cachedTerrain && MM.cachedTerrain(S.previewK)) || S.rendered;
+    if (img) {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = S.viewMoving ? 'low' : 'high';
-      ctx.drawImage(S.rendered, 0, 0, doc.width, doc.height);
+      ctx.drawImage(img, 0, 0, doc.width, doc.height);
     }
   }
   function drawView() {
     if (!doc) return;
     const dpr = window.devicePixelRatio || 1, z = S.view.z, W = canvas.width, H = canvas.height;
     if (!W || !H) return;
-    const key = [S.view.x, S.view.y, z, dpr, W, H, doc.width, doc.height, marginPx(), doc.paper.marginColor, renderRev, !!S.viewMoving].join('|');
+    const key = [S.view.x, S.view.y, z, dpr, W, H, doc.width, doc.height, marginPx(), doc.paper.marginColor, renderRev, !!S.viewMoving, graphView()].join('|');
     if (!sheetCache || sheetCache.key !== key) {
       if (!sheetCache || sheetCache.canvas.width !== W || sheetCache.canvas.height !== H) sheetCache = { canvas: Object.assign(document.createElement('canvas'), { width: W, height: H }) };
       drawSheet(sheetCache.canvas.getContext('2d'), z, dpr);
@@ -701,6 +718,41 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       else if (S.sel.type === 'marker') { const c = MM.Hex.corners(o.x, o.y, doc.hexSize * 0.3, doc.orient); ctx.beginPath(); c.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); guideStroke(ctx, px); }
       ctx.setLineDash([]);
     }
+    // graph view: the picked town, road or settlement, and the road being joined
+    if (graphView()) {
+      ctx.setLineDash([]);
+      const g = S.sel;
+      if (g && g.type === 'gedge') {
+        const A = C.nodeById(doc, g.obj.a), B = C.nodeById(doc, g.obj.b);
+        if (A && B) { ctx.strokeStyle = 'rgba(255,211,106,.85)'; ctx.lineWidth = 7 * px; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke(); }
+      }
+      if (g && (g.type === 'gnode' || g.type === 'gplace')) {
+        ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 2 * px; ctx.setLineDash([5 * px, 3 * px]);
+        ctx.beginPath(); ctx.arc(g.obj.x, g.obj.y, 13 * px, 0, Math.PI * 2); guideStroke(ctx, px); ctx.setLineDash([]);
+      }
+      if (drag && drag.kind === 'gconnect') {
+        const f = drag.from.obj, target = MM.NetworkPanel.graphPick(doc, drag.to[0], drag.to[1], S.view.z), ok = target && (target.type === 'gnode' || target.type === 'gplace') && target.obj !== f;
+        ctx.strokeStyle = ok ? '#1f5fd1' : 'rgba(31,95,209,.6)'; ctx.lineWidth = 2.5 * px; ctx.setLineDash([6 * px, 4 * px]);
+        ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(ok ? target.obj.x : drag.to[0], ok ? target.obj.y : drag.to[1]); ctx.stroke(); ctx.setLineDash([]);
+      }
+      // the names round the cursor, dim (the one under it darker): towns whose names are hidden at this zoom, and settlements
+      if (S.hover && (!drag || drag.kind === 'gconnect')) {
+        const sp = ((doc.network.params.spacing * 1000) / doc.geo.mpu) * z, list = MM.NetworkPanel.namesNear(doc, S.hover[0], S.hover[1], 60 * px, z).slice(0, 24);
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+        const boxes = []; // nearest first; a name that would overlap one already shown is left out
+        list.forEach((n, i) => {
+          const under = i === 0 && n.d < 10 * px;
+          if (n.town && (n.key || sp >= 70) && !under) return; // the graph already shows this name
+          const r = n.town ? (n.key ? 6 : 4) : 2.5;
+          ctx.font = `${under ? 500 : 400} ${11 * px}px system-ui, sans-serif`;
+          const x = n.x + (r + 5) * px, y = n.y - (r + 3) * px, w = ctx.measureText(n.name).width, h = 12 * px;
+          if (boxes.some((q) => x < q[2] && x + w > q[0] && y - h < q[3] && y + 2 * px > q[1])) return;
+          boxes.push([x, y - h, x + w, y + 2 * px]);
+          ctx.lineWidth = 3 * px; ctx.strokeStyle = 'rgba(251,249,242,0.85)'; ctx.strokeText(n.name, x, y);
+          ctx.fillStyle = under ? 'rgba(44,44,42,0.95)' : n.town ? 'rgba(68,68,65,0.7)' : 'rgba(95,94,90,0.6)'; ctx.fillText(n.name, x, y);
+        });
+      }
+    }
     drawTraceGuides(ctx, px);
     ctx.restore();
   }
@@ -733,6 +785,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
 
   /* ---------- hit testing & snapping ---------- */
   function pick(mx, my) {
+    if (graphView()) return MM.NetworkPanel.graphPick(doc, mx, my, S.view.z); // the graph only: nothing of the map underneath
     const tol = 9 / S.view.z, Sx = doc.hexSize;
     const selPath = S.sel && isPath(S.sel.type) ? S.sel : null;
     if (selPath) {
@@ -1045,6 +1098,28 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       return;
     }
     // select tool
+    if (graphView()) {
+      // the graph: drag a town to move it, Shift-drag from a town to another to join them, double-click a settlement to add it
+      const hit = MM.NetworkPanel.graphPick(doc, mx, my, S.view.z);
+      if (e.detail >= 2 && hit && hit.type === 'gplace') {
+        snapshot();
+        const n = C.graphAddTown(doc, hit.obj);
+        S.sel = n ? { type: 'gnode', obj: n } : null;
+        graphEdited();
+        return;
+      }
+      S.sel = hit;
+      buildSelection();
+      // Shift-drag from a town or a settlement joins it to where it is dropped (a settlement at either end becomes a
+      // town); a plain drag moves a town, or makes a settlement a town and moves it
+      if (hit && (hit.type === 'gnode' || hit.type === 'gplace')) {
+        if (e.shiftKey) drag = { kind: 'gconnect', from: hit, to: [mx, my] };
+        else if (hit.type === 'gnode') { snapshot(); drag = { kind: 'gmove', ox: mx - hit.obj.x, oy: my - hit.obj.y, hit }; }
+        else drag = { kind: 'gplace', p: hit.obj, ox: mx - hit.obj.x, oy: my - hit.obj.y, sx, sy };
+      }
+      drawView();
+      return;
+    }
     if (e.detail >= 2 && S.sel && isPoly(S.sel.type)) {
       // double-click near an edge of the selected field adds a corner there
       const pts = S.sel.obj.pts;
@@ -1121,6 +1196,27 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     } else if (drag.kind === 'paint') {
       paintAt(mx, my, drag.erase);
       drawView();
+    } else if (drag.kind === 'gmove') {
+      C.graphMove(doc, drag.hit.obj.id, mx - drag.ox, my - drag.oy);
+      MM.NetworkPanel.touch();
+      saveSoon();
+      drawView();
+    } else if (drag.kind === 'gconnect') {
+      drag.to = [mx, my];
+      drawView();
+    } else if (drag.kind === 'gplace') {
+      // a settlement dragged: once it really moves, it becomes a town (one undo step with the move) and moves on as one
+      if (!drag.node) {
+        if (Math.hypot(sx - drag.sx, sy - drag.sy) < 4) return;
+        snapshot();
+        drag.node = C.graphAddTown(doc, drag.p);
+        if (!drag.node) { drag = null; return; }
+        S.sel = { type: 'gnode', obj: drag.node };
+      }
+      C.graphMove(doc, drag.node.id, mx - drag.ox, my - drag.oy);
+      MM.NetworkPanel.touch();
+      saveSoon();
+      drawView();
     } else if (drag.kind === 'point') {
       C.movePoint(doc, drag.hit.obj.id, mx - drag.ox, my - drag.oy);
       liveChanged(drag.hit.obj, 'point');
@@ -1181,6 +1277,20 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (S.live) liveDone();
     if (kind === 'move' || kind === 'vertex' || kind === 'fieldVertex' || kind === 'point' || kind === 'pointLabel') buildSelection();
     if (kind === 'vertex' && dr.hit.obj.net && campaign()) netVertexDone(dr);
+    if (kind === 'gmove' || (kind === 'gplace' && dr.node)) graphEdited();
+    if (kind === 'gconnect') {
+      const to = MM.NetworkPanel.graphPick(doc, dr.to[0], dr.to[1], S.view.z);
+      if (to && (to.type === 'gnode' || to.type === 'gplace') && to.obj !== dr.from.obj) {
+        // both ends as towns (a settlement becomes one), then the road: all one undo step
+        snapshot();
+        const end = (h) => (h.type === 'gnode' ? h.obj : C.nodeById(doc, h.obj.id) || C.graphAddTown(doc, h.obj));
+        const A = end(dr.from), B = end(to), id = A && B && A !== B ? C.graphConnect(doc, A.id, B.id) : null;
+        if (id) { S.sel = { type: 'gedge', obj: C.edgeById(doc, id) }; graphEdited(); }
+        else if (A && B && A !== B) { flash(`${A.name} and ${B.name} already have a road.`); graphEdited(); }
+        else dropSnapshotIfUnchanged();
+      }
+      drawView();
+    }
     if (kind === 'traceMove' || kind === 'traceCorner') buildTraceForm();
   }
   window.addEventListener('mouseup', endDrag);
@@ -1317,6 +1427,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function deleteSelection() {
     const s = S.sel;
     if (!s) return;
+    if (graphView() || s.type === 'gnode' || s.type === 'gedge' || s.type === 'gplace') {
+      if (s.type === 'gnode') { snapshot(); C.graphRemoveTown(doc, s.obj.id); S.sel = null; graphEdited(); }
+      else if (s.type === 'gedge') { snapshot(); C.graphDisconnect(doc, s.obj.id); S.sel = null; graphEdited(); }
+      return;
+    }
     if (campaign() && s.type === 'place') return;
     if (campaign() && (s.type === 'point' || s.type === 'pointLabel')) {
       snapshot();
@@ -1727,6 +1842,34 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     box.append(br);
     box.append(el('p', { className: 'help', innerHTML: `${r.hand ? 'Shaped by hand: kept when the network is made again. ' : ''}Drag a point on it to reshape it; drag an end onto another town to join the road there instead. Double-click adds a point, <kbd>Del</kbd> removes it.` }));
   }
+  // graph view: a town, a road or a settlement of the graph
+  function graphPanel(box, s) {
+    const o = s.obj, net = doc.network, bd = C.band(doc, net.params), band = `${+bd.loKm.toFixed(1)}–${+bd.hiKm.toFixed(1)} km`, br = el('div', { className: 'btnrow' });
+    if (s.type === 'gnode') {
+      box.append(el('h3', { textContent: o.name }));
+      const kind = (MM.Places.CODES[o.code] || o.code || '').replace(/^./, (c) => c.toUpperCase());
+      box.append(el('p', { className: 'help', textContent: `${o.key ? 'Key town · ' : ''}${fmtPop(o.pop)} · ${kind}${net.edits.moved[o.id] ? ' · moved' : ''}${net.edits.pinned.includes(o.id) ? ' · added or kept by hand' : ''}` }));
+      const byId = new Map(net.nodes.map((q) => [q.id, q])), roads = C.edgesAt(doc, o.id);
+      box.append(el('p', { className: 'help', innerHTML: roads.length ? roads.map((e) => { const q = byId.get(e.a === o.id ? e.b : e.a), out = C.bandOf(doc, e); return `→ ${q ? q.name : '?'}: ${C.roadDist(doc, e).toFixed(1)} km${out ? ` <b>(${out === 'long' ? 'longer' : 'shorter'} than ${band})</b>` : ''}`; }).join('<br>') : 'No roads yet: Shift-drag from it to another town to join them.' }));
+      br.append(el('button', { textContent: 'Remove town', className: 'danger', title: 'Take it off the map: it goes back among the settlements and can be added again' }, { click: deleteSelection }));
+      box.append(br);
+      box.append(el('p', { className: 'help', innerHTML: 'Drag to move it. <b>Shift</b>-drag to another town to join them. <kbd>Del</kbd> takes it off the map.' }));
+    } else if (s.type === 'gedge') {
+      const A = C.nodeById(doc, o.a), B = C.nodeById(doc, o.b), out = C.bandOf(doc, o);
+      box.append(el('h3', { textContent: 'Road' }));
+      box.append(el('p', { className: 'help', textContent: `${A ? A.name : '?'} – ${B ? B.name : '?'}: ${C.roadDist(doc, o).toFixed(1)} km${out ? `, ${out === 'long' ? 'longer' : 'shorter'} than ${band}` : `, within ${band}`}${o.major ? ' · chaussée' : ''}` }));
+      br.append(el('button', { textContent: 'Remove road', className: 'danger' }, { click: deleteSelection }));
+      box.append(br);
+      box.append(el('p', { className: 'help', innerHTML: '<kbd>Del</kbd> removes the road. It stays away when the network is made again.' }));
+    } else {
+      const removed = net.edits.removed.includes(o.id), kind = (MM.Places.CODES[o.code] || o.code || '').replace(/^./, (c) => c.toUpperCase());
+      box.append(el('h3', { textContent: o.name }));
+      box.append(el('p', { className: 'help', textContent: `${fmtPop(o.pop)} · ${kind}${removed ? ' · taken off by hand' : ''}` }));
+      br.append(el('button', { className: 'primary', textContent: 'Add town', title: 'Make it a town of the map (no roads until you join it)' }, { click: () => { snapshot(); const n = C.graphAddTown(doc, o); S.sel = n ? { type: 'gnode', obj: n } : null; graphEdited(); } }));
+      box.append(br);
+      box.append(el('p', { className: 'help', textContent: 'Not a town of the map. Double-click a settlement to add it straight away.' }));
+    }
+  }
   function placePanel(box, p) {
     box.append(el('h3', { textContent: 'Settlement' }));
     const kind = (MM.Places.CODES[p.code] || p.code || '').replace(/^./, (c) => c.toUpperCase());
@@ -1747,6 +1890,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (s.obj !== buildSelection.last) { buildSelection.last = s.obj; setTab('edit'); }
     const o = s.obj, upd = () => changed();
     let focusEl = null;
+    if (s.type === 'gnode' || s.type === 'gedge' || s.type === 'gplace') { graphPanel(box, s); return; }
     if (campaign() && (s.type === 'point' || s.type === 'pointLabel' || s.type === 'place' || (s.type === 'road' && o.net))) {
       if (s.type === 'road') netRoadPanel(box, o);
       else if (s.type === 'place') placePanel(box, o);
@@ -1999,7 +2143,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     };
     $('#extendCancel').onclick = () => dlg.close();
     $('#extendGo').onclick = () => {
-      const { sh } = plan();
+      const { sh } = plan(), data = MM.GeoPanel.before(doc), box = [sh.x, sh.y, sh.x + doc.width, sh.y + doc.height];
       snapshot();
       MM.applyPaper(doc, p);
       MM.shiftContent(doc, sh);
@@ -2007,6 +2151,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       dlg.close();
       setDoc(doc);
       saveSoon();
+      MM.GeoPanel.extend(data, box); // the real-world data and the network carried onto the new ground (its own undo step)
     };
     dlg.showModal();
     draw();
@@ -2135,6 +2280,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       setDoc(d);
       updateExportOptions();
       setTab('world');
+      if (MM.NetworkPanel.graphOn()) MM.NetworkPanel.setGraph(false); // a new map is shown painted
       MM.GeoPanel.open('network');
       MM.NetworkPanel.makeAll();
     }, start);
@@ -2347,6 +2493,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   }
   const baseName = () => ((doc.labels[0] && doc.labels[0].text) || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '-');
   async function saveJSON() {
+    if (campaign() && MM.NetworkPanel) await MM.NetworkPanel.finish(); // roads left straight in graph view get their shapes
     let out = doc;
     const blob = doc.trace && (await MM.Trace.getBlob(doc.trace.id));
     if (blob) {
@@ -2489,6 +2636,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     let map = null, sheet = null;
     try {
       await document.fonts.ready;
+      if (campaign() && MM.NetworkPanel) await MM.NetworkPanel.finish(); // roads left straight in graph view get their shapes
       const { k, W, H } = exportSize(dpi);
       map = MM.renderMap(doc, k, { once: true });
       // a browser short of memory hands back a canvas that draws nothing: say so rather than save an empty file
@@ -2532,7 +2680,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   window.addEventListener('resize', resizeCanvas);
   buildToolbar();
   buildHelp();
-  MM.GeoPanel.init({ doc: () => doc, el, row, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView, changed });
+  // centre the view on a map point (the Network card's list of roads outside the band)
+  const centre = (x, y) => { const r = canvas.getBoundingClientRect(); S.view.x = x - r.width / 2 / S.view.z; S.view.y = y - r.height / 2 / S.view.z; drawView(); };
+  const clearSel = () => { S.sel = null; if (S.tool !== 'select') setTool('select'); buildSelection(); drawView(); };
+  MM.GeoPanel.init({ doc: () => doc, el, row, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView, changed, centre, clearSel, flash });
   let initial = null;
   try { const s = localStorage.getItem(STORE); if (s) initial = loadDocText(s); } catch (e) { initial = null; }
   if (!initial) initial = MM.generateMap(MM.newDoc(), 1797);

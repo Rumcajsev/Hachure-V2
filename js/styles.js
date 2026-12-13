@@ -179,6 +179,7 @@
       lc.hexes = moved;
       lc.at.q += sh.q; lc.at.r += sh.r;
     }
+    for (const rec of [doc.landCover, doc.heights, doc.lines]) if (rec && rec.area) rec.area = [rec.area[0] + sh.x, rec.area[1] + sh.y, rec.area[2] + sh.x, rec.area[3] + sh.y].map((v) => +v.toFixed(1));
     if (doc.lines) { // OSM lines (js/import-lines.js): flat x, y lists in map units
       for (const l of doc.lines.lines) for (let i = 0; i < l.p.length; i += 2) { l.p[i] = +(l.p[i] + sh.x).toFixed(1); l.p[i + 1] = +(l.p[i + 1] + sh.y).toFixed(1); }
       doc.lines.at.q += sh.q; doc.lines.at.r += sh.r;

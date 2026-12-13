@@ -46,6 +46,13 @@
     dataRev++; // the doc may have changed under the check layers (undo, a loaded map)
     for (const k in DATA) state[k].statusEl = null;
     const g = located();
+    extendStatusEl = null;
+    if (extending) {
+      const p = el('div', { className: 'btnrow' });
+      extendStatusEl = el('p', { className: 'help', textContent: extending.text });
+      p.append(el('button', { type: 'button', textContent: 'Stop' }, { click: () => extending && extending.ac.abort() }));
+      box.append(extendStatusEl, p);
+    }
     card(box, 'where', 'Location', g ? whereSummary(doc) : 'not placed yet', null, whereRows, !g);
     if (g) {
       card(box, 'elev', 'Elevation → levels', elevSummary(doc), ['elev', 'elevHex'], (b) => dataLayerRows(b, 'elev'));
@@ -135,21 +142,21 @@
   function elevSummary(doc) {
     const hd = doc.heights;
     if (!hd) return 'not read yet';
-    if (I().stale(doc, hd)) return 'read again';
+    if (I().stale(doc, hd) || I().grown(doc, hd)) return extending ? 'extending…' : 'read again';
     const n = levelPlan(doc).changes.length;
     return n ? `${n} to change` : 'levels match';
   }
   function coverSummary(doc) {
     const lc = doc.landCover;
     if (!lc) return 'not read yet';
-    if (I().stale(doc, lc)) return 'read again';
+    if (I().stale(doc, lc) || I().grown(doc, lc)) return extending ? 'extending…' : 'read again';
     const n = I().terrainPlan(doc, lc, layers.byHex.only, terrainOpt()).changes.length;
     return n ? `${n} to change` : 'terrain matches';
   }
   function riverSummary(doc) {
     const lr = doc.lines;
     if (!lr) return 'not read yet';
-    if (I().stale(doc, lr)) return 'read again';
+    if (I().stale(doc, lr) || I().grown(doc, lr)) return extending ? 'extending…' : 'read again';
     if (!lr.lines.length) return 'no rivers read';
     const p = riverPlan(doc);
     return p.same ? 'rivers match' : p.rivers.length ? `${p.rivers.length} to draw` : p.replaced ? `${p.replaced} to remove` : 'nothing to draw';
@@ -669,9 +676,11 @@
   // the error line, the Read button and the hint under it
   function readRows(box, name, title) {
     const { el } = api, M = MID[name], ms = midState[name], rec = api.doc()[M.prop], why = rec ? I().stale(api.doc(), rec) : '';
+    const grown = !!rec && !why && I().grown(api.doc(), rec);
+    if (grown) box.append(el('p', { className: 'help warn', textContent: extending ? `The map grew: reading ${M.what} for the new ground…` : `The map grew since it was read: the new ground has no ${M.what} yet. Read it again.` }));
     if (ms.err) box.append(el('p', { className: 'help warn', textContent: `Could not read ${M.what} into hexes: ${ms.err}` }));
     const br = el('div', { className: 'btnrow' }), can = ready(name);
-    br.append(el('button', { type: 'button', className: rec && !why ? '' : 'primary', disabled: !can || !!ms.reading, textContent: ms.reading ? 'Reading…' : rec ? 'Read again' : M.readLabel || 'Read into hexes',
+    br.append(el('button', { type: 'button', className: rec && !why && !grown ? '' : 'primary', disabled: !can || !!ms.reading, textContent: ms.reading ? 'Reading…' : rec ? 'Read again' : M.readLabel || 'Read into hexes',
       title: can ? title : `Show ${M.label} in step 1 first: hexes are read from its data` }, { click: () => readMid(name) }));
     box.append(br);
     if (!can && !ms.reading) box.append(el('p', { className: 'help', textContent: rec ? `To read it again, show ${M.label} in step 1.` : `Show ${M.label} in step 1 first.` }));
@@ -1174,7 +1183,101 @@
     touchTimer = setTimeout(build, 300);
   }
 
+  /* ---------- Extend map: the real-world data and what was made from it carried onto the new ground ----------
+     before(doc), called before the sheet changes: which saved layers the map still follows exactly (made from them and
+     not changed by hand since). extend(before, box), called after, with box the old map area in the new map units:
+     fetches the data again for the whole map, reads it into the saved layers, and fills in the new ground. A layer
+     the map followed is applied again everywhere; one changed by hand is only applied outside box (heights keep their
+     old bands there). A campaign map's network is generated again over the new area, with its settings and edits.
+     One undo step, after the Extend map one. */
+  let extending = null; // { ac, text }
+  function before(doc) {
+    if (!Geo.valid(doc.geo)) return null;
+    const fits = (rec) => rec && !I().stale(doc, rec), b = {};
+    if (fits(doc.landCover)) b.cover = { same: !I().terrainPlan(doc, doc.landCover, 'all', terrainOpt()).changes.length };
+    if (fits(doc.heights)) {
+      const p = I().levelsPlan(doc, doc.heights, { maxLevel: doc.style.levels.length - 1, autoTop: autoTop() });
+      b.elev = { same: !p.changes.length, base: p.base, step: p.step };
+    }
+    if (fits(doc.lines)) b.osm = { same: IL().riversPlan(doc, doc.lines, { mode: riverSet().mode, only: 'all', sizes: riverSizes(), freedom: riverFreedom(doc) }).same };
+    if (isCamp() && doc.network && doc.network.nodes.length) b.network = true;
+    return b;
+  }
+  const tries = async (fn, signal, n = 3) => { for (let i = 1; ; i++) { try { return await fn(); } catch (e) { if (e.name === 'AbortError' || signal.aborted || i >= n) throw e; } } };
+  async function extend(b, box) {
+    if (extending) extending.ac.abort();
+    const doc = api.doc(), S = doc.hexSize * 0.5;
+    const grew = box[0] > S || box[1] > S || box[2] < doc.width - S || box[3] < doc.height - S;
+    if (!b || !grew || !(b.cover || b.elev || b.osm || b.network)) return;
+    const ac = new AbortController(), signal = ac.signal, job = (extending = { ac, text: '' });
+    const names = [b.cover && 'land cover', b.elev && 'heights', b.osm && 'rivers', b.network && 'settlements'].filter(Boolean);
+    const list = (a) => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0];
+    const say = (t) => { job.text = t; if (extending === job) { api.flash(t); build(); } };
+    const tiles = {}, progress = (k) => (d, t) => { tiles[k] = [d, t]; let dd = 0, tt = 0; for (const v of Object.values(tiles)) { dd += v[0]; tt += v[1]; } job.text = `Fetching ${list(names)} for the new ground: ${dd} of ${tt} tiles…`; updateExtendStatus(); };
+    say(`Fetching ${list(names)} for the new ground…`);
+    const camp = isCamp(), keep = [box[0], box[1], box[2], box[3]];
+    const outside = (key) => { const [x, y] = MM.Hex.center(...MM.Hex.parse(key), doc); return x < keep[0] || y < keep[1] || x > keep[2] || y > keep[3]; };
+    try {
+      const [cover, elev, osm, places] = await Promise.all([
+        b.cover && tries(() => MM.Coverage.landCover(doc, { signal, onProgress: progress('cover') }), signal),
+        b.elev && tries(() => MM.Sources.elevation(doc, Object.assign({ signal, onProgress: progress('elev') }, camp ? { perHex: 12, maxTiles: 120 } : {})), signal),
+        b.osm && tries(() => MM.Osm.riversRoads(doc, { signal, kinds: layers.osm.kinds || autoKinds(), onProgress: progress('osm') }), signal),
+        b.network && MM.NetworkPanel.places(doc),
+      ]);
+      if (b.network && !places) throw new Error('the settlements could not be loaded');
+      job.text = 'Reading the new ground into the map…'; updateExtendStatus();
+      const lc = cover && await I().readCover(doc, cover, { signal });
+      const hd = elev && await I().readHeights(doc, elev, { signal });
+      const lines = osm && await IL().readLines(doc, osm, { signal });
+      if (signal.aborted || api.doc() !== doc) return;
+      api.snapshot();
+      const made = [];
+      if (lc) {
+        doc.landCover = I().coverRecord(doc, lc);
+        let ch = I().terrainPlan(doc, doc.landCover, 'all', terrainOpt()).changes;
+        if (!b.cover.same) ch = ch.filter(([k]) => outside(k));
+        I().applyTerrain(doc, ch);
+        made.push('land cover');
+      }
+      if (hd) {
+        doc.heights = Object.assign(I().heightsRecord(doc, hd), { step: doc.heights.step });
+        const o = { maxLevel: doc.style.levels.length - 1, autoTop: autoTop() };
+        let ch = I().levelsPlan(doc, doc.heights, b.elev.same ? o : Object.assign(o, { base: b.elev.base, step: b.elev.step })).changes;
+        if (!b.elev.same) ch = ch.filter(([k]) => outside(k));
+        I().applyLevels(doc, ch);
+        made.push('heights');
+      }
+      if (lines) {
+        doc.lines = IL().linesRecord(doc, lines, doc.lines.freedom);
+        const o = { mode: riverSet().mode, sizes: riverSizes(), freedom: riverFreedom(doc) };
+        if (b.osm.same) IL().applyRivers(doc, IL().riversPlan(doc, doc.lines, Object.assign(o, { only: 'all' })), 'all');
+        else IL().applyRivers(doc, IL().riversPlan(doc, doc.lines, Object.assign(o, { beyond: keep })), 'new');
+        made.push('rivers');
+      }
+      if (b.network) {
+        job.text = 'Generating the network over the new area…'; updateExtendStatus();
+        C().applyNetwork(doc, C().plan(doc, places, doc.network.params, doc.network.edits));
+        made.push('the network');
+      }
+      api.dropSnapshotIfUnchanged();
+      api.changed();
+      job.text = `Extended ${list(made)} onto the new ground. Undo takes that back, and undo again the extension.`;
+    } catch (e) {
+      job.text = e.name === 'AbortError' || signal.aborted ? 'Stopped filling in the new ground.' : `Could not fill in the new ground: ${e.message}. The World tab cards can read each source again.`;
+      if (!(e.name === 'AbortError' || signal.aborted)) console.error(e);
+    } finally {
+      if (extending === job) {
+        const t = job.text;
+        extending = null;
+        if (api.doc() === doc) { api.flash(t); build(); api.drawView(); }
+      }
+    }
+  }
+  let extendStatusEl = null;
+  function updateExtendStatus() { if (extendStatusEl && extending) extendStatusEl.textContent = extending.text; }
+
   MM.GeoPanel = {
+    before, extend,
     init(a) { api = a; }, build, draw, touched, tile, onTile: (f) => tileWatchers.add(f), baseCredit: () => MM.Sources.baseMaps[layers.base.style].credit,
     // for cards in other modules: add one, and the pieces to build it with
     addCard: (x) => extraCards.push(x),

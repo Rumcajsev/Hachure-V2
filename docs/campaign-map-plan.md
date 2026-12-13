@@ -341,6 +341,45 @@ empty ground (back, no undo step), **Del** on a town and on a road, the class an
 road between two towns and refusing one that does not end on towns, making a settlement a point (undo and redo),
 *Key town*, *Back to its place*, *Name back in place*; both looks draw a moved name. No console errors.
 
+## Graph view (after the band)
+
+Editing on the painted map is slow: every change that alters towns or roads reshapes the roads and repaints. So the
+Network card has a **Map / Graph** switch (not a tool). In graph view:
+* **The view**: the cached terrain (washes, woods, water, hills; no roads or names: `MM.cachedTerrain`) under a light
+  paper wash, and the graph drawn by the World tab's layer pass (cached per view): roads straight, coloured by the
+  band (grey, amber too long, red too short, purple chaussées, dashed off the sheet), km pills where there is room,
+  towns sized by importance (key towns ringed, set by hand ringed in blue, off the sheet hollow), names where there
+  is room, settlements not chosen as faint dots when neighbouring towns are 150 px apart on screen, towns taken off
+  by hand always, as rings. The hover gives a town's roads or a road's km and band.
+* **The map is paused** (`doRender` asks `MM.NetworkPanel.graphOn()`).
+* **The card**: the settings (a change rebuilds the network at once without road shapes, `applyStraight`, about
+  0.3 s on a 175 km map, one undo step), roads within the band, towns, key towns, chaussées, how many roads each town
+  has, the roads outside the band (click one to centre the view on it), Reset edits.
+* **Editing the graph only** (`app.js`, Select tool; the other tools are off and nothing of the painted map can be
+  picked, `graphPick`): drag a town (`graphMove`), **Shift**-drag from a town to another (`graphConnect`), **Del** on a
+  road (`graphDisconnect`) or a town (`graphRemoveTown`: back among the settlements, never chosen again unless added
+  back), double-click a settlement or *Add town* (`graphAddTown`: kept, no roads until joined). Each is local (nothing
+  generated again), recorded in the edits (so settings that make the network again keep it) and one undo step.
+  Roads made or moved are straight and marked `unshaped`.
+* **Confirming**: switching back to Map, saving or exporting runs `finish()` → `C.shapeNetwork`, which draws the
+  lines of the `unshaped` roads only, among the network as it stands (no town or road changes), then paints once. A
+  map saved with straight roads gets them drawn when it is next painted.
+
+Then: settlements that are not towns can be dragged too. Shift-drag from or to one makes it a town and joins it
+(both ends if both are settlements), and a plain drag makes it a town and moves it (once it really moves; a click
+only selects it); each is one undo step. Real towns not chosen show (and can be picked) from 70 px between towns on
+screen, villages from 150 px, towns taken off by hand always (`candidateShown`). Moving the mouse in graph view shows
+the names within 60 px of the cursor dimly, nearest first, the one under it darker, skipping names the graph already
+shows and any that would overlap one shown (`namesNear`, drawn on the view's overlay, not in the cached graph); the
+hover box is one line (name, size, roads).
+
+Checks: 10 more in `maps/check-campaign.js` (the straight network gets its lines with nothing changed; moving a town
+marks and redraws only its roads; joining, a second join doing nothing, a road taken away, a town taken off with its
+roads, added back with no roads, the network counting as made with these edits, and settings keeping the graph
+edits). In the app, through the editor's handlers: moving a town (the painted map untouched), Shift-drag joining,
+Del on a road and on a town, the ring brought back by double-click, map tools refused, and switching back keeping
+the same towns and roads while drawing all their lines.
+
 ## Road length band (after step 5)
 
 Movement is point to point: a unit moves from town to town, every road is one move. So steps (road km ÷ km a step)

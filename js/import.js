@@ -12,6 +12,7 @@
    doc.landCover = {
      source, read: 'YYYY-MM-DD',
      at: { q, r, lat, lon }, mph, orient,   // where the hex grid lay on the ground when it was read (see stale())
+     area: [x0, y0, x1, y1],                // the map area it was read for, in map units (see grown())
      hexes: { 'q,r': [main, code, pct, code, pct, ...] },  // main type, then each class present, largest first
    }
    Elevation:
@@ -25,7 +26,7 @@
    doc.heights = { source, read, at, mph, orient, step: metres per level or null (automatic),
                    hexes: { 'q,r': [median, low, high] } }
 
-   Extend map moves the keys and at.q / at.r along with the painted hexes (MM.shiftContent). */
+   Extend map moves the keys, at.q / at.r and area along with the painted hexes (MM.shiftContent). */
 (function () {
   const MM = window.MM;
   const Hex = MM.Hex, Geo = MM.Geo;
@@ -130,7 +131,14 @@
     return Object.assign({
       source, read: new Date().toISOString().slice(0, 10),
       at: { q: 0, r: 0, lat: +lat.toFixed(7), lon: +lon.toFixed(7) }, mph: +Geo.metresPerHex(doc).toFixed(2), orient: doc.orient,
+      area: [0, 0, +doc.width.toFixed(1), +doc.height.toFixed(1)],
     }, body);
+  }
+  /* The map reaches past the ground a saved layer was read for (Extend map made it bigger), so its new ground has no
+     data yet. A layer read before `area` was saved never says so. */
+  function grown(doc, rec) {
+    const a = rec && rec.area, tol = doc.hexSize * 0.5;
+    return !!a && (a[0] > tol || a[1] > tol || a[2] < doc.width - tol || a[3] < doc.height - tol);
   }
   const coverRecord = (doc, read) => record(doc, 'ESA WorldCover 2021 v200', { hexes: read.hexes });
   /* Why a saved middle layer (land cover by default) no longer fits the map, or '' when it does: the location, the
@@ -237,7 +245,7 @@
      result: {'q,r': level}, changes: [['q,r', level]], counts: [hexes per level] }. */
   function levelsPlan(doc, hd, o = {}) {
     const step = o.step || hd.step || autoStep(hd, o.autoTop), maxLevel = o.maxLevel ?? 5, only = o.only || 'all';
-    const base = levelBase(hd);
+    const base = o.base ?? levelBase(hd); // o.base: keep an earlier base (Extend map filling in new ground)
     const band = (m) => Math.max(0, Math.min(maxLevel, Math.floor((m - base) / step)));
     const raw = {};
     for (const k in hd.hexes) raw[k] = band(hd.hexes[k][0]);
@@ -269,7 +277,7 @@
 
   MM.Import = {
     CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, STEPS, AUTO_TOP, breather, record,
-    readCover, coverRecord, stale, countMains, terrainOf, terrainPlan, applyTerrain,
+    readCover, coverRecord, stale, grown, countMains, terrainOf, terrainPlan, applyTerrain,
     readHeights, heightsRecord, autoStep, medianRange, levelBase, topLevel, levelsPlan, applyLevels,
   };
 })();

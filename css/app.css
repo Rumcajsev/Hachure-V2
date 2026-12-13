@@ -149,6 +149,15 @@ dialog#geoPickDialog h2 { margin: 0 0 4px; font: 700 17px "Zilla Slab", Georgia,
 .geoLegend .sw { width: 12px; height: 12px; border-radius: 2px; border: 1px solid rgba(0,0,0,.35); flex: 0 0 auto; }
 .geoLegend .pct { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .geoLegend .sw.round { border-radius: 50%; width: 10px; height: 10px; border-width: 2px; border-style: solid; }
+/* the Network card in graph view */
+.statTile { background: var(--panel2); border-radius: 6px; padding: 7px 10px; margin: 8px 0; }
+.statTile .help { margin: 0; }
+.statBig { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bandList { display: grid; margin: 4px 0 8px; border-top: 1px solid var(--line); }
+.bandList button { display: flex; justify-content: space-between; gap: 8px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 5px 2px; font-size: 12px; }
+.bandList button:hover { background: var(--panel2); }
+.bandList .tooLong { color: #e0a24a; font-variant-numeric: tabular-nums; }
+.bandList .tooShort { color: #f0857f; font-variant-numeric: tabular-nums; }
 .geoLegend .help { margin: 2px 0 0; }
 .geoLegend .sw.line { height: 4px; border-radius: 2px; border: 0; }
 .chips.osmKinds { margin: 3px 0 5px; gap: 4px; }
