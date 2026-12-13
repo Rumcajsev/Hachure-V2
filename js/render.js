@@ -686,7 +686,7 @@
   /* ---------- geometry shared by renderer and editor ---------- */
   /* River size: width in hex widths (flat side to flat side) plus a taper at either end.
      Maps saved before sizes had start/end width factors w0/w1 times style.riverWidth (hex radii). */
-  MM.RIVER_SIZES = [[0.15, 'Brook'], [0.3, 'Stream'], [0.55, 'River'], [1.1, 'Broad river']];
+  MM.RIVER_SIZES = [[0.04, 'Brook'], [0.1, 'Stream'], [0.2, 'River'], [0.45, 'Broad river']];
   MM.riverSize = function (r, st) {
     if (r.size != null) return { size: r.size, taperStart: !!r.taperStart, taperEnd: !!r.taperEnd };
     const w0 = r.w0 ?? 1, w1 = r.w1 ?? 1, m = Math.max(w0, w1, 0.01);

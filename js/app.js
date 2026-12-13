@@ -13,7 +13,7 @@
     sel: null,          // {type:'town'|'house'|'label'|'marker'|'road'|'river'|'work'|'fort'|'townLabel'|'field', obj, vi?}
     fortNew: { shape: 'bastion', sides: 4, ravelins: false },
     fieldNew: { tint: 'yellow', tintStrength: 1, texture: 'lines', angle: 30, thickness: 0.6, strength: 0.5 }, // settings for the next field
-    riverNew: { size: 0.3, taperStart: false, taperEnd: false }, // size and tapers for the next river
+    riverNew: { size: 0.1, taperStart: false, taperEnd: false }, // size and tapers for the next river
     bigNew: { mode: 'path', width: 2 }, // next Big river: 'path' (centre line + width), 'outline' (banks) or 'island'
     dragGroup: null,    // field / big-river corners being dragged together (excluded from snapping)
     drawing: null,      // {type:'road'|'river'|'works'|'field', pts:[]}
@@ -1597,7 +1597,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const [v, name] of MM.RIVER_SIZES)
       chips.append(el('button', { textContent: name, className: Math.abs((o.size ?? 0) - v) < 0.005 ? 'active' : '' }, { click: () => { if (onChange) snapshot(); o.size = v; commit(); } }));
     box.append(row('Size', chips));
-    box.append(row('Width (hexes)', control(o, 'size', { type: 'range', min: 0.05, max: 1.5, step: 0.01 }, () => onChange && onChange())));
+    // logarithmic track, 0.01–1 hex with 0.1 in the middle, so the thin end gets as much travel as the wide end
+    const widthText = (v) => `${v < 0.1 ? v.toFixed(3) : v.toFixed(2)} hex`;
+    box.append(row('Width (hexes)', control(o, 'size', { type: 'range', min: 0.01, max: 1, step: 0.005, def: 0.1, log: true, unit: widthText }, () => onChange && onChange())));
     box.append(row('Narrows at start', control(o, 'taperStart', { type: 'check' }, () => onChange && onChange())));
     box.append(row('Narrows at end', control(o, 'taperEnd', { type: 'check' }, () => onChange && onChange())));
     box.lastChild.title = 'A dead-end backwater, or a river flowing out of view';
