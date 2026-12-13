@@ -1,4 +1,4 @@
-/* Settlements from GeoNames (CC-BY 4.0), from the local 1° tiles that maps/geonames.js builds into data/places/.
+/* Settlements from GeoNames (CC-BY 4.0), from the local 1° tiles that tools/geonames.js builds into data/places/.
    Tiles are loaded with <script> tags (a page opened from disk cannot fetch local files), and only the tiles the
    map touches. A tile row is [id, name, lat, lon, feature code, population, historic names?]. */
 (function () {
@@ -23,7 +23,7 @@
   for (const g in GROUPS) for (const c of GROUPS[g].codes) GROUP_OF[c] = g;
   const groupOf = (code) => GROUP_OF[code] || 'place';
 
-  // the 1° tile holding (lat, lon), named by its south-west corner (as maps/geonames.js names them)
+  // the 1° tile holding (lat, lon), named by its south-west corner (as tools/geonames.js names them)
   const tileName = (lat, lon) => {
     const la = Math.floor(lat), lo = Math.floor(lon);
     return `${la < 0 ? 'S' : 'N'}${String(Math.abs(la)).padStart(2, '0')}${lo < 0 ? 'W' : 'E'}${String(Math.abs(lo)).padStart(3, '0')}`;
@@ -59,7 +59,7 @@
      Throws a readable error when the tiles have not been built on this computer. */
   async function settlements(doc, opt = {}) {
     try { await loadScript(BASE + '_meta.js'); } catch (e) {
-      throw new Error('there is no settlement data on this computer yet. Run once, in the project folder: node maps/geonames.js (it downloads about 630 MB from GeoNames and builds data/places/).');
+      throw new Error('there is no settlement data on this computer yet. Run once, in the project folder: node tools/geonames.js (it downloads about 630 MB from GeoNames and builds data/places/).');
     }
     const meta = window.PLACES_META, have = new Set(meta.tiles), m = opt.margin ?? doc.hexSize * Math.sqrt(3);
     const b = Geo.bbox(doc, m), names = [];

@@ -385,7 +385,7 @@
       status: (g) => `${g.places.length} places from GeoNames (${g.tiles} tile${g.tiles === 1 ? '' : 's'}, built ${g.built}). Point at a dot for its details.`,
       hover: (g, x, y, v) => placeHover(g, x, y, v),
       legend: (g) => placesLegend(g),
-      credit: 'Settlements: GeoNames (geonames.org, CC-BY 4.0), from the local copy maps/geonames.js builds.',
+      credit: 'Settlements: GeoNames (geonames.org, CC-BY 4.0), from the local copy tools/geonames.js builds.',
       release: () => MM.Places.unload(),
     },
   };

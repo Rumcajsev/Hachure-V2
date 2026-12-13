@@ -8,7 +8,7 @@ Check layers are drawn on the view canvas only, like the trace image. They are n
 never exported.
 
 ## Modules
-Plain JS that works in the browser and in Node, like `js/styles.js` does for `maps/kit.js`:
+Plain JS that works in the browser and in Node, like `js/styles.js` and `js/geo.js` do for `tools/check-campaign.js`:
 
 | File | Contents |
 |---|---|
@@ -16,7 +16,7 @@ Plain JS that works in the browser and in Node, like `js/styles.js` does for `ma
 | `js/sources.js` | Fetching: tile fetch queue (6 at a time, retry, progress, cancel), Nominatim search. Image decoding is passed in (a canvas in the browser, anything in Node). |
 | `js/geo-panel.js` | The *World* tab (one folding card per source: look → saved by hex → rule) and the check-layer drawing. `app.js` only gets a few hooks: build the panel, draw the layers in `drawView`, show the value under the cursor. |
 
-Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects; land cover is done, see step 5), `js/import-lines.js` (OSM lines → rivers, step 7), `maps/geonames.js` (the one-time GeoNames extract).
+Later: `js/coverage.js` (WorldCover COG reader), `js/import.js` (data → hexes and V2 objects; land cover is done, see step 5), `js/import-lines.js` (OSM lines → rivers, step 7), `tools/geonames.js` (the one-time GeoNames extract).
 
 ## Step 0: map location
 **Stored in the doc** (saved, undoable):
@@ -84,9 +84,9 @@ Read from **OpenFreeMap vector tiles** (`https://tiles.openfreemap.org/planet`, 
 * The browser database `hexmap-atelier-geo`, where its answers were cached, is deleted on load.
 
 ## Step 4: settlements (GeoNames, saved locally): done
-Implemented as planned: `maps/geonames.js` builds the tiles, and `js/places.js` loads them for the *Settlements* layer. Each record is stored as its own JSON text as it is read. Keeping slices of each line would keep every whole line in memory, and the first run ran out of memory at 4M places. GeoNames flags only about 42,000 alternate names as historic, so few places have one.
+Implemented as planned: `tools/geonames.js` builds the tiles, and `js/places.js` loads them for the *Settlements* layer. Each record is stored as its own JSON text as it is read. Keeping slices of each line would keep every whole line in memory, and the first run ran out of memory at 4M places. GeoNames flags only about 42,000 alternate names as historic, so few places have one.
 
-* `maps/geonames.js` (Node, run once): downloads `allCountries.zip` and `alternateNamesV2.zip`, keeps feature class P (name, lat, lon, feature code, population, historic alternate names) and writes 1° tiles `data/places/N50E004.js` (`window.PLACES['N50E004'] = [...]`). The folder is git-ignored.
+* `tools/geonames.js` (Node, run once): downloads `allCountries.zip` and `alternateNamesV2.zip`, keeps feature class P (name, lat, lon, feature code, population, historic alternate names) and writes 1° tiles `data/places/N50E004.js` (`window.PLACES['N50E004'] = [...]`). The folder is git-ignored.
 * The app loads the tiles the map touches with `<script>` tags, because a page opened as `file://` cannot use fetch for local files. If the tiles are missing, the panel explains how to make them.
 * Check layer: a dot per place, sized by population and kind, with its name.
 

@@ -2230,7 +2230,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         form.lastChild.title = 'How much ground the sheet covers from left to right, to start with: zooming the world map changes it';
         form.append(row('Terrain detail (m)', el('input', { type: 'number', step: 100, min: 100, max: 5000, value: opts.terrain }, { change: (e) => { if (+e.target.value >= 50) opts.terrain = +e.target.value; } })));
         form.lastChild.title = 'The size of the hidden hexes woods, water, marsh and hills are read into: smaller is finer and slower';
-        form.append(el('p', { className: 'help', textContent: 'Next you pick the area on a world map. The app then reads the land cover, heights, rivers and settlements there, and makes the map: the towns, the roads between them, woods, hills and rivers. It needs the settlement data on this computer (node maps/geonames.js).' }));
+        form.append(el('p', { className: 'help', textContent: 'Next you pick the area on a world map. The app then reads the land cover, heights, rivers and settlements there, and makes the map: the towns, the roads between them, woods, hills and rivers. It needs the settlement data on this computer (node tools/geonames.js).' }));
         return;
       }
       form.append(row('Hex size (mm across flats)', el('input', { type: 'number', step: 0.5, min: 3, value: opts.hexMM }, {

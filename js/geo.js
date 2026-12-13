@@ -1,5 +1,5 @@
 /* Real-world location of the map: a local projection between latitude / longitude and map units, plus Web Mercator
-   tile maths for the tiled sources. Pure maths, no DOM, so Node scripts can load it too (see maps/kit.js).
+   tile maths for the tiled sources. Pure maths, no DOM, so Node scripts can load it too (see tools/check-campaign.js).
 
    doc.geo = { lat, lon, x, y, mpu }: the ground point (lat, lon) lies at map position (x, y), and one map unit is
    mpu metres on the ground. North is up. Extend map slides (x, y) along with everything else (MM.shiftContent),

@@ -1,11 +1,11 @@
-/* Checks for js/campaign.js on real areas, from the local GeoNames tiles (data/places/, built by maps/geonames.js).
-   Usage: node maps/check-campaign.js
+/* Checks for js/campaign.js on real areas, from the local GeoNames tiles (data/places/, built by tools/geonames.js).
+   Usage: node tools/check-campaign.js
    For each area it builds the network and checks: one connected web, no dead ends, roads a point near the setting,
    the same result twice and whatever order the places come in, the edits honoured (removed, pinned, key, links,
    major, hand-shaped roads), roads skirting woods, and the band: no two towns closer than its low end, nearly every
    road within it, the ones outside it flagged. Then the map file: a campaign map set up, generated,
    saved and loaded, slid by Extend map and generated again over hand edits.
-   node maps/check-campaign.js --file runs only the map file checks. */
+   node tools/check-campaign.js --file runs only the map file checks. */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');

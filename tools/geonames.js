@@ -1,5 +1,5 @@
 /* Build the settlement tiles the app's Settlements check layer reads, from GeoNames (CC-BY 4.0). Run once:
-     node maps/geonames.js [rawDir=data/geonames-raw] [outDir=data/places]
+     node tools/geonames.js [rawDir=data/geonames-raw] [outDir=data/places]
    Downloads allCountries.zip (~420 MB) and alternateNamesV2.zip (~200 MB) from download.geonames.org into rawDir
    if they are not there yet, then streams them through `unzip -p` (macOS / Linux), so nothing is unpacked to disk.
    Keeps populated places (feature class P, every feature code: towns, villages, hamlets, sections, and historical,

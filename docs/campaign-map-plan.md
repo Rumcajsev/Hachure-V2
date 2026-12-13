@@ -2,7 +2,7 @@
 
 Goal: a second kind of map in the app, a **point-to-point campaign map**. You pick an area and the app does the work:
 it chooses the towns, builds the road web between them and paints the ground in the app's own looks. Hand editing is
-a touch-up on top of that, never the main way of making the map. The prototype is `experiments/campaign-map.html`.
+a touch-up on top of that, never the main way of making the map. The prototype was `experiments/campaign-map.html` (since removed; it is in the git history).
 
 Decided so far:
 * It is a separate mode of the same editor, not a separate page. A map is either a hex battle map or a campaign map.
@@ -179,7 +179,7 @@ Each step leaves the app working and the prototype still runnable until step 4.
    below.
 3. **Drawing:** points, names and badges in both looks; style in mm. **Done**, see *Step 3* below.
 4. **New map and the Network card:** generate, preview, apply. **Done**, see *Step 4* below. The prototype stays
-   for now: `maps/check-campaign.js` still compares against it.
+   for now: `tools/check-campaign.js` still compares against it.
 5. **Editing:** the road and point rules above, *Reset shape*, *Reset edits*. **Done**, see *Step 5* below.
 6. **Make battle map here.**
 
@@ -194,7 +194,7 @@ from that end, km from the drawn line). `opt.shapes: false` gives straight roads
 Against the prototype: the places are taken in a fixed order (score, then id), so ties between the many villages of
 unknown size never depend on load order. Otherwise the code is the prototype's, minus the page.
 
-`node maps/check-campaign.js` runs it on four areas (Zamość ±50 km, Brabant ±40 km, the Alps round Bormio ±40 km,
+`node tools/check-campaign.js` runs it on four areas (Zamość ±50 km, Brabant ±40 km, the Alps round Bormio ±40 km,
 Lombardy ±60 km at 8 km spacing) and checks 21 things on each: one connected web, no dead ends, roads a point, the
 same result twice and from shuffled places, every edit, hand-shaped roads, roads skirting woods, and **exactly the
 prototype's points, roads, major roads and road shapes**, on bare ground and on ground with woods, marsh, lakes,
@@ -223,7 +223,7 @@ the network's), `regenerate` (plan and apply with the doc's own settings and edi
 `terrainM` / `setTerrain`. `js/styles.js`: Extend map moves the points and the points moved by hand. `js/app.js`:
 loading calls `normalize`. `index.html` loads `js/campaign.js`.
 
-`node maps/check-campaign.js --file` checks an A3 map 100 km across round Zamość (12 checks): set up, generated (123
+`node tools/check-campaign.js --file` checks an A3 map 100 km across round Zamość (12 checks): set up, generated (123
 points, 220 roads), every road on its two points with its edge's class, roads thinned from 62 to about 12 points and
 at most 0.157 mm off the generated line, saved and loaded unchanged, a partial network filled in, a hex map stripped
 of it, Extend map moving points, roads and moved points together, and generating again over a road reshaped and
@@ -302,7 +302,7 @@ own starting values; *Reset to default* keeps them.
 **Fixed on the way:** a World tab card built open fires its toggle a moment later; when a newer build had replaced it
 meanwhile, the old card's event switched the open card back. Opening a card from code right after a rebuild hit it.
 
-Checks: 3 more in `maps/check-campaign.js` (cropland clear on campaign maps, 4 levels, `dropNetwork`); 107 in all
+Checks: 3 more in `tools/check-campaign.js` (cropland clear on campaign maps, 4 levels, `dropNetwork`); 107 in all
 pass. In the app: New map → Campaign map → Waterloo → Use this area made the whole map; spacing 10 km previewed 163
 new and 73 gone points, Apply made 123 points on the sheet and 413 roads, and two undos went back to 14 km; a new hex
 map from it had ticks, battle-map roads and every tool, and undo brought the campaign map back. No console errors.
@@ -332,7 +332,7 @@ lookups. Edits applied at once keep `network.made` up to date, so the Network ca
   (`MM.NetworkPanel.regenerate`), as one undo step with the edit; if the settlements cannot be loaded the edit is
   taken back.
 
-Checks: 14 more in `maps/check-campaign.js` (each edit, then the network generated again: moved and renamed towns,
+Checks: 14 more in `tools/check-campaign.js` (each edit, then the network generated again: moved and renamed towns,
 moved names, chaussée and steps, a reshaped road and Reset shape, a town removed, a settlement pinned and made a key
 town, roads taken away, drawn and reconnected, `splits`); 121 in all pass. In the app, on the 175 km map, through
 the editor's own mouse and key handlers: selecting and dragging a town (its road ends follow, one undo step),
@@ -373,7 +373,7 @@ the names within 60 px of the cursor dimly, nearest first, the one under it dark
 shows and any that would overlap one shown (`namesNear`, drawn on the view's overlay, not in the cached graph); the
 hover box is one line (name, size, roads).
 
-Checks: 10 more in `maps/check-campaign.js` (the straight network gets its lines with nothing changed; moving a town
+Checks: 10 more in `tools/check-campaign.js` (the straight network gets its lines with nothing changed; moving a town
 marks and redraws only its roads; joining, a second join doing nothing, a road taken away, a town taken off with its
 roads, added back with no roads, the network counting as made with these edits, and settings keeping the graph
 edits). In the app, through the editor's handlers: moving a town (the painted map untouched), Shift-drag joining,
@@ -412,7 +412,7 @@ about ±20% is what real settlements allow. There are fewer towns than before at
 undershot (median road about 11 km at "14"). Left as it is: small patches (0.7–4% of the sheet, most in the Alps)
 more than 11 km from any town, where settlements exist but every one is within the low end of a town already chosen.
 
-`maps/check-campaign.js` now checks the band on its four areas (no two towns closer than the low end, at least 95% of
+`tools/check-campaign.js` now checks the band on its four areas (no two towns closer than the low end, at least 95% of
 roads within it, the rest flagged and long) instead of comparing with the prototype, whose rules the generator has
 left; 109 checks pass.
 
