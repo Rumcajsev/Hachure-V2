@@ -19,7 +19,8 @@
     drawing: null,      // {type:'road'|'river'|'works'|'field', pts:[]}
     hover: null,        // map coords
     view: { x: 0, y: 0, z: 0.5 },
-    rendered: null, previewK: 0.5, painting: false,
+    rendered: null, previewK: 0.5,
+    painting: null,     // a brush stroke in progress: {keys: hexes it changed, last: [q, r] under the mouse}
     undo: [], redo: [],
     traceImg: null,     // {id, bmp?, missing?} decoded trace image for doc.trace
     align: null,        // two-point alignment in progress: {img:[], map:[]}
@@ -516,6 +517,18 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function drawOverlay(ctx, z) {
     const px = 1 / z;
     ctx.save();
+    // a stroke in progress isn't rendered yet: its hexes are filled over the old map with their level's colour
+    // (bare ground) or the terrain's tint, until the map renders on mouse up
+    if (S.painting && S.painting.keys.size) {
+      const lv = doc.style.levels || [], tint = { forest: 'rgba(40,100,55,.7)', field: 'rgba(200,175,70,.7)', water: 'rgba(60,110,170,.7)', marsh: 'rgba(60,140,130,.7)' };
+      for (const key of S.painting.keys) {
+        const h = doc.hexes[key] || {}, [q, r] = MM.Hex.parse(key);
+        hexPath(ctx, q, r, 1.02); // a hair over size: no seams between neighbours
+        ctx.fillStyle = lv[Math.min(h.e | 0, lv.length - 1)] || '#c9bf8a';
+        ctx.fill();
+        if (h.t && tint[h.t]) { ctx.fillStyle = tint[h.t]; ctx.fill(); }
+      }
+    }
     // elevation numbers while sculpting
     if (S.tool === 'elev') {
       ctx.font = `600 ${11 * px}px system-ui`;
@@ -832,20 +845,43 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   }
 
   /* ---------- painting ---------- */
+  /* A stroke (mouse down -> drag -> up) changes the hexes at once but renders the map only once, when it ends:
+     a render takes far longer than a mouse move, and every one redraws roads, towns and labels over the whole map.
+     While the stroke lasts the overlay shows the hexes it changed (S.painting = their keys) over the old map.
+     The hexes between two mouse positions are painted too, so a fast drag leaves no gaps. */
   function paintAt(mx, my, erase) {
-    const [q, r] = MM.Hex.fromPixel(mx, my, doc);
-    let any = false;
-    for (const [a, b] of MM.Hex.range(q, r, S.brush)) {
-      const key = MM.Hex.key(a, b), h = doc.hexes[key] || {};
-      const before = JSON.stringify(h);
-      if (S.tool === 'elev') h.e = erase ? 0 : S.level;
-      else if (erase || S.terrain === 'clear') delete h.t;
-      else h.t = S.terrain;
-      if (!h.e) delete h.e;
-      if (h.e || h.t) doc.hexes[key] = h; else delete doc.hexes[key];
-      if (JSON.stringify(h) !== before) any = true;
-    }
-    if (any) changed();
+    const [q, r] = MM.Hex.fromPixel(mx, my, doc), st = S.painting;
+    const path = st && st.last ? MM.Hex.line(st.last[0], st.last[1], q, r) : [[q, r]];
+    if (st) st.last = [q, r];
+    const done = new Set();
+    for (const [pq, pr] of path)
+      for (const [a, b] of MM.Hex.range(pq, pr, S.brush)) {
+        const key = MM.Hex.key(a, b);
+        if (done.has(key)) continue;
+        done.add(key);
+        const h = doc.hexes[key] || {};
+        const before = JSON.stringify(h);
+        if (S.tool === 'elev') h.e = erase ? 0 : S.level;
+        else if (erase || S.terrain === 'clear') delete h.t;
+        else h.t = S.terrain;
+        if (!h.e) delete h.e;
+        if (h.e || h.t) doc.hexes[key] = h; else delete doc.hexes[key];
+        if (JSON.stringify(h) !== before) { if (st) st.keys.add(key); else changed(); }
+      }
+  }
+  // the stroke ends (mouse up, the window loses focus): render everything it changed, once
+  function endStroke() {
+    const st = S.painting;
+    S.painting = null;
+    if (st && st.keys.size) changed();
+  }
+  // Esc / undo during a stroke: put the hexes back as they were before it (its snapshot), nothing to render
+  function cancelStroke() {
+    const st = S.painting;
+    S.painting = null;
+    drag = null;
+    if (st && S.undo.length) doc.hexes = JSON.parse(S.undo.pop()).hexes;
+    drawView();
   }
 
   /* ---------- path drawing ---------- */
@@ -916,9 +952,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const t = S.tool;
     if (t === 'elev' || t === 'terrain') {
       snapshot();
-      S.painting = true;
+      S.painting = { keys: new Set(), last: null };
       drag = { kind: 'paint', erase: e.button === 2 };
       paintAt(mx, my, e.button === 2);
+      drawView();
       return;
     }
     if (t === 'road' || t === 'river' || t === 'works' || isPoly(t)) {
@@ -1134,18 +1171,21 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
   });
 
-  window.addEventListener('mouseup', () => {
+  function endDrag() {
     if (!drag) return;
     const kind = drag.kind, dr = drag;
     drag = null;
     if (kind !== 'pan') dropSnapshotIfUnchanged();
-    if (kind === 'paint') S.painting = false;
+    if (kind === 'paint') endStroke();
     if (kind === 'fieldVertex') S.dragGroup = null;
     if (S.live) liveDone();
     if (kind === 'move' || kind === 'vertex' || kind === 'fieldVertex' || kind === 'point' || kind === 'pointLabel') buildSelection();
     if (kind === 'vertex' && dr.hit.obj.net && campaign()) netVertexDone(dr);
     if (kind === 'traceMove' || kind === 'traceCorner') buildTraceForm();
-  });
+  }
+  window.addEventListener('mouseup', endDrag);
+  // switching windows mid-stroke can swallow the mouse up: finish the stroke so its render isn't left waiting
+  window.addEventListener('blur', () => { if (drag && drag.kind === 'paint') endDrag(); });
 
   function traceMouseDown(e, mx, my, sx, sy) {
     const t = doc.trace;
@@ -1231,6 +1271,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (document.querySelector('dialog[open]')) return;
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     const k = e.key;
+    // mid-stroke: Esc or undo takes the stroke back; switching tools waits until the mouse is up
+    if (S.painting) {
+      if (k === 'Escape' || ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z')) { e.preventDefault(); cancelStroke(); return; }
+      if (/^[a-z]$/i.test(k) && !e.ctrlKey && !e.metaKey) return;
+    }
     if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
     if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 's') { e.preventDefault(); saveJSON(); return; }

@@ -80,6 +80,17 @@
       return out;
     },
 
+    // every hex on the straight line from (q0, r0) to (q1, r1), both ends included
+    line(q0, r0, q1, r1) {
+      const n = (Math.abs(q1 - q0) + Math.abs(r1 - r0) + Math.abs(q1 + r1 - q0 - r0)) / 2, out = [];
+      for (let i = 0; i <= n; i++) {
+        const t = n ? i / n : 0;
+        // the tiny nudge keeps points that fall exactly on an edge from flipping sides along the line
+        out.push(Hex.round(q0 + (q1 - q0) * t + 1e-6, r0 + (r1 - r0) * t + 1e-6));
+      }
+      return out;
+    },
+
     neighbors: (q, r) => DIRS.map(([a, b]) => [q + a, r + b]),
 
     /* Moving the map's content on the sheet (Extend map): the content slides by whole hexes, so painted hexes
