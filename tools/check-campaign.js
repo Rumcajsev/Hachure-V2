@@ -16,7 +16,7 @@ ctx.window.window = ctx.window;
 vm.createContext(ctx);
 const run = (file) => vm.runInContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), ctx, { filename: file });
 ctx.MM = ctx.window.MM;
-for (const f of ['js/util.js', 'js/hex.js', 'js/styles.js', 'js/geo.js', 'js/import.js', 'js/campaign.js']) run(f);
+for (const f of ['js/util.js', 'js/hex.js', 'js/styles.js', 'js/kinds.js', 'js/geo.js', 'js/import.js', 'js/campaign.js']) run(f);
 const MM = ctx.window.MM, C = MM.Campaign, Geo = MM.Geo;
 
 const SIZE = 1600, SQ3 = Math.sqrt(3);

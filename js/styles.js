@@ -50,6 +50,9 @@
     // campaign maps (js/campaign.js): the points' dots (radius) and names (letter size), in mm on paper, and the pale
     // halo round the names
     netDot: 0.75, netKeyDot: 1.2, netLabel: 2.5, netKeyLabel: 3.4, netHalo: '#eee6c4',
+    // area maps (js/areas.js): the borders use the grid's colour, opacity, weight and hand; areaGap leaves the corners
+    // open (mm), and the areas' numbers (mm letter size) can be shown
+    areaGap: 4.5, areaNumbers: true, areaNumberSize: 3.2,
     // Look: which renderer draws the map, a name in MM.LOOKS (see MM.defineLook below). The keys above are the
     // watercolour look's and the shared ones; every other look adds its own, under its prefix, when it registers.
     look: 'watercolour',
@@ -74,6 +77,8 @@
          defaults,            those keys' starting values, added to MM.DEFAULT_STYLE
          labelFont(st),       the font the look letters names in (picking campaign names on the map must match it)
          seasons,             true when the season colour presets apply
+         drawsAreas,          true when render draws an area map's borders itself (MM._render.drawAreas, in its
+                              own layer order); otherwise renderMap draws them on top of the finished map
        })
      Its settings go in the Art style panel as STYLE_UI groups tagged with its name (js/app.js). Shared pieces of
      drawing (grid, markers, fieldworks, forts, town walls, campaign points) are in MM._render (js/render.js). */
@@ -193,6 +198,7 @@
       const mv = (doc.network.edits || {}).moved || {};
       for (const id in mv) { mv[id][0] += sh.x; mv[id][1] += sh.y; }
     }
+    if (doc.areas) for (const name of ['keys', 'corners', 'borders', 'list']) for (const o of doc.areas[name] || []) shiftObj(o, sh.x, sh.y); // an area map's areas (js/areas.js)
     for (const lc of [doc.landCover, doc.heights]) { // land cover and heights by hex (js/import.js) move with the painted hexes
       if (!lc) continue;
       const moved = {};

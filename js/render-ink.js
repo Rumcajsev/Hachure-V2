@@ -715,6 +715,8 @@
     { const ts = MM.Hex.texShift(doc); for (const [x, y, r] of treeLayer(doc, dense, blocked, depKey)) drawTree(ctx, x, y, r, st, J, ts); }
 
     R.drawMarkers(ctx, doc);
+    // an area map's borders and numbers, in the grid's ink and the hand lettering
+    R.drawAreas(ctx, Object.assign({}, doc, { style: Object.assign({}, st, { labelFont: st.inkLabelFont }) }), dense);
     // a campaign map's points: red dots edged in ink, names in the hand lettering on a paper halo
     R.drawNetwork(ctx, Object.assign({}, doc, { style: Object.assign({}, st, { labelFont: st.inkLabelFont }) }), dense, {
       fill: st.inkRoof, edge: st.inkColor, ink: st.inkColor, badge: st.inkPaper, halo: st.inkPaper, haloAlpha: 0.85,
@@ -739,10 +741,13 @@
     return out;
   };
 
+  // geometry other looks build on: fields on a coarse grid, their outlines, villages (render-topo.js)
+  MM._inkKit = { makeGrid, rasterHexes, shapeRaster, shapeField, closeField, sampleF, contours, boxSmooth, resample, townLayer, gridKey, hexKey };
+
   /* Line weights are in mm, hachure length in hex radii, the others are multipliers. The ink look also reads a few
      shared keys: roadWidth, buildingScale, forest/water/marsh smoothing, levelSmooth / levelWarp (ridge outlines). */
   MM.defineLook('ink', {
-    label: 'Ink plan', tip: 'Pen-and-ink battle plan: hachured ridges, tree symbols, flat colour', render: MM.renderInk,
+    label: 'Ink plan', tip: 'Pen-and-ink battle plan: hachured ridges, tree symbols, flat colour', render: MM.renderInk, drawsAreas: true,
     prefix: 'ink', labelFont: (st) => st.inkLabelFont,
     defaults: {
       inkPaper: '#fcfbf6', inkColor: '#1c1b19', inkLineWeight: 0.25, inkJitter: 1, inkGrain: 0.12,

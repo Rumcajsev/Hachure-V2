@@ -2469,7 +2469,8 @@
      like a grid ruled by hand with a dip pen. All jitter is seeded by the edge's position, so it is stable. */
   function drawGrid(ctx, doc) {
     const st = doc.style, S = doc.hexSize;
-    if (st.gridMode === 'none') return;
+    // on a campaign or area map the hexes are only the terrain detail (js/kinds.js)
+    if (st.gridMode === 'none' || MM.Kinds.hiddenGrid(doc)) return;
     const hand = st.gridHand ?? 0, lw = st.gridWidth * S, seed = doc.seed | 0, ts = MM.Hex.texShift(doc);
     ctx.save();
     ctx.strokeStyle = st.gridColor;
@@ -2533,6 +2534,77 @@
       ctx.fillText(m.text || '', m.x, m.y + R * 0.06);
       ctx.restore();
     }
+  }
+
+  /* An area map's areas (js/areas.js), the area map's grid: the borders in the grid's colour, opacity, weight and
+     hand, left open at the corners (areaGap mm) and left out where a river or a lake shore already draws the line;
+     then each area's number in the middle of its clear space. Both looks draw them with this. */
+  function drawAreas(ctx, doc, dense) {
+    const A = doc.areas;
+    if (!A || MM.Kinds.of(doc) !== 'area' || !A.borders.length) return;
+    const st = doc.style, mm = MM.PXMM, hand = st.gridHand ?? 0, lw = Math.max(0.1 * mm, st.gridWidth * doc.hexSize);
+    const water = new Set(A.list.filter((a) => a.water).map((a) => a.id)), gap = Math.max(0, st.areaGap ?? 4.5) * mm;
+    // river beds and a little room each side
+    const beds = (dense || MM.densePaths(doc)).rivers.map((rd) => {
+      const xs = rd.pts.map((p) => p[0]), ys = rd.pts.map((p) => p[1]), m = Math.max(...rd.widths) / 2 + 1.5 * mm;
+      return { rd, m, x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m };
+    });
+    const onRiver = (x, y) => {
+      for (const b of beds) {
+        if (x < b.x0 || y < b.y0 || x > b.x1 || y > b.y1) continue;
+        const P = b.rd.pts, Wd = b.rd.widths;
+        for (let i = 0; i < P.length - 1; i++) {
+          const a = P[i], c = P[i + 1], dx = c[0] - a[0], dy = c[1] - a[1], l2 = dx * dx + dy * dy || 1e-9;
+          let t = ((x - a[0]) * dx + (y - a[1]) * dy) / l2;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          if (Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t) < Wd[i] / 2 + 1.5 * mm) return true;
+        }
+      }
+      return false;
+    };
+    const main = new Path2D(), ghost = new Path2D();
+    for (const b of A.borders) {
+      if (b.l === null || b.r === null || water.has(b.l) || water.has(b.r) || b.pts.length < 2) continue;
+      const P = MM.smoothPath(b.pts, 0.6 * mm), cum = MM.cumLen(P), L = cum[cum.length - 1];
+      // the corners stay open; a border too short for both gaps is a dash in its middle
+      const g = b.a === b.b ? 0 : L - 2 * gap < 3 * mm ? L * 0.3 : gap;
+      if (L - 2 * g < 0.8 * mm) continue;
+      // the hand: a slow wobble across the line, none at the ends; the ghost line drifts to one side
+      const rnd = MM.rng(((b.id | 0) * 7919) ^ (doc.seed | 0)), p1 = rnd() * 6.28, p2 = rnd() * 6.28, amp = hand * 0.3 * mm, drift = (rnd() < 0.5 ? -1 : 1) * hand * lw * 0.9;
+      const out = [];
+      for (let i = 0; i < P.length; i++) {
+        const s = cum[i];
+        if (s < g || s > L - g) { out.push(null); continue; }
+        const a = P[Math.max(0, i - 1)], c = P[Math.min(P.length - 1, i + 1)], dx = c[0] - a[0], dy = c[1] - a[1], n = Math.hypot(dx, dy) || 1;
+        const env = Math.min(1, (s - g) / (3 * mm), (L - g - s) / (3 * mm));
+        const w = amp * env * (0.6 * Math.sin(s / (7 * mm) + p1) + 0.4 * Math.sin(s / (2.9 * mm) + p2));
+        const x = P[i][0] - (dy / n) * w, y = P[i][1] + (dx / n) * w;
+        out.push(onRiver(x, y) ? null : [x, y, -dy / n, dx / n]);
+      }
+      // runs between the gaps, each at least a mm and a half long
+      let run = [];
+      const flush = () => {
+        if (run.length >= 2 && Math.hypot(run[run.length - 1][0] - run[0][0], run[run.length - 1][1] - run[0][1]) >= 1.5 * mm) {
+          run.forEach((p, k) => (k ? main.lineTo(p[0], p[1]) : main.moveTo(p[0], p[1])));
+          if (hand > 0) { const f0 = Math.floor(run.length * 0.08), f1 = Math.ceil(run.length * 0.9); for (let k = f0; k < f1; k++) { const p = run[k], x = p[0] + p[2] * drift, y = p[1] + p[3] * drift; if (k === f0) ghost.moveTo(x, y); else ghost.lineTo(x, y); } }
+        }
+        run = [];
+      };
+      for (const p of out) { if (p) run.push(p); else flush(); }
+      flush();
+    }
+    ctx.save();
+    ctx.strokeStyle = st.gridColor; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.globalAlpha = st.gridAlpha; ctx.lineWidth = lw; ctx.stroke(main);
+    if (hand > 0) { ctx.globalAlpha = st.gridAlpha * 0.35 * hand; ctx.lineWidth = lw * 0.55; ctx.stroke(ghost); }
+    if (st.areaNumbers !== false) {
+      const size = (st.areaNumberSize ?? 3.2) * mm;
+      ctx.font = `700 ${size}px "${st.labelFont}", Georgia, serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = st.gridColor; ctx.globalAlpha = Math.min(1, st.gridAlpha + 0.25);
+      for (const a of A.list) if (!a.water && a.n) ctx.fillText(String(a.n), a.x, a.y);
+    }
+    ctx.restore();
   }
 
   function drawText(ctx, st, l) {
@@ -2682,7 +2754,7 @@
     'worksWobble', 'fortGround', 'roadColor', 'roadAlpha', 'bridgeColor', 'bridgeEdge', 'bridgeStyle', 'townRed', 'townDark', 'wallColor',
     'buildingScale', 'townStone', 'townGlacis', 'townRampart', 'labelFont', 'labelWeight', 'labelColor', 'labelSize', 'labelSpacing',
     'labelRot', 'labelUpper', 'titleFont', 'subFont', 'gridMode', 'gridColor', 'gridAlpha', 'gridWidth', 'gridTick', 'gridHand',
-    'markerFill', 'markerText', 'palette', 'netDot', 'netKeyDot', 'netLabel', 'netKeyLabel', 'netHalo',
+    'markerFill', 'markerText', 'palette', 'areaGap', 'areaNumbers', 'areaNumberSize', 'netDot', 'netKeyDot', 'netLabel', 'netKeyLabel', 'netHalo',
     'waterBank', 'waterOutline', // no longer used; older maps still carry them
     'levelSmooth', 'levelWarp', 'slopeWidth']); // the old hill outline: only the ink look's ridges read the first two now
   function terrainKeys(doc) {
@@ -2699,7 +2771,15 @@
      200 dpi A3 sheet: about 0.4 GB) and dropped the view's fields, so the next edit drew the whole map again. */
   MM.renderMap = function (doc, k, opt = {}) {
     doc = MM.Kinds.renderDoc(doc); // a map with hidden hexes: its mark sizes, converted for its hexes
-    return MM.lookOf(doc.style).render(doc, k, opt);
+    const look = MM.lookOf(doc.style), out = look.render(doc, k, opt);
+    // an area map's borders and numbers: a look that does not place them in its own layers gets them on top
+    if (!look.drawsAreas && MM.Kinds.of(doc) === 'area') {
+      const ctx = out.getContext('2d');
+      ctx.setTransform(k, 0, 0, k, 0, 0);
+      drawAreas(ctx, Object.assign({}, doc, { style: Object.assign({}, doc.style, { labelFont: look.labelFont(doc.style) }) }));
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    return out;
   };
 
   /* The watercolour look (the Rivoli wash): cached raster terrain, then the vector layers and the paper finish. */
@@ -2798,6 +2878,7 @@
     drawForts(ctx, doc, dense);
     drawTowns(ctx, doc, dense); tick('towns');
     drawGrid(ctx, doc);
+    drawAreas(ctx, doc, dense); tick('areas');
     drawMarkers(ctx, doc);
     drawNetwork(ctx, doc, dense); tick('network');
     drawLabels(ctx, doc); tick('labels');
@@ -2817,7 +2898,7 @@
     return out;
   }
   MM.defineLook('watercolour', {
-    label: 'Watercolour', tip: 'Hand-painted watercolour wash (the Rivoli look)', render: renderWatercolour, seasons: true,
+    label: 'Watercolour', tip: 'Hand-painted watercolour wash (the Rivoli look)', render: renderWatercolour, seasons: true, drawsAreas: true,
   });
 
   // the cached terrain (washes, woods, water, hills; no roads, towns or names) at preview scale k, or null: the
@@ -2827,6 +2908,6 @@
   /* Pieces the ink look (render-ink.js) shares with this renderer. */
   MM._render = {
     polyPath, closedDense, getFinish, townWalls, townColor, handWork, drawCurtain, townTrace, townCurtain,
-    drawWorks, drawForts, drawFortGrounds, drawGrid, drawMarkers, drawNetwork,
+    drawWorks, drawForts, drawFortGrounds, drawGrid, drawAreas, drawMarkers, drawNetwork,
   };
 })();

@@ -54,13 +54,14 @@
     crossing: '<path d="M3 8c3-2 5 2 8 0s5-2 8 0M3 17c3-2 5 2 8 0s5-2 8 0"/><rect x="9" y="4" width="6" height="16" rx="1"/>',
     field: '<path d="M4 7l8-3 8 4-1 11-13 1z"/><path d="M7 10l3 8M10 8l4 11M13 7l4 12"/>',
     trace: '<rect x="3" y="5" width="15" height="12" rx="1"/><path d="M3 14l4-4 4 4 2-2 5 5"/><path d="M15 21l6-6M18 21h3v-3"/>',
+    key: '<path d="M12 21s-6-6.2-6-11a6 6 0 0112 0c0 4.8-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/>',
   };
   // tools in rail order; groups are separated by a divider
   const TOOL_GROUPS = [
     [['select', 'Select / move (V)', 'V']],
     [['elev', 'Elevation brush (E)', 'E'], ['terrain', 'Terrain brush (T)', 'T']],
     [['road', 'Draw road (R)', 'R'], ['river', 'Draw river (I)', 'I'], ['bigriver', 'Draw big river (N)', 'N'], ['crossing', 'Place bridge or ford (X)', 'X'], ['works', 'Draw entrenchment (W)', 'W'], ['field', 'Draw field (G)', 'G']],
-    [['town', 'Place village (H)', 'H'], ['house', 'Place building (U)', 'U'], ['fort', 'Place fort (B)', 'B'], ['label', 'Place label (L)', 'L'], ['marker', 'Place hex marker (M)', 'M']],
+    [['town', 'Place village (H)', 'H'], ['house', 'Place building (U)', 'U'], ['fort', 'Place fort (B)', 'B'], ['label', 'Place label (L)', 'L'], ['marker', 'Place hex marker (M)', 'M'], ['key', 'Place key place (K)', 'K']],
     [['trace', 'Adjust trace image (A)', 'A']],
   ];
   const TOOLS = TOOL_GROUPS.flat();
@@ -81,6 +82,7 @@
     label: 'Click to place a label',
     marker: 'Click a hex to place a marker',
     trace: 'Drag to move · drag a corner to scale and rotate · <b>O</b> shows / hides',
+    key: 'Click to mark a place that must get an area of its own · drag to move · <b>Del</b> removes',
   };
   // full explanation per tool, shown in the shortcuts popover
   const HINTS_FULL = {
@@ -99,6 +101,7 @@
     label: 'Click to place a text label.',
     marker: 'Click a hex to place a lettered marker (entry areas, objectives…).',
     trace: 'Drag to move the trace image. Drag a corner to scale and rotate (<b>Shift</b>: scale only). <b>Shift</b>+wheel scales, <b>Alt</b>+wheel rotates, arrow keys nudge. <b>O</b> shows / hides it.',
+    key: 'On an area map: click to mark a place that must get an area of its own (a village, a hilltop, a bridge). The areas are made round the key places the next time you make them (Map tab). Drag to move, <b>Del</b> removes.',
   };
 
   function buildToolbar() {
@@ -136,15 +139,14 @@
   function toggleHelp(force) {
     const p = $('#helpPop');
     p.hidden = force !== undefined ? !force : !p.hidden;
-    $('#btnHelp').classList.toggle('active', !p.hidden);
   }
-  // tools that only make sense on a hex battle map; a campaign map (js/campaign.js) hides them
-  const HEX_ONLY = new Set(['field', 'works', 'town', 'house', 'fort', 'marker']);
+  // each kind of map has its own tools (js/kinds.js)
   const campaign = () => MM.Campaign.isCampaign(doc);
+  const areaMap = () => MM.Kinds.of(doc) === 'area';
   const graphView = () => !!(doc && campaign() && MM.NetworkPanel && MM.NetworkPanel.graphOn());
   function syncTools() {
-    document.querySelectorAll('#tools button').forEach((b) => { b.hidden = campaign() && HEX_ONLY.has(b.dataset.tool); });
-    if (campaign() && HEX_ONLY.has(S.tool)) setTool('select');
+    document.querySelectorAll('#tools button').forEach((b) => { b.hidden = !MM.Kinds.hasTool(doc, b.dataset.tool); });
+    if (!MM.Kinds.hasTool(doc, S.tool)) setTool('select');
   }
   // a campaign map's roads run between its towns
   const hintFor = (t) => (doc && campaign() && t === 'road' ? 'Click a town, then along the way, and finish on another town · <b>Enter</b> finishes' : HINTS[t]);
@@ -209,7 +211,7 @@
     flash.t = setTimeout(() => { $('#hint').innerHTML = hintFor(S.tool); }, 5000);
   }
   function setTool(t) {
-    if (doc && campaign() && HEX_ONLY.has(t)) return;
+    if (doc && !MM.Kinds.hasTool(doc, t)) return;
     if (t !== 'select' && graphView()) { flash('Graph view: only towns and roads of the graph can be changed. Switch the Network card back to <b>Map</b> for the other tools.'); return; }
     if (S.drawing) finishPath();
     // picking a drawing tool swaps the panel from the selected object to that tool's options
@@ -233,8 +235,9 @@
   }
   // the Edit tab shows either the selected object or the current tool's options, never both
   function updateEditEmpty() {
-    const opts = $('#toolOptions');
+    const opts = $('#toolOptions'), world = $('#toolWorld');
     opts.hidden = !!S.sel || !opts.dataset.has;
+    world.hidden = !!S.sel || !world.dataset.has;
     $('#editEmpty').hidden = !($('#selection').hidden && opts.hidden);
   }
 
@@ -384,10 +387,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     canvas.height = Math.round(r.height * dpr);
     drawView();
   }
+  // fits the map into the part of the window between the floating tools and the side panel
   function fitView() {
     const r = canvas.getBoundingClientRect(), m = marginPx();
-    const z = Math.min(r.width / (doc.width + 2 * m), r.height / (doc.height + 2 * m)) * 0.94;
-    S.view = { z, x: doc.width / 2 - r.width / 2 / z, y: doc.height / 2 - r.height / 2 / z };
+    const left = Math.max(0, $('#tools').getBoundingClientRect().right - r.left);
+    const right = Math.max(0, r.right - $('#panel').getBoundingClientRect().left);
+    const w = Math.max(100, r.width - left - right);
+    const z = Math.min(w / (doc.width + 2 * m), r.height / (doc.height + 2 * m)) * 0.94;
+    S.view = { z, x: doc.width / 2 - (left + w / 2) / z, y: doc.height / 2 - r.height / 2 / z };
     drawView();
   }
   const marginPx = () => ((doc.paper && doc.paper.margin) || 0) * MM.PXMM;
@@ -576,7 +583,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const [q, r] = MM.Hex.fromPixel(S.hover[0], S.hover[1], doc);
       ctx.strokeStyle = 'rgba(255,255,255,.9)';
       ctx.lineWidth = 2 * px;
-      for (const [a, b] of MM.Hex.range(q, r, S.brush)) { hexPath(ctx, a, b); guideStroke(ctx, px, 0.4); }
+      for (const [a, b] of MM.Hex.range(q, r, brushRadius())) { hexPath(ctx, a, b); guideStroke(ctx, px, 0.4); }
     }
     if (S.tool === 'marker' && S.hover) {
       const [q, r] = MM.Hex.fromPixel(S.hover[0], S.hover[1], doc);
@@ -693,6 +700,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const l = netNames().find((q) => q.n === n);
       if (l) { ctx.font = l.font; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = doc.style.labelColor; ctx.fillText(l.text, l.x, l.y); }
     }
+    if (areaMap() && doc.areas) drawAreaGuides(ctx, px);
     // selection outline
     if (S.sel && (S.sel.type === 'point' || S.sel.type === 'pointLabel' || S.sel.type === 'place')) {
       const n = S.sel.obj, R = ((S.sel.type === 'place' ? doc.style.netDot : n.key ? doc.style.netKeyDot * 1.6 : doc.style.netDot) * MM.PXMM) + 5 * px;
@@ -757,6 +765,42 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     ctx.restore();
   }
 
+  /* An area map's guides on the view (never rendered or exported): the area picked with its clear space, the one a
+     Merge button points at, the corners while selecting, the borders of a corner being dragged, and the key places. */
+  function drawAreaGuides(ctx, px) {
+    const Ar = MM.Areas, A = doc.areas;
+    const outline = (id) => { for (const R of Ar.rings(A, id)) { ctx.beginPath(); R.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); guideStroke(ctx, px); } };
+    ctx.save();
+    ctx.lineWidth = 2 * px; ctx.setLineDash([5 * px, 3 * px]);
+    if (S.sel && S.sel.type === 'area') {
+      ctx.strokeStyle = '#ffd36a'; outline(S.sel.obj.id);
+      const c = S.areaClear;
+      if (c && c.id === S.sel.obj.id) { ctx.strokeStyle = c.small ? '#e05a4a' : '#7fd17f'; ctx.setLineDash([3 * px, 3 * px]); ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); guideStroke(ctx, px, 0.4); }
+    }
+    if (S.hoverArea) { ctx.strokeStyle = '#8fd0ff'; ctx.setLineDash([5 * px, 3 * px]); outline(S.hoverArea.id); }
+    ctx.setLineDash([]);
+    if (S.live && S.live.kind === 'acorner') {
+      ctx.strokeStyle = doc.style.gridColor; ctx.lineWidth = 1.5 * px; ctx.lineCap = ctx.lineJoin = 'round';
+      for (const b of A.borders) if (b.a === S.live.obj.id || b.b === S.live.obj.id) { ctx.beginPath(); b.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke(); }
+    }
+    if (S.tool === 'select' && !graphView()) {
+      for (const c of A.corners) {
+        const on = S.sel && S.sel.type === 'acorner' && S.sel.obj === c;
+        ctx.beginPath(); ctx.arc(c.x, c.y, (on ? 5 : 3) * px, 0, Math.PI * 2);
+        ctx.fillStyle = on ? '#ffd36a' : 'rgba(255,255,255,.85)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(28,22,14,.7)'; ctx.lineWidth = 1 * px; ctx.stroke();
+      }
+    }
+    ctx.font = `600 ${11 * px}px system-ui, sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    for (const k of A.keys) {
+      const on = S.sel && S.sel.type === 'key' && S.sel.obj === k, r = (on ? 7 : 6) * px;
+      ctx.beginPath(); ctx.moveTo(k.x, k.y - r); ctx.lineTo(k.x + r, k.y); ctx.lineTo(k.x, k.y + r); ctx.lineTo(k.x - r, k.y); ctx.closePath();
+      ctx.fillStyle = on ? '#ffd36a' : '#c8402f'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5 * px; ctx.stroke();
+      if (k.name) { ctx.lineWidth = 3 * px; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.strokeText(k.name, k.x + r + 4 * px, k.y); ctx.fillStyle = '#3a1d17'; ctx.fillText(k.name, k.x + r + 4 * px, k.y); }
+    }
+    ctx.restore();
+  }
+
   function labelBox(l) {
     vctx.save();
     vctx.font = MM.labelFont(l, doc.style);
@@ -801,6 +845,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const n = C.pointAt(doc, mx, my, Math.max(tol, doc.style.netKeyDot * 1.6 * MM.PXMM));
       if (n && C.onSheet(doc, n)) return { type: 'point', obj: n };
     }
+    if (areaMap()) {
+      // key places, then (selecting) the corners of the areas
+      const k = MM.Areas.keyAt(doc, mx, my, Math.max(tol, 8 / S.view.z));
+      if (k) return { type: 'key', obj: k };
+      if (S.tool === 'select') { const c = MM.Areas.cornerAt(doc, mx, my, tol); if (c) return { type: 'acorner', obj: c }; }
+    }
     for (const m of [...doc.markers].reverse()) if (Math.hypot(m.x - mx, m.y - my) < Sx * 0.24) return { type: 'marker', obj: m };
     for (const l of [...doc.labels].reverse()) if (hitLabel(l, mx, my)) return { type: 'label', obj: l };
     if (doc.houses && doc.houses.length) {
@@ -836,6 +886,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const b of [...bigs.filter((b) => b.island), ...bigs.filter((b) => !b.island)]) if (inPolygon(b.pts, mx, my)) return { type: 'bigriver', obj: b };
     for (const f of [...doc.parcels].reverse()) if (inPolygon(f.pts, mx, my)) return { type: 'field', obj: f };
     if (campaign()) { const p = MM.NetworkPanel.placeAt(doc, mx, my, tol); if (p) return { type: 'place', obj: p }; }
+    // an area map's area, under everything else
+    if (areaMap()) { const a = MM.Areas.areaAt(doc, mx, my); if (a && !a.water) return { type: 'area', obj: a }; }
     return null;
   }
 
@@ -884,7 +936,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (S.drawing) for (const q of S.drawing.pts) consider(q[0], q[1], Math.hypot(q[0] - p[0], q[1] - p[1]));
     if (type === 'road') for (const t of doc.towns) consider(t.x, t.y, Math.hypot(t.x - p[0], t.y - p[1]) * 0.7);
     if (best) return [best.x, best.y];
-    if ((type === 'road' && S.snapRoad) || (type === 'river' && S.snapRiver)) {
+    if (!MM.Kinds.hiddenGrid(doc) && ((type === 'road' && S.snapRoad) || (type === 'river' && S.snapRiver))) {
       const [q, r] = MM.Hex.fromPixel(p[0], p[1], doc);
       const [cx, cy] = MM.Hex.center(q, r, doc);
       if (type === 'road') return [cx, cy];
@@ -908,7 +960,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (st) st.last = [q, r];
     const done = new Set();
     for (const [pq, pr] of path)
-      for (const [a, b] of MM.Hex.range(pq, pr, S.brush)) {
+      for (const [a, b] of MM.Hex.range(pq, pr, brushRadius())) {
         const key = MM.Hex.key(a, b);
         if (done.has(key)) continue;
         done.add(key);
@@ -982,7 +1034,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       snapshot();
       const obj = d.type === 'road' ? { id: MM.uid(), pts, cls: S.roadCls || 'road', w: (MM.ROAD_CLASSES.find((c) => c[0] === (S.roadCls || 'road')) || [0, 0, 1])[2] }
         : d.type === 'works' ? { id: MM.uid(), pts, kind: 'entrench', flip: false, smooth: S.worksSmooth }
-        : Object.assign({ id: MM.uid(), pts }, S.riverNew);
+        : Object.assign({ id: MM.uid(), pts }, S.riverNew, { size: S.riverNew.size * riverUnit() });
       PATH_LIST[d.type]().push(obj);
       S.sel = { type: d.type === 'works' ? 'work' : d.type, obj };
       buildSelection();
@@ -1078,9 +1130,19 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       changed();
       return;
     }
+    if (t === 'key') {
+      // click a key place to move it, anywhere else to add one
+      snapshot();
+      const old = MM.Areas.keyAt(doc, mx, my, 9 / S.view.z), k = old || MM.Areas.addKey(doc, mx, my);
+      S.sel = { type: 'key', obj: k };
+      buildSelection(!old); // a new one: its name, ready to type
+      if (old) drag = { kind: 'move', ox: mx - k.x, oy: my - k.y, hit: S.sel };
+      saveSoon(); drawView();
+      return;
+    }
     if (t === 'label') {
       snapshot();
-      const l = { id: MM.uid(), text: 'Label', x: mx, y: my, size: doc.hexSize * 0.3, rot: doc.style.labelRot, font: doc.style.labelFont, weight: doc.style.labelWeight };
+      const l = { id: MM.uid(), text: 'Label', x: mx, y: my, size: MM.Kinds.markScale(doc) * 0.3, rot: doc.style.labelRot, font: doc.style.labelFont, weight: doc.style.labelWeight };
       doc.labels.push(l);
       S.sel = { type: 'label', obj: l };
       buildSelection(true);
@@ -1171,6 +1233,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       } else if (hit.type === 'point') drag = { kind: 'point', ox: mx - o.x, oy: my - o.y, hit };
       else if (hit.type === 'pointLabel') { const l = netNames().find((q) => q.n === o); drag = { kind: 'pointLabel', ox: mx - (l ? l.x : o.x), oy: my - (l ? l.y : o.y), hit }; }
       else if (hit.type === 'place') drag = null;
+      else if (hit.type === 'acorner') drag = { kind: 'acorner', move: MM.Areas.dragCorner(doc, o.id), ox: mx - o.x, oy: my - o.y, hit };
+      else if (hit.type === 'area') drag = null;
       else if (hit.vi !== undefined) drag = { kind: 'vertex', hit };
       else if (o.net) drag = null; // a network road moves with its towns, not on its own
       else if (hit.type === 'townLabel') drag = { kind: 'move', ox: mx - (o.x + (o.labelDx ?? 0)), oy: my - (o.y + (o.labelDy ?? doc.hexSize * 0.42)), hit };
@@ -1242,6 +1306,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       drag.lx = mx; drag.ly = my;
       for (const p of drag.hit.obj.pts) { p[0] += dx; p[1] += dy; }
       liveChanged(drag.hit.obj);
+    } else if (drag.kind === 'acorner') {
+      drag.move(mx - drag.ox, my - drag.oy);
+      liveChanged(drag.hit.obj, 'acorner');
     } else if (drag.kind === 'traceMove') {
       const tr = doc.trace;
       tr.x += mx - drag.lx; tr.y += my - drag.ly;
@@ -1263,6 +1330,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       } else { obj.x = mx - drag.ox; obj.y = my - drag.oy; }
       if (type === 'town' || type === 'townLabel') liveChanged(obj, 'town');
       else if (type === 'label') liveChanged(obj, 'label');
+      else if (type === 'key') { saveSoon(); drawView(); } // key places only guide the areas: nothing to draw again
       else changed();
     }
   });
@@ -1292,6 +1360,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       drawView();
     }
     if (kind === 'traceMove' || kind === 'traceCorner') buildTraceForm();
+    if (kind === 'acorner') { MM.Areas.cornerDone(doc, dr.hit.obj.id); buildSelection(); buildMapForm(); }
   }
   window.addEventListener('mouseup', endDrag);
   // switching windows mid-stroke can swallow the mouse up: finish the stroke so its render isn't left waiting
@@ -1411,11 +1480,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     if (k === 'Delete' || k === 'Backspace') { deleteSelection(); return; }
     if (k === 'Escape') { S.sel = null; buildSelection(); drawView(); return; }
-    const map = { v: 'select', e: 'elev', t: 'terrain', r: 'road', i: 'river', n: 'bigriver', h: 'town', u: 'house', x: 'crossing', l: 'label', m: 'marker', a: 'trace', w: 'works', b: 'fort', g: 'field' };
+    const map = { v: 'select', e: 'elev', t: 'terrain', r: 'road', i: 'river', n: 'bigriver', h: 'town', u: 'house', x: 'crossing', l: 'label', m: 'marker', a: 'trace', w: 'works', b: 'fort', g: 'field', k: 'key' };
     if (map[k.toLowerCase()] && !e.ctrlKey && !e.metaKey) { setTool(map[k.toLowerCase()]); return; }
     if (k.toLowerCase() === 'f') { fitView(); return; }
     if (k === '[') { S.brush = Math.max(0, S.brush - 1); buildToolOptions(); drawView(); return; }
-    if (k === ']') { S.brush = Math.min(3, S.brush + 1); buildToolOptions(); drawView(); return; }
+    if (k === ']') { S.brush = Math.min(brushRadii().length - 1, S.brush + 1); buildToolOptions(); drawView(); return; }
     if (/^[0-9]$/.test(k)) {
       const n = +k;
       if (S.tool === 'elev' && n < doc.style.levels.length) { S.level = n; buildToolOptions(); }
@@ -1459,6 +1528,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       campaignRegen(null);
       return;
     }
+    if (s.type === 'key') { snapshot(); MM.Areas.removeKey(doc, s.obj.id); S.sel = null; buildSelection(); buildMapForm(); saveSoon(); drawView(); return; }
+    if (s.type === 'area' || s.type === 'acorner') return flash('Areas change by dragging their corners or merging them (Edit tab), or are made again on the Map tab.');
     snapshot();
     if (isPoly(s.type) && s.vi !== undefined && s.obj.pts.length > 3) {
       s.obj.pts.splice(s.vi, 1);
@@ -1589,8 +1660,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     return [inp, out];
   }
 
+  // brush radii in hexes: a map with hidden hexes has small ones, so its brushes reach further
+  const brushRadii = () => (MM.Kinds.hiddenGrid(doc) ? [0, 2, 4, 7, 11] : [0, 1, 2, 3]);
+  const brushRadius = () => brushRadii()[Math.min(S.brush, brushRadii().length - 1)];
+  /* River widths are stored in hexes. On an area map they are shown and set on the reference hex the other marks are
+     sized by (js/kinds.js), so Brook, Stream and River are as wide on paper as on a battle map's 25 mm hex. */
+  const riverUnit = () => (areaMap() ? MM.Kinds.markScale(doc) / doc.hexSize : 1);
+
   /* ---------- river controls (River tool options and a selected river) ---------- */
-  function riverControls(box, o, onChange) {
+  function riverControls(box, o, onChange, f = 1) {
+    // f: the river's stored width per width shown
+    if (f !== 1) { const src = o; o = { get size() { return (src.size ?? 0) / f; }, set size(v) { src.size = v * f; }, get taperStart() { return src.taperStart; }, set taperStart(v) { src.taperStart = v; }, get taperEnd() { return src.taperEnd; }, set taperEnd(v) { src.taperEnd = v; } }; }
     const rebuild = () => (onChange ? buildSelection() : buildToolOptions());
     const commit = () => { onChange && onChange(); rebuild(); };
     const chips = el('div', { className: 'chips' });
@@ -1639,8 +1719,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     box.append(el('h3', { textContent: title }));
     const brushRow = () => {
       const chips = el('div', { className: 'chips seg' });
-      [1, 7, 19, 37].forEach((n, i) => chips.append(el('button', { textContent: n, title: `${n} ${n === 1 ? 'hex' : 'hexes'}  ( [ / ] )`, className: S.brush === i ? 'active' : '' }, { click: () => { S.brush = i; buildToolOptions(); } })));
-      box.append(row('Brush (hexes)', chips));
+      // on a map with hidden hexes the brush is as wide as it paints, in mm; on a battle map, how many hexes
+      const hidden = MM.Kinds.hiddenGrid(doc), across = (r) => Math.round(((2 * r + 1) * doc.hexSize * Math.sqrt(3)) / MM.PXMM);
+      if (S.brush >= brushRadii().length) S.brush = brushRadii().length - 1;
+      brushRadii().forEach((r, i) => { const n = 3 * r * (r + 1) + 1; chips.append(el('button', { textContent: hidden ? across(r) : n, title: hidden ? `About ${across(r)} mm across  ( [ / ] )` : `${n} ${n === 1 ? 'hex' : 'hexes'}  ( [ / ] )`, className: S.brush === i ? 'active' : '' }, { click: () => { S.brush = i; buildToolOptions(); } })); });
+      box.append(row(hidden ? 'Brush (mm)' : 'Brush (hexes)', chips));
       box.lastChild.title = 'Brush size: [ and ] change it';
     };
     if (S.tool === 'elev') {
@@ -1691,6 +1774,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(row('Letter', control(S, 'markerText', { type: 'text' })));
     }
     box.dataset.has = box.childElementCount > 1 ? '1' : ''; // only the title: nothing to show
+    // the brushes and the river tool also show the World tab's card for the real-world data they match
+    const world = $('#toolWorld');
+    world.dataset.has = MM.GeoPanel.toolCard(world, S.tool) ? '1' : '';
     updateEditEmpty();
   }
 
@@ -1796,6 +1882,44 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   }
 
   /* ---------- selection panel ---------- */
+  /* ---------- an area map's key places, areas and corners (the rules are in js/areas.js) ---------- */
+  function areaPanel(box, s, focusName) {
+    const Ar = MM.Areas, A = doc.areas, o = s.obj, p = A.params;
+    if (s.type === 'key') {
+      box.append(el('h3', { textContent: 'Key place' }));
+      const name = control(o, 'name', { type: 'text' }, () => saveSoon());
+      box.append(row('Name', name));
+      box.append(el('p', { className: 'help', textContent: 'This spot gets an area of its own, roughly centred on it, the next time the areas are made (Map tab). The name is only for you; it is not printed.' }));
+      const br = el('div', { className: 'btnrow' });
+      br.append(el('button', { textContent: 'Delete', className: 'danger' }, { click: deleteSelection }));
+      box.append(br);
+      if (focusName) setTimeout(() => name.focus(), 0);
+      return;
+    }
+    if (s.type === 'acorner') {
+      box.append(el('h3', { textContent: 'Corner' }));
+      box.append(el('p', { className: 'help', textContent: 'Drag it: the borders that meet here bend with it. A corner on the sheet edge slides along the edge.' }));
+      return;
+    }
+    const m = Ar.measure(A, o.id), small = m.clear < p.min - 0.5, wide = m.across > p.max + 0.5;
+    S.areaClear = { id: o.id, x: m.x, y: m.y, r: (m.clear / 2) * MM.PXMM, small };
+    box.append(el('h3', { textContent: `Area ${o.n}` }));
+    box.append(row('Clear space', el('span', { textContent: `${m.clear.toFixed(0)} mm` + (small ? ` · under ${p.min} mm` : ''), style: small ? 'color:#c0392b' : '' })));
+    box.lastChild.title = 'The largest circle that fits inside the area: the room for counters';
+    box.append(row('Across', el('span', { textContent: `${m.across.toFixed(0)} mm` + (wide ? ` · over ${p.max} mm` : ''), style: wide ? 'color:#b9770e' : '' })));
+    const nb = Ar.neighbours(A, o.id).filter((a) => !a.water).sort((a, b) => a.n - b.n);
+    if (nb.length) {
+      const chips = el('div', { className: 'chips' });
+      for (const a of nb) chips.append(el('button', { textContent: String(a.n), title: `Merge area ${a.n} into area ${o.n}` }, {
+        mouseenter: () => { S.hoverArea = a; drawView(); },
+        mouseleave: () => { S.hoverArea = null; drawView(); },
+        click: () => { snapshot(); Ar.merge(doc, o.id, a.id); S.hoverArea = null; S.sel = { type: 'area', obj: o }; buildSelection(); buildMapForm(); changed(); },
+      }));
+      box.append(row('Merge with', chips));
+      box.lastChild.title = 'The neighbour becomes part of this area, which keeps its number';
+    }
+  }
+
   /* ---------- panels for a campaign map's towns, roads and settlements ---------- */
   const fmtPop = (n) => (n ? `${n.toLocaleString()} people` : 'size not known');
   function pointPanel(box, n) {
@@ -1893,6 +2017,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const o = s.obj, upd = () => changed();
     let focusEl = null;
     if (s.type === 'gnode' || s.type === 'gedge' || s.type === 'gplace') { graphPanel(box, s); return; }
+    if (s.type === 'key' || s.type === 'area' || s.type === 'acorner') { areaPanel(box, s, focusName); return; }
     if (campaign() && (s.type === 'point' || s.type === 'pointLabel' || s.type === 'place' || (s.type === 'road' && o.net))) {
       if (s.type === 'road') netRoadPanel(box, o);
       else if (s.type === 'place') placePanel(box, o);
@@ -2022,7 +2147,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     } else if (s.type === 'river') {
       box.append(el('h3', { textContent: 'River' }));
       MM.migrateRiver(o, doc.style);
-      riverControls(box, o, () => { upd(); Object.assign(S.riverNew, { size: o.size, taperStart: o.taperStart, taperEnd: o.taperEnd }); });
+      riverControls(box, o, () => { upd(); Object.assign(S.riverNew, { size: o.size / riverUnit(), taperStart: o.taperStart, taperEnd: o.taperEnd }); }, riverUnit());
       // same setting as the river tool: dragged points snap to hex corners (Alt still places freely)
       box.append(row('Snap to hex corners', el('input', { type: 'checkbox', checked: S.snapRiver }, { change: (e) => (S.snapRiver = e.target.checked) })));
       box.append(el('p', { className: 'help', innerHTML: `${o.pts.length} points · double-click adds one` }));
@@ -2064,6 +2189,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       MM.GeoPanel.build();
       return;
     }
+    if (areaMap()) {
+      box.append(el('p', { className: 'help', textContent: 'An area map has no visible hex grid: the hexes are only the detail the ground is painted in.' }));
+      box.append(row('Terrain detail (mm)', el('input', { type: 'number', step: 0.5, min: 1.5, max: 20, value: MM.Areas.terrainMM(doc) }, {
+        change: (e) => { const v = +e.target.value; if (!(v >= 1.5)) return; snapshot(); MM.Areas.setTerrain(doc, v); dropSnapshotIfUnchanged(); upd(); },
+      })));
+      box.lastChild.title = 'The size of the hidden hexes woods, water, marsh and hills are painted in: smaller is finer and slower. Painted ground keeps its hexes, so it grows or shrinks with them: set this before painting.';
+      box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
+      areasCard(box);
+      MM.GeoPanel.build();
+      return;
+    }
     const hexMM = el('input', { type: 'number', step: 0.5, min: 3, value: hexFlatsMM(doc.hexSize) }, {
       change: (e) => { const v = +e.target.value; if (!(v > 0)) return; snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); MM.GeoPanel.build(); },
     });
@@ -2076,6 +2212,64 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
     box.lastChild.title = 'Drives the watercolour washes, grain and speckles. Change it for a different "sheet of paper".';
     MM.GeoPanel.build();
+  }
+
+  /* The Areas card (Map tab, area maps): the size range, how closely borders keep to the ground, Make areas, and how
+     the areas fit the range. */
+  let areaStatsMemo = null;
+  function areaStats() {
+    const A = doc.areas, key = JSON.stringify([A.params, A.corners, A.list.length, A.borders.length]);
+    if (!areaStatsMemo || areaStatsMemo.key !== key) areaStatsMemo = { key, list: MM.Areas.check(doc) };
+    return areaStatsMemo.list;
+  }
+  function areasCard(box) {
+    const Ar = MM.Areas, A = doc.areas, p = A.params;
+    box.append(el('h3', { textContent: 'Areas' }));
+    const num = (key, label, min, max, tip) => {
+      box.append(row(label, el('input', { type: 'number', step: 1, min, max, value: p[key] }, {
+        change: (e) => { const v = +e.target.value; if (!(v >= min && v <= max)) { e.target.value = p[key]; return; } snapshot(); p[key] = v; saveSoon(); buildMapForm(); },
+      })));
+      box.lastChild.title = tip;
+    };
+    num('min', 'Smallest (mm)', 10, 200, 'The clear space every area must hold: the largest circle that fits inside it, clear of its borders. A 16 mm counter needs about 23 mm; a 2×2 block of them about 45 mm.');
+    num('max', 'Largest (mm)', 20, 400, 'The most an area may measure across. Where woods, hills or rivers squeeze the ground an area can come out wider: those are listed below.');
+    box.append(row('Follow features', control(p, 'follow', { type: 'range', min: 0, max: 1.5, step: 0.05 }, () => { saveSoon(); })));
+    box.lastChild.title = 'How strongly borders keep to the edges of woods, fields, marsh and hills. Rivers and lakes are always borders.';
+    const d = Ar.spacingMM(p), est = Math.round((doc.width / MM.PXMM) * (doc.height / MM.PXMM) / (0.87 * d * d));
+    box.append(el('p', { className: 'help', textContent: `About ${est} areas on this sheet. ${A.keys.length ? A.keys.length + ' key place' + (A.keys.length > 1 ? 's' : '') + ' get areas of their own.' : 'Mark places that must have an area of their own with the Key place tool (K).'}` + (p.max < p.min * 1.6 ? ' Largest is close to Smallest, so many areas will come out wider than Largest.' : '') }));
+    const br = el('div', { className: 'btnrow' });
+    br.append(el('button', { type: 'button', className: 'primary', textContent: A.list.length ? 'Make areas again' : 'Make areas' }, { click: makeAreas }));
+    box.append(br);
+    if (!A.list.length) return;
+    if (Ar.stale(doc)) box.append(el('p', { className: 'help', textContent: 'The sheet has changed size since the areas were made: make them again to cover it.' }));
+    if (A.edited) box.append(el('p', { className: 'help', textContent: 'Changed by hand. Making them again replaces those changes.' }));
+    const st = areaStats(), small = st.filter((m) => m.small), wide = st.filter((m) => m.big && !m.small);
+    box.append(el('p', { className: 'help', textContent: `${st.length} areas · ${st.length - small.length - wide.length} within the range` + (small.length ? ` · ${small.length} too small` : '') + (wide.length ? ` · ${wide.length} too wide` : '') }));
+    if (small.length || wide.length) {
+      const chips = el('div', { className: 'chips' });
+      for (const m of [...small, ...wide]) chips.append(el('button', { textContent: String(m.n), title: m.small ? `Area ${m.n}: ${m.clear.toFixed(0)} mm clear (under ${p.min})` : `Area ${m.n}: ${m.across.toFixed(0)} mm across (over ${p.max})`, style: m.small ? 'color:#c0392b' : '' }, {
+        click: () => { const a = Ar.areaById(A, m.id); if (!a) return; S.view.x = a.x; S.view.y = a.y; viewMoved(); S.sel = { type: 'area', obj: a }; buildSelection(); drawView(); },
+      }));
+      box.append(chips);
+    }
+  }
+  async function makeAreas() {
+    if (doc.areas.edited && !confirm('The areas were changed by hand. Making them again replaces those changes. Go on?')) return;
+    $('#busy').hidden = false; $('#busy').textContent = 'Making the areas…';
+    await new Promise((r) => setTimeout(r, 30));
+    snapshot();
+    let info;
+    try { info = MM.Areas.generate(doc); } catch (e) {
+      const prev = S.undo.pop();
+      if (prev) setDoc(JSON.parse(prev), true);
+      $('#busy').hidden = true; $('#busy').textContent = 'Rendering…';
+      alert('Could not make the areas: ' + e.message);
+      return;
+    }
+    $('#busy').textContent = 'Rendering…';
+    S.sel = null; buildSelection(); buildMapForm();
+    changed();
+    flash(`${info.areas} areas made (${(info.ms / 1000).toFixed(1)} s).`);
   }
 
   /* ---------- paper ---------- */
@@ -2217,12 +2411,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function newMapDialog() {
     const dlg = $('#newDialog'), form = $('#newForm');
     const p = Object.assign({}, doc.paper || MM.defaultPaper());
-    const opts = { kind: campaign() ? 'campaign' : 'hex', hexMM: campaign() ? 42 : hexFlatsMM(doc.hexSize), orient: doc.orient || 'pointy', random: false,
+    const opts = { kind: MM.Kinds.of(doc), tmm: areaMap() ? MM.Areas.terrainMM(doc) : 4, hexMM: campaign() ? 42 : hexFlatsMM(doc.hexSize), orient: doc.orient || 'pointy', random: false,
       km: campaign() && doc.geo ? Math.round(MM.Geo.groundSize(doc)[0] / 1000) : 100, terrain: campaign() && doc.geo ? Math.round(MM.Campaign.terrainM(doc)) : 1000 };
     const draw = () => {
       form.innerHTML = '';
       const kinds = el('div', { className: 'chips' });
-      for (const [k, label, tip] of [['hex', 'Hex battle map', 'A battle map on a hex grid'], ['campaign', 'Campaign map', 'Towns joined by roads (point to point), made from real ground: you pick the area, the app makes the map']])
+      for (const [k, label, tip] of [['hex', 'Hex battle map', 'A battle map on a hex grid'], ['campaign', 'Campaign map', 'Towns joined by roads (point to point), made from real ground: you pick the area, the app makes the map'], ['area', 'Area map', 'A battle map divided into areas sized for counters, made from the ground you paint: borders follow woods, hills and rivers']])
         kinds.append(el('button', { type: 'button', textContent: label, title: tip, className: opts.kind === k ? 'active' : '' }, { click: () => { opts.kind = k; draw(); } }));
       form.append(row('Kind', kinds));
       form.append(...paperControls(p, draw));
@@ -2233,6 +2427,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         form.append(row('Terrain detail (m)', el('input', { type: 'number', step: 100, min: 100, max: 5000, value: opts.terrain }, { change: (e) => { if (+e.target.value >= 50) opts.terrain = +e.target.value; } })));
         form.lastChild.title = 'The size of the hidden hexes woods, water, marsh and hills are read into: smaller is finer and slower';
         form.append(el('p', { className: 'help', textContent: 'Next you pick the area on a world map. The app then reads the land cover, heights, rivers and settlements there, and makes the map: the towns, the roads between them, woods, hills and rivers. It needs the settlement data on this computer (node tools/geonames.js).' }));
+        return;
+      }
+      if (opts.kind === 'area') {
+        form.append(row('Terrain detail (mm)', el('input', { type: 'number', step: 0.5, min: 1.5, max: 20, value: opts.tmm }, { change: (e) => { if (+e.target.value >= 1.5) opts.tmm = +e.target.value; } })));
+        form.lastChild.title = 'The size of the hidden hexes the ground is painted in: smaller is finer and slower';
+        form.append(el('p', { className: 'help', textContent: 'Paint the ground with the Elevation and Terrain brushes, draw rivers, mark key places (K), then make the areas on the Map tab. A trace image under the map helps.' }));
         return;
       }
       form.append(row('Hex size (mm across flats)', el('input', { type: 'number', step: 0.5, min: 3, value: opts.hexMM }, {
@@ -2252,9 +2452,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if (opts.kind === 'campaign') { newCampaign(p, opts); dlg.close(); return; }
       snapshot();
       const d = MM.newDoc(p);
-      d.style = JSON.parse(JSON.stringify(doc.style));
-      // from a campaign map: the battle map's own grid, roads and slope band instead of the campaign's
-      if (campaign()) for (const k in MM.Campaign.STYLE) d.style[k] = JSON.parse(JSON.stringify(MM.DEFAULT_STYLE[k]));
+      // the new kind's own grid, roads and slope band instead of the old one's; colours and look stay
+      d.style = MM.Kinds.startStyle(opts.kind, doc.style, MM.Kinds.of(doc));
+      if (opts.kind === 'area') {
+        MM.Areas.setup(d, { terrain: opts.tmm });
+        if (doc.trace) d.trace = doc.trace;
+        dlg.close();
+        setDoc(d);
+        updateExportOptions();
+        setTab('map');
+        return;
+      }
       d.hexSize = hexRadiusPx(opts.hexMM);
       d.orient = opts.orient;
       if (opts.random) MM.generateMap(d, Math.floor(Math.random() * 1e6));
@@ -2271,7 +2479,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
      leaves the current map as it is. */
   function newCampaign(p, opts) {
     const C = MM.Campaign, d = MM.newDoc(p);
-    d.style = JSON.parse(JSON.stringify(campaign() ? doc.style : Object.assign({}, doc.style, C.STYLE)));
+    d.style = MM.Kinds.startStyle('campaign', doc.style, MM.Kinds.of(doc));
     d.kind = 'campaign'; // the world map shows the width in km
     d.hexSize = (opts.terrain / SQ3) / ((opts.km * 1000) / d.width);
     const start = { mph: opts.terrain };
@@ -2357,6 +2565,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['netLabel', 'Name size', 'range', 1.5, 6, 0.1], ['netKeyLabel', 'Key town name size', 'range', 2, 8, 0.1],
       ['netHalo', 'Halo round names', 'color'],
     ], 'campaign'],
+    // area maps only (js/areas.js): the borders are drawn with the grid's settings, so they read as the map's grid
+    ['Area borders', [
+      ['gridColor', 'Colour', 'color'], ['gridAlpha', 'Opacity', 'range', 0, 1, 0.01],
+      ['gridWidth', 'Line weight', 'range', 0.01, 0.08, 0.001], ['gridHand', 'Hand-drawn', 'range', 0, 1, 0.01],
+      ['areaGap', 'Open at the corners', 'range', 0, 10, 0.1],
+      ['areaNumbers', 'Area numbers', 'check'], ['areaNumberSize', 'Number size', 'range', 1.5, 8, 0.1],
+    ], 'area'],
     ['Hex grid & markers', [
       ['gridMode', 'Grid', 'select', [['ticks', 'Edge ticks'], ['lines', 'Full lines'], ['none', 'Hidden']]],
       ['gridColor', 'Grid colour', 'color'], ['gridAlpha', 'Grid opacity', 'range', 0, 1, 0.01],
@@ -2397,6 +2612,36 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     ['Lettering', [
       ['inkLabelFont', 'Hand lettering font', 'select', MM.FONTS], ['inkLetterJitter', 'Letter jitter', 'range', 0, 2, 0.05],
     ], 'ink'],
+    // topographic look (js/render-topo.js)
+    ['Sheet', [
+      ['topoPaper', 'Paper', 'color'], ['topoGrain', 'Paper grain', 'range', 0, 1, 0.01],
+      ['topoHexColor', 'Hex grid overprint', 'color'],
+    ], 'topo'],
+    ['Woods', [
+      ['topoWood', 'Wood green', 'color'], ['topoWoodEdge', 'Wood edge', 'color'],
+      ['topoWoodAngular', 'Strip-cut edges (0 = round)', 'range', 0, 1.5, 0.01], ['topoWoodSmooth', 'Outline smoothing', 'range', 0, 1.4, 0.01],
+      ['topoWoodRough', 'Ragged outline', 'range', 0, 1.2, 0.01],
+      ['topoRides', 'Forest rides (hexes apart, 0 = none)', 'range', 0, 4, 0.05], ['topoCopses', 'Copses on open ground', 'range', 0, 3, 0.05],
+    ], 'topo'],
+    ['Relief', [
+      ['topoContour', 'Contour brown', 'color'], ['topoContours', 'Contours per level', 'range', 1, 7, 2],
+      ['topoContourWeight', 'Contour weight (mm)', 'range', 0.05, 0.3, 0.01], ['topoReliefSmooth', 'Slope spread', 'range', 0.2, 2, 0.01],
+      ['levelWarp', 'Contour wobble', 'range', 0, 0.8, 0.01],
+      ['topoSpotHeights', 'Spot heights', 'check'], ['topoBaseHeight', 'Lowland height (m)', 'range', 0, 1000, 10], ['topoLevelHeight', 'Metres per level', 'range', 5, 100, 5],
+    ], 'topo'],
+    ['Water & marsh  ', [
+      ['topoWater', 'Water line', 'color'], ['topoWaterFill', 'Water fill', 'color'], ['topoMarsh', 'Marsh sign', 'color'],
+      ['topoBrookMax', 'Single line up to (hex widths)', 'range', 0, 0.5, 0.01],
+      ['waterSmooth', 'Lake smoothing', 'range', 0, 1.6, 0.01], ['marshSmooth', 'Marsh outline smoothing', 'range', 0, 1.4, 0.01],
+    ], 'topo'],
+    ['Roads & settlements', [
+      ['topoMainRoad', 'Chaussée', 'color'], ['topoMainWidth', 'Chaussée width (mm)', 'range', 0.3, 1.6, 0.05],
+      ['topoRoad', 'Road', 'color'], ['topoRoadWidth', 'Road width (mm)', 'range', 0.15, 1, 0.05],
+      ['topoBuilding', 'Buildings & black plate', 'color'], ['topoBuiltUp', 'Built-up area', 'color'],
+    ], 'topo'],
+    ['Names', [
+      ['topoLabelFont', 'Font', 'select', MM.FONTS], ['topoLabelColor', 'Names', 'color'], ['topoRegionColor', 'Landscape names (big labels)', 'color'],
+    ], 'topo'],
   ];
   // style sliders: sizes and spacings move on a ratio scale; real units keep their units instead of 1.00×
   const STYLE_LOG = new Set(['washScale', 'slopeWidth', 'slopeDotSize', 'slopeDotSpacing', 'forestDotSize', 'forestDotSpacing',
@@ -2407,10 +2652,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     labelSpacing: (v) => `${(v * 10).toFixed(1)}%`, // of the letter height
     inkLineWeight: (v) => `${v.toFixed(2)} mm`, inkHachWeight: (v) => `${v.toFixed(2)} mm`,
     inkBrookMax: (v) => `${v.toFixed(2)} hex`,
+    topoBrookMax: (v) => `${v.toFixed(2)} hex`, topoContourWeight: (v) => `${v.toFixed(2)} mm`, topoMainWidth: (v) => `${v.toFixed(2)} mm`, topoRoadWidth: (v) => `${v.toFixed(2)} mm`,
+    topoRides: (v) => (v ? `${v.toFixed(2)} hex` : 'none'), topoContours: (v) => `${Math.round(v)}`,
+    topoBaseHeight: (v) => `${Math.round(v)} m`, topoLevelHeight: (v) => `${Math.round(v)} m`,
+    areaGap: (v) => `${v.toFixed(1)} mm`, areaNumberSize: (v) => `${v.toFixed(1)} mm`,
     netDot: (v) => `${v.toFixed(2)} mm`, netKeyDot: (v) => `${v.toFixed(2)} mm`, netLabel: (v) => `${v.toFixed(1)} mm`, netKeyLabel: (v) => `${v.toFixed(1)} mm`,
     hillShape: (v) => v.toFixed(2), hillSimplify: (v) => v.toFixed(2), hillWobble: (v) => v.toFixed(2),
   };
-  const CAMPAIGN_HIDES = new Set(['Field parcels', 'Fieldworks', 'Hex grid & markers']);
 
   function buildStyleForm() {
     const box = $('#styleForm');
@@ -2439,7 +2687,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['Export style…', () => download(new Blob([JSON.stringify(doc.style, null, 2)], { type: 'application/json' }), 'map-style.json')],
       ['Import style…', () => pickFile((txt) => { snapshot(); doc.style = Object.assign({}, MM.DEFAULT_STYLE, MM.migrateHillStyle(JSON.parse(txt))); buildStyleForm(); buildToolOptions(); changed(); })],
       '-',
-      ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, campaign() ? MM.Campaign.STYLE : {}))); buildStyleForm(); buildToolOptions(); changed(); }],
+      ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, MM.Kinds.STYLE[MM.Kinds.of(doc)]))); buildStyleForm(); buildToolOptions(); changed(); }],
     ]);
     const head = el('div', { className: 'stylehead' });
     head.append(el('h3', { textContent: L.seasons ? 'Season' : 'Style file', title: L.seasons ? 'Seasons change colours only; strengths, sizes and fonts stay.' : 'Reset, export or import the style' }), more);
@@ -2448,11 +2696,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (L.seasons) top.append(seasons);
     box.append(top);
     // one group open at a time; remember which across rebuilds
-    const camp = campaign();
+    const kindStyle = MM.Kinds.STYLE[MM.Kinds.of(doc)];
     for (const [group, items, tag] of STYLE_UI) {
-      // a campaign map has no fields, fieldworks, hex grid or markers to style; only it has points
-      if (tag === 'campaign' ? !camp : camp && CAMPAIGN_HIDES.has(group)) continue;
-      if (tag && tag !== 'campaign' && tag !== look) continue;
+      // each kind of map shows the groups it has something to style with (js/kinds.js); a look's own groups show in it
+      if (!MM.Kinds.showsStyle(doc, group, tag)) continue;
+      if (tag && !MM.Kinds.KINDS.includes(tag) && tag !== look) continue;
       const d = el('details', { className: 'acc', open: S.styleOpen === group });
       d.append(el('summary', { textContent: group }));
       d.addEventListener('toggle', () => {
@@ -2463,8 +2711,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       for (const [key, label, type, a, b, c] of items) {
         let spec;
         if (type === 'range') {
-          // a campaign map's own starting values are its defaults, and its sliders reach them
-          const def = camp && key in MM.Campaign.STYLE ? MM.Campaign.STYLE[key] : MM.getPath(MM.DEFAULT_STYLE, key);
+          // a kind's own starting values are its defaults, and its sliders reach them
+          const def = key in kindStyle ? kindStyle[key] : MM.getPath(MM.DEFAULT_STYLE, key);
           spec = { type, min: def < a ? def * 0.5 : a, max: def > b ? def * 2 : b, step: c, def, log: STYLE_LOG.has(key), unit: STYLE_UNITS[key] };
         }
         else if (type === 'select') spec = { type, options: a, numeric: !!b };
@@ -2514,6 +2762,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     MM.applyPaper(d, d.paper || MM.paperFromSize(d));
     if (d.geo && !MM.Geo.valid(d.geo)) delete d.geo;
     MM.Campaign.normalize(d);
+    MM.Areas.normalize(d);
     if (d.trace) {
       if (!(d.trace.w > 0 && d.trace.h > 0 && d.trace.scale > 0)) delete d.trace;
       else {
@@ -2536,19 +2785,22 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     setDoc(d, true);
   }
   const openMap = () => pickFile((txt) => { try { snapshot(); setDoc(loadDocText(txt)); } catch (e) { alert('Could not open file: ' + e.message); } });
-  menuButton($('#btnFile'), [
+  // the cog next to the app's name: file, undo and the shortcuts
+  menuButton($('#btnMenu'), [
     ['New map…', newMapDialog],
     ['Extend map…', extendMapDialog],
     ['Random map', randomMap],
     '-',
     ['Open…', openMap],
     ['Save', saveJSON, 'Ctrl+S'],
+    '-',
+    ['Undo', undo, 'Ctrl+Z'],
+    ['Redo', redo, 'Ctrl+Y'],
+    '-',
+    ['Keyboard shortcuts', () => toggleHelp(true), '?'],
   ]);
-  $('#btnUndo').onclick = undo;
-  $('#btnRedo').onclick = redo;
   $('#btnFit').onclick = fitView;
-  $('#btnHelp').onclick = () => toggleHelp();
-  document.addEventListener('mousedown', (e) => { if (!$('#helpPop').hidden && !e.target.closest('#helpPop, #btnHelp')) toggleHelp(false); });
+  document.addEventListener('mousedown', (e) => { if (!$('#helpPop').hidden && !e.target.closest('#helpPop, .menu')) toggleHelp(false); });
   $('#previewQ').onchange = (e) => { S.previewK = +e.target.value; requestRender(); };
   /* Export at a print resolution: the map is rendered at k = dpi / 25.4 / PXMM and placed on a full sheet with margins. */
   const MAX_EXPORT_PX = 40e6; // terrain rendering needs ~50 bytes per pixel

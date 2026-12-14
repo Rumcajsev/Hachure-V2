@@ -85,6 +85,16 @@ A campaign map is a point-to-point map: towns joined by roads, made from real gr
   * With the *Settlements* layer on (World → Reference), click a settlement that is not a town yet and *Make it a point*.
 * The battle-map tools (fields, entrenchments, villages, buildings, forts, markers) are hidden on a campaign map. The plan and its notes are in `docs/campaign-map-plan.md`.
 
+## Area maps
+An area map is a battle map divided into areas: irregular shapes that share their borders, each big enough on paper for the game's counters (plan: `docs/area-map-plan.md`). **File → New map…**, pick *Area map*, set the paper and the terrain detail (mm across the hidden hexes the ground is painted in, 4 to start).
+
+* Paint the ground with the Elevation and Terrain brushes (their sizes are in mm on an area map), draw rivers, and put a picture under the map with the trace image if you work from one. Villages, buildings, forts, works and fields are not on area maps yet.
+* **Key place** (K): click a spot that must get an area of its own (a village, a hilltop, a bridge). Its name is only for you.
+* **Areas** (Map tab): *Smallest* is the clear space every area must hold, the largest circle that fits inside it (a 16 mm counter needs about 23 mm, a 2×2 block about 45 mm); *Largest* is the most an area may measure across; *Follow features* is how strongly borders keep to the edges of woods, fields, marsh and hills. Rivers and lakes are always borders. *Make areas* builds them (a few seconds); the card lists the areas outside the range (click one to go there). No area is left too small; where woods, hills or rivers squeeze the ground an area can come out wider than *Largest*.
+* Editing: with *Select*, drag a corner (its borders bend with it; corners on the sheet edge slide along it), or click an area to see its clear space and size and merge a neighbour into it. Making the areas again replaces hand changes (it asks first).
+* The borders are the area map's grid: drawn with the grid's colour, opacity, weight and hand (Style → *Area borders*), open at the corners, left out where a river already draws the line, with each area's number. Every look draws them: watercolour and ink in their own layers, any other look on top.
+* `node tools/check-areas.js` checks the generator on painted test grounds (`--svg dir` writes each one out to look at).
+
 ## Paper
 **File → New map…** opens a dialog where you pick the paper first: A0–A5 in portrait or landscape, or a custom size in mm. You also set a margin in mm and its colour, the hex size (mm across flats) and the hex orientation. You can turn on random terrain there too.
 The map fills the sheet minus the margins. You can change the paper later on the *Map* tab. What is already drawn stays where it is, in the top-left corner.

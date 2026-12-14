@@ -1,0 +1,747 @@
+/* Area maps (docs/area-map-plan.md): the map is divided into areas, irregular shapes that share their borders, each
+   big enough on paper for the game's counters. No DOM, so Node can run it too (load it after util.js, hex.js,
+   styles.js and kinds.js).
+
+   The areas are made from the ground (generate):
+     1. the ground on a raster of about 1 mm cells: each cell's terrain and level from the hidden hexes, smoothed as
+        the renderer smooths them, with rivers and water as barriers;
+     2. seeds: the key places, then each patch of one ground big enough for an area, then an even fill;
+     3. growth: every seed grows at once (multi-source Dijkstra over 8 neighbours); stepping from one ground to
+        another costs extra (params.follow), and a river or water cannot be crossed, so borders settle on features;
+     4. the fit loop: seeds move to the middle of their areas; an area without the clear space loses its seed, one
+        wider than params.max is split, ground no seed reached gets one; until nothing changes;
+     5. the outline: the cell edges between areas become borders between corners, smoothed and thinned.
+
+   doc.areas = { v: 1, params: { min, max, follow, seed }, keys: [{ id, x, y, name? }],
+                 corners: [{ id, x, y }], borders: [{ id, a, b, l, r, pts }], list: [{ id, n, x, y, water? }],
+                 made?: [width, height], edited?: true }
+   min and max are mm on paper: min the diameter of the largest circle an area must hold, max the most it may
+   measure across. A border runs from corner a to corner b with area l on its left and r on its right (seen with y
+   down, walking from a to b); null is off the sheet. pts is its line, both ends included. Area ids are numbers, n is
+   the number printed on it, and x, y is the middle of its clear space. */
+(function () {
+  const MM = window.MM;
+  const SQ2 = Math.SQRT2;
+
+  const PARAMS = { min: 35, max: 80, follow: 0.6, seed: 1 };
+  const CELL_MM = 1;            // raster cell, mm
+  const ROUNDS = 16;            // fit loop rounds at most
+  const OPEN = 0, FIELD = 1, WOOD = 2, MARSH = 3, WATER = 4;
+  const CLASS = { field: FIELD, forest: WOOD, marsh: MARSH, water: WATER };
+  const FREE = -1, BLOCK = -2;  // labels: not reached yet, a barrier (river or water)
+
+  const isArea = (doc) => !!doc && doc.kind === 'area';
+  const blankAreas = () => ({ v: 1, params: Object.assign({}, PARAMS), keys: [], corners: [], borders: [], list: [] });
+  const mmU = () => MM.PXMM || 5;
+
+  /* ---------- 1. the ground ---------- */
+  // inside the polygon pts (even-odd)
+  function inPoly(P, x, y) {
+    let c = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      const a = P[i], b = P[j];
+      if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
+    }
+    return c;
+  }
+  /* The raster: W × H cells of `cell` map units. cls and lvl per cell; bar = 1 where a river runs or water lies. */
+  function ground(doc, cell) {
+    const W = Math.max(2, Math.ceil(doc.width / cell)), H = Math.max(2, Math.ceil(doc.height / cell)), n = W * H;
+    const S = doc.hexSize, masks = [null, new Float32Array(n), new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+    const elev = new Uint8Array(n);
+    let maxE = 0;
+    const memo = new Map();
+    for (let y = 0, i = 0; y < H; y++)
+      for (let x = 0; x < W; x++, i++) {
+        const [q, r] = MM.Hex.fromPixel((x + 0.5) * cell, (y + 0.5) * cell, doc), key = q + ',' + r;
+        let h = memo.get(key);
+        if (h === undefined) { h = doc.hexes[key] || null; memo.set(key, h); }
+        if (!h) continue;
+        const c = CLASS[h.t];
+        if (c) masks[c][i] = 1;
+        if (h.e) { elev[i] = h.e; if (h.e > maxE) maxE = h.e; }
+      }
+    // smoothed about as the renderer smooths the hexes away, so borders follow the edges as drawn
+    const br = (0.55 * S) / cell, thr = (m) => { if (br >= 1) MM.blur(m, W, H, br, 2); return m; };
+    for (const c of [FIELD, WOOD, MARSH, WATER]) thr(masks[c]);
+    const cls = new Uint8Array(n), lvl = new Uint8Array(n);
+    for (let i = 0; i < n; i++) cls[i] = masks[WATER][i] >= 0.5 ? WATER : masks[MARSH][i] >= 0.5 ? MARSH : masks[WOOD][i] >= 0.5 ? WOOD : masks[FIELD][i] >= 0.5 ? FIELD : OPEN;
+    for (let L = 1; L <= maxE; L++) {
+      const m = new Float32Array(n);
+      for (let i = 0; i < n; i++) m[i] = elev[i] >= L ? 1 : 0;
+      thr(m);
+      for (let i = 0; i < n; i++) if (m[i] >= 0.5) lvl[i] = L;
+    }
+    // big rivers (outlines; islands are land again)
+    for (const b of doc.bigRivers || []) {
+      if (!b.pts || b.pts.length < 3) continue;
+      const xs = b.pts.map((p) => p[0]), ys = b.pts.map((p) => p[1]);
+      const x0 = Math.max(0, Math.floor(Math.min(...xs) / cell)), x1 = Math.min(W - 1, Math.ceil(Math.max(...xs) / cell));
+      const y0 = Math.max(0, Math.floor(Math.min(...ys) / cell)), y1 = Math.min(H - 1, Math.ceil(Math.max(...ys) / cell));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (inPoly(b.pts, (x + 0.5) * cell, (y + 0.5) * cell)) cls[y * W + x] = b.island ? OPEN : WATER;
+    }
+    const bar = new Uint8Array(n);
+    for (let i = 0; i < n; i++) if (cls[i] === WATER) bar[i] = 1;
+    // rivers: every cell the river's bed touches, at least a cell wide
+    for (const rv of doc.rivers || []) {
+      if (!rv.pts || rv.pts.length < 2) continue;
+      const size = MM.riverSize ? MM.riverSize(rv, doc.style).size : rv.size || 0.3;
+      const half = Math.max(cell * 0.75, (size * Math.sqrt(3) * S) / 2), rc = Math.ceil(half / cell);
+      const pts = MM.densify(rv.pts, cell * 0.5);
+      for (const [px, py] of pts) {
+        const cx = Math.floor(px / cell), cy = Math.floor(py / cell);
+        for (let dy = -rc; dy <= rc; dy++) for (let dx = -rc; dx <= rc; dx++) {
+          const x = cx + dx, y = cy + dy;
+          if (x < 0 || y < 0 || x >= W || y >= H) continue;
+          if (Math.hypot((x + 0.5) * cell - px, (y + 0.5) * cell - py) <= half + cell * 0.5) bar[y * W + x] = 1;
+        }
+      }
+    }
+    return { W, H, cell, cls, lvl, bar };
+  }
+
+  /* ---------- 3. growth ---------- */
+  // a binary heap of (key, value) pairs, smallest key first
+  function Heap() {
+    let k = new Float64Array(1024), v = new Int32Array(1024), n = 0;
+    return {
+      get size() { return n; },
+      push(key, val) {
+        if (n === k.length) { const k2 = new Float64Array(n * 2), v2 = new Int32Array(n * 2); k2.set(k); v2.set(v); k = k2; v = v2; }
+        let i = n++;
+        while (i > 0) { const p = (i - 1) >> 1; if (k[p] <= key) break; k[i] = k[p]; v[i] = v[p]; i = p; }
+        k[i] = key; v[i] = val;
+      },
+      pop() {
+        const top = v[0], tk = k[0];
+        const key = k[--n], val = v[n];
+        let i = 0;
+        for (;;) {
+          let c = 2 * i + 1;
+          if (c >= n) break;
+          if (c + 1 < n && k[c + 1] < k[c]) c++;
+          if (k[c] >= key) break;
+          k[i] = k[c]; v[i] = v[c]; i = c;
+        }
+        k[i] = key; v[i] = val;
+        this.key = tk;
+        return top;
+      },
+    };
+  }
+  const NB8 = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, SQ2], [1, -1, SQ2], [-1, 1, SQ2], [-1, -1, SQ2]];
+  // the extra cost of stepping from cell i to cell j (cells): a change of ground or of level
+  function stepCost(G, i, j, P) {
+    let c = 0;
+    const a = G.cls[i], b = G.cls[j];
+    if (a !== b) c += (a === OPEN && b === FIELD) || (a === FIELD && b === OPEN) ? 0.35 : 1;
+    const dl = Math.abs(G.lvl[i] - G.lvl[j]);
+    if (dl) c += 0.8 * Math.min(2, dl);
+    return c * P;
+  }
+  /* Every seed grows at once. seeds: [{ c: cell index }]. Returns label (seed index, BLOCK, or FREE where no seed
+     reached) and dist. A diagonal step may not cut the corner of a barrier, so a river a cell wide still holds. */
+  function grow(G, seeds, P) {
+    const { W, H, bar } = G, n = W * H, label = new Int32Array(n).fill(FREE), dist = new Float64Array(n).fill(Infinity);
+    for (let i = 0; i < n; i++) if (bar[i]) label[i] = BLOCK;
+    const heap = Heap();
+    seeds.forEach((s, si) => { if (bar[s.c]) return; dist[s.c] = 0; label[s.c] = si; heap.push(0, s.c); });
+    while (heap.size) {
+      const i = heap.pop(), d = heap.key;
+      if (d > dist[i]) continue;
+      const x = i % W, y = (i / W) | 0, li = label[i];
+      for (const [dx, dy, len] of NB8) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx;
+        if (bar[j]) continue;
+        if (dx && dy && (bar[y * W + nx] || bar[ny * W + x])) continue;
+        const nd = d + len + stepCost(G, i, j, P);
+        if (nd < dist[j]) { dist[j] = nd; label[j] = li; heap.push(nd, j); }
+      }
+    }
+    return { label, dist };
+  }
+
+  /* ---------- measuring areas on the raster ---------- */
+  // per label: cells, centroid, long axis and its extent, and the middle of its clear space (EDT to its boundary)
+  function rasterStats(G, label, count) {
+    const { W, H } = G, n = W * H, edge = new Uint8Array(n);
+    for (let y = 0, i = 0; y < H; y++)
+      for (let x = 0; x < W; x++, i++) {
+        const l = label[i];
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1) edge[i] = 1;
+        else if (label[i - 1] !== l || label[i + 1] !== l || label[i - W] !== l || label[i + W] !== l) edge[i] = 1;
+      }
+    const ed = MM.edt(edge, W, H);
+    const st = Array.from({ length: count }, () => ({ n: 0, sx: 0, sy: 0, sxx: 0, syy: 0, sxy: 0, best: -1, bi: -1 }));
+    for (let y = 0, i = 0; y < H; y++)
+      for (let x = 0; x < W; x++, i++) {
+        const l = label[i];
+        if (l < 0) continue;
+        const s = st[l];
+        s.n++; s.sx += x; s.sy += y; s.sxx += x * x; s.syy += y * y; s.sxy += x * y;
+        if (ed[i] > s.best) { s.best = ed[i]; s.bi = i; }
+      }
+    for (const s of st) {
+      if (!s.n) continue;
+      s.cx = s.sx / s.n; s.cy = s.sy / s.n;
+      const vxx = s.sxx / s.n - s.cx * s.cx, vyy = s.syy / s.n - s.cy * s.cy, vxy = s.sxy / s.n - s.cx * s.cy;
+      const ang = 0.5 * Math.atan2(2 * vxy, vxx - vyy);
+      s.ux = Math.cos(ang); s.uy = Math.sin(ang);
+      s.lo = Infinity; s.hi = -Infinity;
+      s.clear = 2 * (s.best + 0.5); // cells
+    }
+    for (let y = 0, i = 0; y < H; y++)
+      for (let x = 0; x < W; x++, i++) {
+        const l = label[i];
+        if (l < 0) continue;
+        const s = st[l], t = (x - s.cx) * s.ux + (y - s.cy) * s.uy;
+        if (t < s.lo) s.lo = t;
+        if (t > s.hi) s.hi = t;
+      }
+    for (const s of st) if (s.n) s.across = s.hi - s.lo + 1;
+    return st;
+  }
+  // which labels touch which (4 neighbours)
+  function touching(G, label) {
+    const { W, H } = G, nb = new Map(), add = (a, b) => { if (a < 0 || b < 0 || a === b) return; (nb.get(a) || nb.set(a, new Set()).get(a)).add(b); (nb.get(b) || nb.set(b, new Set()).get(b)).add(a); };
+    for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) { if (x < W - 1) add(label[i], label[i + 1]); if (y < H - 1) add(label[i], label[i + W]); }
+    return nb;
+  }
+  // connected pieces of the cells where keep(i) holds (4 neighbours): comp per cell (-1 elsewhere) and their cells
+  function components(G, keep) {
+    const { W, H } = G, n = W * H, comp = new Int32Array(n).fill(-1), list = [];
+    const stack = new Int32Array(n);
+    for (let s = 0; s < n; s++) {
+      if (comp[s] >= 0 || !keep(s)) continue;
+      const id = list.length, cells = [];
+      let sp = 0;
+      stack[sp++] = s; comp[s] = id;
+      while (sp) {
+        const i = stack[--sp], x = i % W, y = (i / W) | 0;
+        cells.push(i);
+        if (x > 0 && comp[i - 1] < 0 && keep(i - 1) && keep.same(i, i - 1)) { comp[i - 1] = id; stack[sp++] = i - 1; }
+        if (x < W - 1 && comp[i + 1] < 0 && keep(i + 1) && keep.same(i, i + 1)) { comp[i + 1] = id; stack[sp++] = i + 1; }
+        if (y > 0 && comp[i - W] < 0 && keep(i - W) && keep.same(i, i - W)) { comp[i - W] = id; stack[sp++] = i - W; }
+        if (y < H - 1 && comp[i + W] < 0 && keep(i + W) && keep.same(i, i + W)) { comp[i + W] = id; stack[sp++] = i + W; }
+      }
+      list.push(cells);
+    }
+    return { comp, list };
+  }
+
+  /* ---------- 2 + 4. seeds and the fit loop ---------- */
+  // the seed spacing (mm) for a size range: an even layout's areas hold about 0.8 of the spacing and measure
+  // about 1.3 of it across
+  function spacingMM(p) {
+    const lo = p.min / 0.8, hi = p.max / 1.3;
+    return lo <= hi ? (lo + hi) / 2 : Math.sqrt(lo * hi);
+  }
+  function layout(doc, G, params) {
+    const { W, H, cell, bar } = G, n = W * H, rnd = MM.rng((params.seed | 0) * 7919 + 17);
+    const cmm = cell / mmU(), minC = params.min / cmm, maxC = params.max / cmm, d = spacingMM(params) / cmm;
+    const P = Math.max(0, params.follow) * d * 0.9;
+    const seeds = [];
+    const free = (c) => c >= 0 && c < n && !bar[c];
+    const cellAt = (x, y) => Math.min(H - 1, Math.max(0, Math.floor(y / cell))) * W + Math.min(W - 1, Math.max(0, Math.floor(x / cell)));
+    // the free cell nearest c (a key place dropped on a river)
+    const nearFree = (c) => {
+      if (free(c)) return c;
+      const x0 = c % W, y0 = (c / W) | 0;
+      for (let r = 1; r < 40; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const x = x0 + dx, y = y0 + dy;
+        if (x >= 0 && y >= 0 && x < W && y < H && free(y * W + x)) return y * W + x;
+      }
+      return -1;
+    };
+    const far = (c, m) => { const x = c % W, y = (c / W) | 0; return seeds.every((s) => Math.hypot((s.c % W) - x, ((s.c / W) | 0) - y) >= m); };
+    for (const k of doc.areas.keys) { const c = nearFree(cellAt(k.x, k.y)); if (c >= 0 && far(c, 1)) seeds.push({ c, key: k.id }); }
+    // patches of one ground and level big enough to be an area of their own
+    {
+      const keep = (i) => !bar[i];
+      keep.same = (i, j) => G.cls[i] === G.cls[j] && G.lvl[i] === G.lvl[j];
+      const { comp, list } = components(G, keep), pl = new Int32Array(n);
+      for (let i = 0; i < n; i++) pl[i] = comp[i] < 0 ? BLOCK : comp[i];
+      const st = rasterStats(G, pl, list.length);
+      st.map((s, id) => ({ s, id })).filter(({ s, id }) => s.n && s.clear >= minC * 0.95 && (G.cls[list[id][0]] !== OPEN || G.lvl[list[id][0]] > 0))
+        .sort((a, b) => b.s.n - a.s.n)
+        .forEach(({ s }) => { if (far(s.bi, d * 0.7)) seeds.push({ c: s.bi }); });
+    }
+    // an even fill: candidates on a jittered grid in random order, each kept if far enough from the rest
+    {
+      const step = d / 3, cand = [];
+      for (let y = step / 2; y < H; y += step) for (let x = step / 2; x < W; x += step) {
+        const cx = Math.floor(x + (rnd() - 0.5) * step), cy = Math.floor(y + (rnd() - 0.5) * step);
+        if (cx >= 0 && cy >= 0 && cx < W && cy < H) cand.push(cy * W + cx);
+      }
+      for (let i = cand.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [cand[i], cand[j]] = [cand[j], cand[i]]; }
+      for (const c of cand) if (free(c) && far(c, d * 0.92)) seeds.push({ c });
+    }
+    let g, stats, rounds = 0;
+    for (; rounds < ROUNDS; rounds++) {
+      g = grow(G, seeds, P);
+      stats = rasterStats(G, g.label, seeds.length);
+      const nb = touching(G, g.label), drop = new Set(), add = [];
+      let moved = 0, changed = false;
+      // too small: the smallest go first, and not two neighbours in one round
+      const small = seeds.map((s, i) => i).filter((i) => !seeds[i].key && (!stats[i].n || stats[i].clear < minC)).sort((a, b) => (stats[a].clear || 0) - (stats[b].clear || 0));
+      for (const i of small) {
+        if ([...(nb.get(i) || [])].some((j) => drop.has(j))) continue;
+        // an area with no neighbours (shut in by water) stays: there is nothing to give it to
+        if (stats[i].n && !(nb.get(i) || new Set()).size) continue;
+        drop.add(i); changed = true;
+      }
+      seeds.forEach((s, i) => {
+        const t = stats[i];
+        if (drop.has(i) || !t.n) return;
+        // too wide: two seeds a quarter of the way along the long axis each side of the middle, if each half could
+        // hold the clear space (a long thin area would only make two too small ones)
+        if (t.across > maxC && t.across / 2 >= minC * 0.9 && t.n >= 1.1 * Math.PI * minC * minC * 0.25 * 2) {
+          const q = t.across / 4, a = cellAt((t.cx + t.ux * q + 0.5) * cell, (t.cy + t.uy * q + 0.5) * cell), b = cellAt((t.cx - t.ux * q + 0.5) * cell, (t.cy - t.uy * q + 0.5) * cell);
+          if (s.key) { if (free(b)) add.push({ c: b }); }
+          else { if (free(a)) s.c = a; if (free(b)) add.push({ c: b }); }
+          changed = true;
+          return;
+        }
+        if (s.key) return;
+        // the middle: the centroid if it is in the area, else the middle of its clear space
+        const cc = Math.round(t.cy) * W + Math.round(t.cx), to = g.label[cc] === i ? cc : t.bi;
+        if (to !== s.c) { moved += Math.hypot((to % W) - (s.c % W), ((to / W) | 0) - ((s.c / W) | 0)); s.c = to; }
+      });
+      // ground no seed reached (shut in by rivers): a seed for each piece that can hold an area
+      {
+        const keep = (i) => g.label[i] === FREE;
+        keep.same = () => true;
+        const { list } = components(G, keep);
+        for (const cells of list) if (cells.length * 4 >= minC * minC) { add.push({ c: cells[(cells.length / 2) | 0] }); changed = true; }
+      }
+      const next = seeds.filter((s, i) => !drop.has(i)).concat(add);
+      seeds.length = 0; seeds.push(...next);
+      if (!changed && moved < Math.max(1, seeds.length * 0.3)) { g = grow(G, seeds, P); stats = rasterStats(G, g.label, seeds.length); rounds++; break; }
+    }
+    if (rounds >= ROUNDS) { g = grow(G, seeds, P); stats = rasterStats(G, g.label, seeds.length); }
+    /* The counters must fit: an area still without the clear space goes, all at once, and its ground goes to its
+       neighbours (they may come out wider than the range: that is flagged, not forced). */
+    for (let k = 0; k < 3; k++) {
+      const keepS = seeds.filter((s, i) => s.key || (stats[i].n && stats[i].clear >= minC));
+      if (keepS.length === seeds.length) break;
+      seeds.length = 0; seeds.push(...keepS);
+      g = grow(G, seeds, P); stats = rasterStats(G, g.label, seeds.length);
+    }
+    /* Then each area still too wide is tried split in two, its seeds a quarter of the way along its long axis and
+       a third of the way, and the split is kept only if no area comes out too small. */
+    const wide = seeds.map((s, i) => i).filter((i) => stats[i].n && stats[i].across > maxC).sort((a, b) => stats[b].across - stats[a].across).slice(0, 16);
+    const at = new Map(wide.map((i) => [seeds[i], stats[i]]));
+    for (const s of at.keys()) {
+      const t = at.get(s);
+      for (const f of [4, 3]) {
+        const q = t.across / f, a = cellAt((t.cx + t.ux * q + 0.5) * cell, (t.cy + t.uy * q + 0.5) * cell), b = cellAt((t.cx - t.ux * q + 0.5) * cell, (t.cy - t.uy * q + 0.5) * cell);
+        if (!free(a) || !free(b)) continue;
+        // a key place keeps its seed; the new one goes to whichever end is further from it
+        const dk = (c) => Math.hypot((c % W) - (s.c % W), ((c / W) | 0) - ((s.c / W) | 0));
+        const trial = s.key ? seeds.concat([{ c: dk(a) > dk(b) ? a : b }]) : seeds.map((x) => (x === s ? { c: a } : x)).concat([{ c: b }]);
+        const tg = grow(G, trial, P), ts = rasterStats(G, tg.label, trial.length);
+        if (ts.every((x, i) => trial[i].key || !x.n || x.clear >= minC)) {
+          seeds.length = 0; seeds.push(...trial);
+          g = tg; stats = ts;
+          break;
+        }
+      }
+    }
+    return { seeds, label: g.label, rounds };
+  }
+
+  /* ---------- 5. the outline ---------- */
+  // every cell gets an area: barrier cells and pieces no seed reached go to the area nearest them (a river's
+  // border runs down its middle), large water stays water (its own areas, marked water)
+  function settle(G, label, seedCount, minC) {
+    const { W, H, cls } = G, n = W * H, out = Int32Array.from(label);
+    const water = [];
+    {
+      const keep = (i) => cls[i] === WATER;
+      keep.same = () => true;
+      const { list } = components(G, keep);
+      for (const cells of list) {
+        if (cells.length < minC * minC * 0.5) continue;
+        const id = seedCount + water.length;
+        water.push(id);
+        for (const i of cells) out[i] = id;
+      }
+    }
+    // multi-source BFS from every labelled cell into the rest
+    const q = new Int32Array(n);
+    let h = 0, t = 0;
+    for (let i = 0; i < n; i++) if (out[i] >= 0) q[t++] = i;
+    while (h < t) {
+      const i = q[h++], x = i % W, y = (i / W) | 0, l = out[i];
+      if (x > 0 && out[i - 1] < 0) { out[i - 1] = l; q[t++] = i - 1; }
+      if (x < W - 1 && out[i + 1] < 0) { out[i + 1] = l; q[t++] = i + 1; }
+      if (y > 0 && out[i - W] < 0) { out[i - W] = l; q[t++] = i - W; }
+      if (y < H - 1 && out[i + W] < 0) { out[i + W] = l; q[t++] = i + W; }
+    }
+    // no checkerboard corners (two areas touching at a point), and every area in one piece
+    for (let pass = 0; pass < 4; pass++) {
+      let fixed = 0;
+      for (let y = 0; y < H - 1; y++)
+        for (let x = 0; x < W - 1; x++) {
+          const i = y * W + x, a = out[i], b = out[i + 1], c = out[i + W], d = out[i + W + 1];
+          if (a === d && b === c && a !== b) { out[i + 1] = a; fixed++; }
+        }
+      const keep = () => true;
+      keep.same = (i, j) => out[i] === out[j];
+      const { comp, list } = components(G, keep), biggest = new Map();
+      list.forEach((cells, id) => { const l = out[cells[0]], b = biggest.get(l); if (b === undefined || list[b].length < cells.length) biggest.set(l, id); });
+      list.forEach((cells, id) => {
+        if (biggest.get(out[cells[0]]) === id) return;
+        // a stray piece joins the area it borders most
+        const votes = new Map();
+        for (const i of cells) {
+          const x = i % W, y = (i / W) | 0;
+          for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) if (j >= 0 && comp[j] !== id) votes.set(out[j], (votes.get(out[j]) || 0) + 1);
+        }
+        let best = null, bv = -1;
+        for (const [l, v] of votes) if (v > bv) { bv = v; best = l; }
+        if (best !== null) { for (const i of cells) out[i] = best; fixed++; }
+      });
+      if (!fixed) break;
+    }
+    return { label: out, water: new Set(water) };
+  }
+
+  // Douglas–Peucker on [[x, y], …]
+  function simplify(pts, eps) {
+    const n = pts.length;
+    if (n < 3) return pts.slice();
+    const keep = new Uint8Array(n), stack = [0, n - 1];
+    keep[0] = keep[n - 1] = 1;
+    while (stack.length) {
+      const b = stack.pop(), a = stack.pop(), [ax, ay] = pts[a], dx = pts[b][0] - ax, dy = pts[b][1] - ay, L = Math.hypot(dx, dy);
+      let best = -1, bd = eps;
+      for (let i = a + 1; i < b; i++) {
+        const dd = L > 1e-9 ? Math.abs((pts[i][0] - ax) * dy - (pts[i][1] - ay) * dx) / L : Math.hypot(pts[i][0] - ax, pts[i][1] - ay);
+        if (dd > bd) { bd = dd; best = i; }
+      }
+      if (best >= 0) { keep[best] = 1; stack.push(a, best, best, b); }
+    }
+    return pts.filter((_, i) => keep[i]);
+  }
+  /* The borders between areas from the label raster. Corners of the cell lattice where three or more areas meet
+     (the sheet's outside counts as one) or on the sheet's own corners are the map's corners; the cell edges
+     between two of them are one border. */
+  function outline(doc, G, label) {
+    const { W, H, cell } = G, CW = W + 1;
+    const at = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? null : label[y * W + x]);
+    // the lattice edges from corner (x, y): 0 east, 1 south, 2 west, 3 north; boundary if the two cells differ
+    const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
+    const sides = (x, y, dir) => {
+      // [left, right] seen walking from (x, y) along dir, y down
+      if (dir === 0) return [at(x, y - 1), at(x, y)];
+      if (dir === 1) return [at(x, y), at(x - 1, y)];
+      if (dir === 2) return [at(x - 1, y), at(x - 1, y - 1)];
+      return [at(x - 1, y - 1), at(x, y - 1)];
+    };
+    const isB = (x, y, dir) => { const nx = x + DX[dir], ny = y + DY[dir]; if (nx < 0 || ny < 0 || nx > W || ny > H) return false; const [l, r] = sides(x, y, dir); return l !== r; };
+    const junction = new Uint8Array(CW * (H + 1));
+    for (let y = 0; y <= H; y++)
+      for (let x = 0; x <= W; x++) {
+        const s = new Set([at(x - 1, y - 1), at(x, y - 1), at(x - 1, y), at(x, y)]);
+        let deg = 0;
+        for (let d = 0; d < 4; d++) if (isB(x, y, d)) deg++;
+        if ((s.size >= 3 && deg) || (deg && deg !== 2) || ((x === 0 || x === W) && (y === 0 || y === H))) junction[y * CW + x] = 1;
+      }
+    // visited lattice edges, by (corner, dir) for east and south from the lower corner
+    const seen = new Uint8Array(CW * (H + 1) * 2);
+    const eKey = (x, y, dir) => (dir === 0 ? (y * CW + x) * 2 : dir === 1 ? (y * CW + x) * 2 + 1 : dir === 2 ? (y * CW + x - 1) * 2 : ((y - 1) * CW + x) * 2 + 1);
+    const pos = (x, y) => [Math.min(doc.width, x * cell), Math.min(doc.height, y * cell)];
+    const corners = new Map(), chains = [];
+    const cornerId = (x, y) => { const k = y * CW + x; if (!corners.has(k)) corners.set(k, { id: corners.size + 1, x, y }); return corners.get(k).id; };
+    const walk = (x0, y0, dir0) => {
+      const [l, r] = sides(x0, y0, dir0), pts = [[x0, y0]];
+      let x = x0, y = y0, dir = dir0;
+      for (;;) {
+        seen[eKey(x, y, dir)] = 1;
+        x += DX[dir]; y += DY[dir];
+        pts.push([x, y]);
+        if (junction[y * CW + x] || (x === x0 && y === y0)) break;
+        // the other boundary edge at this corner (not back the way we came)
+        let nd = -1;
+        for (let d = 0; d < 4; d++) if (d !== ((dir + 2) & 3) && isB(x, y, d) && !seen[eKey(x, y, d)]) { nd = d; break; }
+        if (nd < 0) break;
+        dir = nd;
+      }
+      return { l, r, pts };
+    };
+    for (let y = 0; y <= H; y++)
+      for (let x = 0; x <= W; x++) {
+        if (!junction[y * CW + x]) continue;
+        for (let d = 0; d < 4; d++) if (isB(x, y, d) && !seen[eKey(x, y, d)]) chains.push(walk(x, y, d));
+      }
+    // closed loops with no corner on them (an area inside another): start anywhere
+    for (let y = 0; y <= H; y++)
+      for (let x = 0; x <= W; x++)
+        for (const d of [0, 1]) if (isB(x, y, d) && !seen[eKey(x, y, d)]) { junction[y * CW + x] = 1; chains.push(walk(x, y, d)); }
+    const eps = 0.2 * mmU();
+    const borders = chains.map((c, i) => {
+      const a = c.pts[0], b = c.pts[c.pts.length - 1];
+      let P = c.pts.map(([x, y]) => pos(x, y));
+      // along the sheet edge the line stays straight; elsewhere smooth the cell steps away, ends fixed
+      if (c.l !== null && c.r !== null) {
+        for (let it = 0; it < 8; it++) {
+          const Q = P.map((p) => p.slice());
+          for (let k = 1; k < P.length - 1; k++) { Q[k][0] = (P[k - 1][0] + 2 * P[k][0] + P[k + 1][0]) / 4; Q[k][1] = (P[k - 1][1] + 2 * P[k][1] + P[k + 1][1]) / 4; }
+          P = Q;
+        }
+      }
+      P = simplify(P, eps).map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10]);
+      return { id: i + 1, a: cornerId(a[0], a[1]), b: cornerId(b[0], b[1]), l: c.l, r: c.r, pts: P };
+    });
+    return {
+      corners: [...corners.values()].map((c) => { const [x, y] = pos(c.x, c.y); return { id: c.id, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 }; }),
+      borders,
+    };
+  }
+
+  /* ---------- areas as polygons ---------- */
+  // the rings round area id (its borders put end to end, the area on the left), each [[x, y], …] not closed
+  function rings(A, id) {
+    const parts = [];
+    for (const b of A.borders) {
+      if (b.l === id) parts.push({ from: b.a, to: b.b, pts: b.pts });
+      if (b.r === id) parts.push({ from: b.b, to: b.a, pts: b.pts.slice().reverse() });
+    }
+    const byFrom = new Map();
+    for (const p of parts) (byFrom.get(p.from) || byFrom.set(p.from, []).get(p.from)).push(p);
+    const used = new Set(), out = [];
+    for (const p0 of parts) {
+      if (used.has(p0)) continue;
+      const ring = [];
+      let p = p0;
+      while (p && !used.has(p)) {
+        used.add(p);
+        for (let i = 0; i < p.pts.length - 1; i++) ring.push(p.pts[i]);
+        p = (byFrom.get(p.to) || []).find((q) => !used.has(q));
+      }
+      if (ring.length >= 3) out.push(ring);
+    }
+    return out;
+  }
+  const segD = (px, py, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    let t = l2 ? ((px - a[0]) * dx + (py - a[1]) * dy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(px - a[0] - dx * t, py - a[1] - dy * t);
+  };
+  const inRings = (R, x, y) => { let c = false; for (const P of R) if (inPoly(P, x, y)) c = !c; return c; };
+  function edgeDist(R, x, y) {
+    let d = Infinity;
+    for (const P of R) for (let i = 0; i < P.length; i++) { const v = segD(x, y, P[i], P[(i + 1) % P.length]); if (v < d) d = v; }
+    return d;
+  }
+  /* An area's size on paper: clear (mm), the diameter of the largest circle inside it, with its middle (x, y);
+     across (mm), the most it measures from one side to the other. */
+  function measure(A, id) {
+    const R = rings(A, id), mm = mmU();
+    if (!R.length) return { clear: 0, across: 0, x: 0, y: 0, area: 0 };
+    const all = R.flat(), xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    let best = { d: -1, x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, step = Math.max(mm, Math.max(x1 - x0, y1 - y0) / 32);
+    for (let y = y0 + step / 2; y < y1; y += step) for (let x = x0 + step / 2; x < x1; x += step) {
+      if (!inRings(R, x, y)) continue;
+      const d = edgeDist(R, x, y);
+      if (d > best.d) best = { d, x, y };
+    }
+    for (let k = 0; k < 3; k++) {
+      step /= 3;
+      const c = best;
+      for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+        const x = c.x + i * step, y = c.y + j * step;
+        if (!inRings(R, x, y)) continue;
+        const d = edgeDist(R, x, y);
+        if (d > best.d) best = { d, x, y };
+      }
+    }
+    let across = 0;
+    const hull = all.length > 400 ? all.filter((_, i) => i % Math.ceil(all.length / 400) === 0) : all;
+    for (let i = 0; i < hull.length; i++) for (let j = i + 1; j < hull.length; j++) { const v = Math.hypot(hull[i][0] - hull[j][0], hull[i][1] - hull[j][1]); if (v > across) across = v; }
+    let area = 0;
+    for (const P of R) for (let i = 0; i < P.length; i++) { const p = P[i], q = P[(i + 1) % P.length]; area += p[0] * q[1] - q[0] * p[1]; }
+    return { clear: (2 * Math.max(0, best.d)) / mm, across: across / mm, x: best.x, y: best.y, area: Math.abs(area / 2) / (mm * mm) };
+  }
+  // numbers in reading order: rows about half an area tall, left to right
+  function number(A) {
+    const land = A.list.filter((a) => !a.water), row = spacingMM(A.params) * mmU() * 0.5;
+    land.sort((a, b) => Math.floor(a.y / row) - Math.floor(b.y / row) || a.x - b.x);
+    land.forEach((a, i) => { a.n = i + 1; });
+    for (const a of A.list) if (a.water) delete a.n;
+  }
+  // every area's clear space and width, and whether it fits the size range
+  function check(doc) {
+    const A = doc.areas, p = A.params, out = [];
+    for (const a of A.list) {
+      if (a.water) continue;
+      const m = measure(A, a.id);
+      out.push(Object.assign({ id: a.id, n: a.n }, m, { small: m.clear < p.min - 0.5, big: m.across > p.max + 0.5 }));
+    }
+    return out;
+  }
+
+  /* ---------- making the areas ---------- */
+  function generate(doc, opt = {}) {
+    const t0 = Date.now(), A = doc.areas || (doc.areas = blankAreas()), params = Object.assign({}, PARAMS, A.params);
+    const cell = (opt.cellMM || CELL_MM) * mmU(), G = ground(doc, cell);
+    const lay = layout(doc, G, params);
+    const minC = params.min / (cell / mmU());
+    const { label, water } = settle(G, lay.label, lay.seeds.length, minC);
+    const o = outline(doc, G, label);
+    // compact ids: 1, 2, 3 … in the order they appear in the borders
+    const ids = new Map(), idOf = (l) => (l === null ? null : ids.get(l) || ids.set(l, ids.size + 1).get(l));
+    for (const b of o.borders) { b.l = idOf(b.l); b.r = idOf(b.r); }
+    const back = new Map([...ids].map(([l, id]) => [id, l]));
+    A.params = params;
+    A.corners = o.corners;
+    A.borders = o.borders;
+    A.list = [...ids.values()].map((id) => Object.assign({ id, n: 0, x: 0, y: 0 }, water.has(back.get(id)) ? { water: true } : {}));
+    for (const a of A.list) { const m = measure(A, a.id); a.x = Math.round(m.x * 10) / 10; a.y = Math.round(m.y * 10) / 10; }
+    number(A);
+    A.made = [doc.width, doc.height];
+    delete A.edited;
+    return { areas: A.list.filter((a) => !a.water).length, rounds: lay.rounds, ms: Date.now() - t0 };
+  }
+
+  /* ---------- editing by hand ---------- */
+  const cornerById = (A, id) => A.corners.find((c) => c.id === id) || null;
+  const areaById = (A, id) => A.list.find((a) => a.id === id) || null;
+  // the corner within tol of (x, y), or null
+  function cornerAt(doc, x, y, tol) {
+    let best = null, bd = tol;
+    for (const c of (doc.areas && doc.areas.corners) || []) { const d = Math.hypot(c.x - x, c.y - y); if (d < bd) { bd = d; best = c; } }
+    return best;
+  }
+  // the area at (x, y), or null
+  function areaAt(doc, x, y) {
+    const A = doc.areas;
+    if (!A) return null;
+    for (const a of A.list) if (inRings(rings(A, a.id), x, y)) return a;
+    return null;
+  }
+  // the areas that share a border with id
+  function neighbours(A, id) {
+    const s = new Set();
+    for (const b of A.borders) { if (b.l === id && b.r !== null) s.add(b.r); if (b.r === id && b.l !== null) s.add(b.l); }
+    s.delete(id);
+    return [...s].map((n) => areaById(A, n)).filter(Boolean);
+  }
+  /* Dragging a corner: returns move(x, y), which puts the corner at (x, y) and bends its borders to follow, most
+     near the corner and not at all at their other end (worked from the lines as they were when the drag began). */
+  function dragCorner(doc, id) {
+    const A = doc.areas, c = cornerById(A, id);
+    if (!c) return () => {};
+    const x0 = c.x, y0 = c.y, W = doc.width, H = doc.height, own = A.borders.filter((b) => b.a === id || b.b === id).map((b) => ({ b, pts: b.pts.map((p) => p.slice()) }));
+    // a corner on the sheet's edge slides along it; one on the sheet's corner stays
+    const onX = x0 < 0.5 ? 0 : x0 > W - 0.5 ? W : null, onY = y0 < 0.5 ? 0 : y0 > H - 0.5 ? H : null;
+    return (x, y) => {
+      x = onX ?? Math.max(0, Math.min(W, x)); y = onY ?? Math.max(0, Math.min(H, y));
+      const dx = x - x0, dy = y - y0;
+      c.x = Math.round(x * 10) / 10; c.y = Math.round(y * 10) / 10;
+      for (const { b, pts } of own) {
+        const cum = MM.cumLen(pts), L = cum[cum.length - 1] || 1, closed = b.a === b.b;
+        b.pts = pts.map((p, i) => {
+          let w = 0;
+          if (closed) w = Math.max(0, 1 - 2 * Math.min(cum[i], L - cum[i]) / L);
+          else if (b.a === id) w = 1 - cum[i] / L;
+          else w = cum[i] / L;
+          return [Math.round((p[0] + dx * w) * 10) / 10, Math.round((p[1] + dy * w) * 10) / 10];
+        });
+      }
+      A.edited = true;
+    };
+  }
+  // after a corner drag: the areas round it get their clear space found again
+  function cornerDone(doc, id) {
+    const A = doc.areas, near = new Set();
+    for (const b of A.borders) if (b.a === id || b.b === id) { if (b.l !== null) near.add(b.l); if (b.r !== null) near.add(b.r); }
+    for (const aid of near) { const a = areaById(A, aid), m = measure(A, aid); if (a) { a.x = Math.round(m.x * 10) / 10; a.y = Math.round(m.y * 10) / 10; } }
+  }
+  /* Merge area gone into area keep: the borders between them go, gone's other borders become keep's, and a corner
+     left between just two borders of the same two areas joins them into one. keep keeps its number. */
+  function merge(doc, keep, gone) {
+    const A = doc.areas, K = areaById(A, keep), G = areaById(A, gone);
+    if (!K || !G || keep === gone || K.water || G.water) return false;
+    A.borders = A.borders.filter((b) => !((b.l === keep && b.r === gone) || (b.l === gone && b.r === keep)));
+    for (const b of A.borders) { if (b.l === gone) b.l = keep; if (b.r === gone) b.r = keep; }
+    A.list = A.list.filter((a) => a.id !== gone);
+    for (let again = true; again;) {
+      again = false;
+      const at = new Map();
+      for (const b of A.borders) for (const e of b.a === b.b ? [b.a] : [b.a, b.b]) (at.get(e) || at.set(e, []).get(e)).push(b);
+      for (const c of A.corners.slice()) {
+        const bs = at.get(c.id) || [];
+        if (!bs.length) { A.corners = A.corners.filter((q) => q !== c); continue; }
+        if (bs.length !== 2) continue;
+        const [p, q] = bs;
+        if (p === q || p.a === p.b || q.a === q.b) continue;
+        // both in the same direction through c: p ends at c, q starts there
+        const P = p.b === c.id ? p : { a: p.b, b: p.a, l: p.r, r: p.l, pts: p.pts.slice().reverse() };
+        const Q = q.a === c.id ? q : { a: q.b, b: q.a, l: q.r, r: q.l, pts: q.pts.slice().reverse() };
+        if (P.l !== Q.l || P.r !== Q.r) continue;
+        Object.assign(p, { a: P.a, b: Q.b, l: P.l, r: P.r, pts: P.pts.concat(Q.pts.slice(1)) });
+        A.borders = A.borders.filter((b) => b !== q);
+        A.corners = A.corners.filter((k) => k !== c);
+        again = true;
+        break;
+      }
+    }
+    const m = measure(A, keep);
+    K.x = Math.round(m.x * 10) / 10; K.y = Math.round(m.y * 10) / 10;
+    A.edited = true;
+    return true;
+  }
+  // key places
+  function addKey(doc, x, y) { const k = { id: MM.uid(), x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 }; doc.areas.keys.push(k); return k; }
+  function keyAt(doc, x, y, tol) {
+    let best = null, bd = tol;
+    for (const k of (doc.areas && doc.areas.keys) || []) { const d = Math.hypot(k.x - x, k.y - y); if (d < bd) { bd = d; best = k; } }
+    return best;
+  }
+  function removeKey(doc, id) { doc.areas.keys = doc.areas.keys.filter((k) => k.id !== id); }
+
+  /* ---------- the map file ---------- */
+  // the terrain detail of an area map: mm across one hidden hex, on paper
+  const terrainMM = (doc) => +((doc.hexSize * Math.sqrt(3)) / mmU()).toFixed(2);
+  function setTerrain(doc, mm) {
+    const old = doc.hexSize;
+    doc.hexSize = (mm / Math.sqrt(3)) * mmU();
+    // river widths are in hexes: keep them as wide on paper
+    if (old > 0) for (const r of doc.rivers || []) if (typeof r.size === 'number') r.size *= old / doc.hexSize;
+    return doc;
+  }
+  // turn doc (a new map, sized to its paper) into an empty area map with hidden hexes terrain mm across
+  function setup(doc, { terrain = 4 } = {}) {
+    doc.kind = 'area';
+    doc.hexSize = 0;
+    setTerrain(doc, terrain);
+    doc.gridAnchor = false;
+    doc.areas = blankAreas();
+    return doc;
+  }
+  // a loaded map: an area map gets every part of its areas filled in; any other map loses them
+  function normalize(doc) {
+    if (!isArea(doc)) { delete doc.areas; return doc; }
+    const A = (doc.areas = Object.assign(blankAreas(), doc.areas));
+    A.params = Object.assign({}, PARAMS, A.params);
+    for (const k of ['keys', 'corners', 'borders', 'list']) if (!Array.isArray(A[k])) A[k] = [];
+    A.keys = A.keys.filter((k) => k && Number.isFinite(k.x) && Number.isFinite(k.y));
+    if (doc.style) doc.style.gridMode = 'none';
+    return doc;
+  }
+  // the sheet changed size since the areas were made
+  const stale = (doc) => !!(doc.areas && doc.areas.made && (doc.areas.made[0] !== doc.width || doc.areas.made[1] !== doc.height));
+
+  MM.Areas = {
+    PARAMS, CELL_MM, isArea, blankAreas, spacingMM, ground, grow, layout, outline, rings, measure, check, number, generate,
+    cornerAt, areaAt, cornerById, areaById, neighbours, dragCorner, cornerDone, merge, addKey, keyAt, removeKey,
+    terrainMM, setTerrain, setup, normalize, stale,
+  };
+})();

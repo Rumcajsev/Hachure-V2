@@ -44,7 +44,11 @@
     const { el } = api, doc = api.doc(), box = document.querySelector('#geoForm');
     box.innerHTML = '';
     dataRev++; // the doc may have changed under the check layers (undo, a loaded map)
-    for (const k in DATA) state[k].statusEl = null;
+    for (const k in DATA) state[k].statusEls = [];
+    if (MM.Kinds.of(doc) === 'area') {
+      box.append(el('p', { className: 'help', textContent: 'Real-world ground for area maps comes later. For now, paint the ground with the brushes, or put a picture under the map (Map tab → Trace image) and paint over it.' }));
+      return;
+    }
     const g = located();
     extendStatusEl = null;
     if (extending) {
@@ -71,6 +75,37 @@
       box.append(el('p', { className: 'help worldNote', textContent: 'Once the map is placed, real heights, land cover and rivers can be read in and turned into levels, terrain and rivers.' }));
     }
     for (const name in DATA) ensure(name); // a layer that is on fetches its data even while its card is closed
+    fillToolSlot();
+  }
+
+  /* A tool's real-world section (the side panel's Edit tab, under the tool's options): the World tab's card for the
+     data that tool paints, built open, or a way to place the map first. It is built again with the World tab. */
+  const TOOL_CARDS = {
+    elev: ['elev', 'Elevation → levels', (doc) => elevSummary(doc), ['elev', 'elevHex']],
+    terrain: ['cover', 'Land cover → terrain', (doc) => coverSummary(doc), ['cover', 'byHex']],
+    river: ['osm', 'Rivers & roads → rivers', (doc) => riverSummary(doc), ['osm', 'rivers']],
+  };
+  let toolSlot = null;
+  function toolCard(box, tool) {
+    toolSlot = api && TOOL_CARDS[tool] && MM.Kinds.of(api.doc()) !== 'area' ? { box, tool } : null;
+    if (!toolSlot) { box.innerHTML = ''; return false; }
+    fillToolSlot();
+    return true;
+  }
+  function fillToolSlot() {
+    if (!toolSlot || !toolSlot.box.isConnected) return;
+    const { el } = api, doc = api.doc(), { box, tool } = toolSlot, [id, title, summary, keys] = TOOL_CARDS[tool];
+    box.innerHTML = '';
+    for (const k in DATA) state[k].statusEls = state[k].statusEls.filter((e) => e.isConnected);
+    box.append(el('h3', { textContent: 'From the real world' }));
+    if (!located()) {
+      box.append(el('p', { className: 'help', textContent: `Pick the map's area on the world map first. Then ${{ elev: 'real heights', cover: 'real land cover', osm: 'real rivers' }[id]} can be read in here.` }));
+      const br = el('div', { className: 'btnrow' });
+      br.append(el('button', { type: 'button', className: 'primary', textContent: 'Pick the area…' }, { click: pickArea }));
+      box.append(br);
+      return;
+    }
+    card(box, id, title, summary(doc), keys, (b) => dataLayerRows(b, id), true);
   }
 
   /* One card: a header with an eye (shows or hides the card's layers on the map), its title and, while closed, a
@@ -164,6 +199,20 @@
   const refSummary = () => [layers.base.on && 'base map', layers.places.on && 'settlements'].filter(Boolean).join(', ') || 'off';
 
   // Location: where the map lies on the ground
+  // the world map: move the map's frame over the world; zooming sets the metres per hex
+  function pickArea() {
+    const doc = api.doc();
+    MM.GeoPicker.open(doc, (lat, lon, mph) => {
+      const first = !located(), terrain = isCamp() && located() ? C().terrainM(doc) : null;
+      api.snapshot();
+      doc.geo = Geo.locate(doc, lat, lon, mph);
+      if (terrain) C().setTerrain(doc, terrain); // the picker sets the width; the terrain detail stays
+      groundMoved(doc);
+      mphNew = mph;
+      if (first) { layers.base.on = true; saveLayers(); }
+      geoChanged();
+    });
+  }
   function whereRows(box) {
     const { el, row } = api, doc = api.doc();
     const g = located() ? doc.geo : null;
@@ -176,16 +225,7 @@
     }
     const pick = el('div', { className: 'btnrow' });
     pick.append(el('button', { type: 'button', textContent: 'Pick on world map…', className: g ? '' : 'primary', title: 'Move the map\'s frame over the world; zooming sets the metres per hex' }, {
-      click: () => MM.GeoPicker.open(doc, (lat, lon, mph) => {
-        const first = !located(), terrain = isCamp() && located() ? C().terrainM(doc) : null;
-        api.snapshot();
-        doc.geo = Geo.locate(doc, lat, lon, mph);
-        if (terrain) C().setTerrain(doc, terrain); // the picker sets the width; the terrain detail stays
-        groundMoved(doc);
-        mphNew = mph;
-        if (first) { layers.base.on = true; saveLayers(); }
-        geoChanged();
-      }),
+      click: pickArea,
     }));
     box.append(pick);
 
@@ -299,8 +339,9 @@
     layerRows(box, name, D.label, () => { if (!layers[name].on) free(name); });
     if (D.controls) D.controls(box);
     if (layers[name].on) {
-      st.statusEl = el('p', { className: 'help' + (st.err ? ' warn' : '') });
-      box.append(st.statusEl);
+      const statusEl = el('p', { className: 'help' + (st.err ? ' warn' : '') });
+      st.statusEls.push(statusEl); // the card can show in the World tab and in a tool's options at once
+      box.append(statusEl);
       updateStatus(name);
       if (st.err) {
         const br = el('div', { className: 'btnrow' });
@@ -389,7 +430,7 @@
       release: () => MM.Places.unload(),
     },
   };
-  const state = Object.fromEntries(Object.keys(DATA).map((k) => [k, { key: null, grid: null, img: null, loading: null, err: '', statusEl: null }]));
+  const state = Object.fromEntries(Object.keys(DATA).map((k) => [k, { key: null, grid: null, img: null, loading: null, err: '', statusEls: [] }]));
   const dataKey = (doc) => JSON.stringify([doc.geo, doc.width, doc.height, doc.hexSize]);
   // what a layer's data depends on: the map's ground and size, plus the layer's own choices (e.g. its kinds)
   const layerKey = (name) => dataKey(api.doc()) + '|' + (DATA[name].extra ? DATA[name].extra() : '');
@@ -423,12 +464,13 @@
   }
   function updateStatus(name) {
     const st = state[name];
-    if (!st.statusEl) return;
+    if (!st.statusEls.length) return;
     const g = st.grid, j = st.loading;
-    st.statusEl.textContent = j ? `Loading ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
+    const text = j ? `Loading ${DATA[name].what}… ${j.total ? `${j.done} of ${j.total} tiles` : ''}`
       : st.err ? st.err
       : g ? DATA[name].status(g)
       : '';
+    for (const e of st.statusEls) e.textContent = text;
   }
 
   // ESA's class colours; no data is see-through
@@ -1282,6 +1324,7 @@
     // for cards in other modules: add one, and the pieces to build it with
     addCard: (x) => extraCards.push(x),
     open: (id) => { setOpen(id); build(); }, // open a card (and close the one open)
+    toolCard, // a tool's real-world section: toolCard(box, tool) fills box, false when the tool has none
     kit: () => ({ api, layers, saveLayers, step, layerRows, eye, build, located, isCamp, terrainOpt, riverSizes, riverSet, autoTop, autoKinds }),
   };
 })();

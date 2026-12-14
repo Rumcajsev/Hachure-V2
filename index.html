@@ -11,30 +11,11 @@
 </head>
 <body>
 <div id="app">
-  <header id="topbar">
-    <div class="brand">Hex Map Atelier</div>
-    <div class="group">
-      <button id="btnFile" class="menubtn" aria-haspopup="menu">File <span class="caret">▾</span></button>
-      <input type="file" id="fileInput" accept=".json,application/json" hidden>
-      <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp" hidden>
-    </div>
-    <div class="group">
-      <button id="btnUndo" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></svg></button>
-      <button id="btnRedo" class="icon" title="Redo (Ctrl+Y)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 000 11H13"/></svg></button>
-    </div>
-    <div class="spacer"></div>
-    <button id="btnHelp" class="icon round" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
-    <button id="btnExport" class="primary" title="Export the sheet as a print-ready PNG or PDF">Export…</button>
-  </header>
-  <div id="helpPop" hidden></div>
-
-  <nav id="tools"></nav>
-
   <main id="viewport">
     <canvas id="view"></canvas>
     <div id="hint"></div>
     <div id="busy" hidden>Rendering…</div>
-    <div id="viewctl">
+    <div id="viewctl" class="float">
       <span id="renderInfo"></span>
       <select id="previewQ" title="Preview quality (export is always full quality)">
         <option value="0.35">Draft</option>
@@ -46,7 +27,18 @@
     </div>
   </main>
 
-  <aside id="panel">
+  <div id="leftbar">
+    <div id="brandbar" class="float">
+      <div class="brand">Hex Map Atelier</div>
+      <button id="btnMenu" class="icon" title="File, undo and shortcuts" aria-label="Menu" aria-haspopup="menu"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></button>
+      <input type="file" id="fileInput" accept=".json,application/json" hidden>
+      <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp" hidden>
+    </div>
+    <nav id="tools" class="float"></nav>
+  </div>
+  <div id="helpPop" hidden></div>
+
+  <aside id="panel" class="float">
     <div id="tabs" role="tablist">
       <button role="tab" data-tab="edit">Edit</button>
       <button role="tab" data-tab="map">Map</button>
@@ -56,6 +48,7 @@
     <div class="tab" id="tab-edit" role="tabpanel">
       <section id="selection"></section>
       <section id="toolOptions"></section>
+      <section id="toolWorld" class="worldCards" hidden></section>
       <p id="editEmpty" class="help">Click something on the map to edit it, or pick a tool on the left.</p>
     </div>
     <div class="tab" id="tab-map" role="tabpanel">
@@ -63,10 +56,13 @@
       <section id="traceSection"><h3>Trace image</h3><div id="traceForm"></div></section>
     </div>
     <div class="tab" id="tab-world" role="tabpanel">
-      <div id="geoForm"></div>
+      <div id="geoForm" class="worldCards"></div>
     </div>
     <div class="tab" id="tab-style" role="tabpanel">
       <div id="styleForm"></div>
+    </div>
+    <div id="panelFoot">
+      <button id="btnExport" class="primary" title="Export the sheet as a print-ready PNG or PDF">Export…</button>
     </div>
   </aside>
 </div>
@@ -126,6 +122,7 @@
 <script src="js/util.js"></script>
 <script src="js/hex.js"></script>
 <script src="js/styles.js"></script>
+<script src="js/kinds.js"></script>
 <script src="js/geo.js"></script>
 <script src="js/sources.js"></script>
 <script src="js/coverage.js"></script>
@@ -135,8 +132,10 @@
 <script src="js/import.js"></script>
 <script src="js/import-lines.js"></script>
 <script src="js/campaign.js"></script>
+<script src="js/areas.js"></script>
 <script src="js/render.js"></script>
 <script src="js/render-ink.js"></script>
+<script src="js/render-topo.js"></script>
 <script src="js/trace.js"></script>
 <script src="js/generator.js"></script>
 <script src="js/geo-panel.js"></script>

@@ -543,25 +543,10 @@
   }
 
   /* ---------- the look ----------
-     The style's sizes are fractions of the hex radius. On a campaign map the hex is only the terrain detail, so the
-     sizes of marks (dots, slope band, dashes, roads, verges, labels, hachures) are read as on a reference hex
-     REF_HEX_MM across, and converted for the real hex when the map is drawn (renderDoc). Changing the terrain detail
-     then leaves the look as it is. The sizes that exist to hide the hexes (smoothing, warp, hill shape) stay as they
-     are. The renderers ask markScale for marks they size in hex radii themselves (bridges, lone trees). */
-  const REF_HEX_MM = 25;
-  const MARK_KEYS = ['hillSlope', 'slopeDotSpacing', 'slopeDotSize', 'forestDotSpacing', 'forestDotSize', 'marshSpacing', 'roadWidth',
-    'roadClearance', 'labelSize', 'gridWidth', 'inkHachLength'];
-  // a campaign map's own starting values (as on the reference hex): a 1.6 mm slope band, 1.1 mm roads, 0.5 mm verges
-  const STYLE = { hillSlope: 0.11, roadWidth: 0.076, roadClearance: 0.035, gridMode: 'none' };
-  // the hex radius marks are sized by, in map units
-  const markScale = (doc) => (isCampaign(doc) ? (REF_HEX_MM * (MM.PXMM || 5)) / SQ3 : doc.hexSize);
-  // the doc as the renderers should see it: a campaign map's mark sizes converted for its hexes
-  function renderDoc(doc) {
-    if (!isCampaign(doc) || doc.markScaled) return doc;
-    const f = markScale(doc) / doc.hexSize, st = Object.assign({}, doc.style);
-    for (const k of MARK_KEYS) if (typeof st[k] === 'number') st[k] *= f;
-    return Object.assign({}, doc, { style: st, markScaled: true });
-  }
+     Mark sizes are read on a reference hex on every map with hidden hexes: see js/kinds.js (markScale, renderDoc). */
+  const K = MM.Kinds;
+  const { REF_HEX_MM, MARK_KEYS, markScale, renderDoc } = K;
+  const STYLE = K.STYLE.campaign;
 
   /* Where each point's name goes: beside its dot on the side that hides the least (other names, dots, roads, the
      sheet edge). Key towns are placed first, then the rest by size. roads: road lines [[x, y], …] to keep clear of;
@@ -666,7 +651,7 @@
   }
   // a loaded map: a campaign map gets every part of its network filled in; any other map loses them
   function normalize(doc) {
-    if (!isCampaign(doc)) { delete doc.kind; delete doc.network; return doc; }
+    if (!isCampaign(doc)) { if (MM.Kinds.of(doc) === 'hex') delete doc.kind; delete doc.network; return doc; } // an area map keeps its kind
     const net = (doc.network = Object.assign(blankNetwork(), doc.network));
     net.params = Object.assign({}, PARAMS, net.params);
     net.edits = Object.assign(blankEdits(), net.edits);
