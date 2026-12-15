@@ -238,7 +238,14 @@
     const lo = p.min / 0.8, hi = p.max / 1.3;
     return lo <= hi ? (lo + hi) / 2 : Math.sqrt(lo * hi);
   }
-  function layout(doc, G, params) {
+  // The synchronous API and the file:// editor run the same deterministic steps.
+  function complete(steps) {
+    let result;
+    do { result = steps.next(); } while (!result.done);
+    return result.value;
+  }
+  const layout = (...args) => complete(layoutSteps(...args));
+  function* layoutSteps(doc, G, params) {
     const { W, H, cell, bar } = G, n = W * H, rnd = MM.rng((params.seed | 0) * 7919 + 17);
     const cmm = cell / mmU(), minC = params.min / cmm, maxC = params.max / cmm, d = spacingMM(params) / cmm;
     const P = Math.max(0, params.follow) * d * 0.9;
@@ -281,6 +288,7 @@
     }
     let g, stats, rounds = 0;
     for (; rounds < ROUNDS; rounds++) {
+      yield;
       g = grow(G, seeds, P);
       stats = rasterStats(G, g.label, seeds.length);
       const nb = touching(G, g.label), drop = new Set(), add = [];
@@ -342,6 +350,7 @@
         // a key place keeps its seed; the new one goes to whichever end is further from it
         const dk = (c) => Math.hypot((c % W) - (s.c % W), ((c / W) | 0) - ((s.c / W) | 0));
         const trial = s.key ? seeds.concat([{ c: dk(a) > dk(b) ? a : b }]) : seeds.map((x) => (x === s ? { c: a } : x)).concat([{ c: b }]);
+        yield;
         const tg = grow(G, trial, P), ts = rasterStats(G, tg.label, trial.length);
         if (ts.every((x, i) => trial[i].key || !x.n || x.clear >= minC)) {
           seeds.length = 0; seeds.push(...trial);
@@ -588,10 +597,12 @@
   }
 
   /* ---------- making the areas ---------- */
-  function generate(doc, opt = {}) {
+  const generate = (...args) => complete(generateSteps(...args));
+  function* generateSteps(doc, opt = {}) {
     const t0 = Date.now(), A = doc.areas || (doc.areas = blankAreas()), params = Object.assign({}, PARAMS, A.params);
     const cell = (opt.cellMM || CELL_MM) * mmU(), G = ground(doc, cell);
-    const lay = layout(doc, G, params);
+    const lay = yield* layoutSteps(doc, G, params);
+    yield;
     const minC = params.min / (cell / mmU());
     const { label, water } = settle(G, lay.label, lay.seeds.length, minC);
     const o = outline(doc, G, label);
@@ -740,7 +751,7 @@
   const stale = (doc) => !!(doc.areas && doc.areas.made && (doc.areas.made[0] !== doc.width || doc.areas.made[1] !== doc.height));
 
   MM.Areas = {
-    PARAMS, CELL_MM, isArea, blankAreas, spacingMM, ground, grow, layout, outline, rings, measure, check, number, generate,
+    PARAMS, CELL_MM, isArea, blankAreas, spacingMM, ground, grow, layout, outline, rings, measure, check, number, generate, generateSteps,
     cornerAt, areaAt, cornerById, areaById, neighbours, dragCorner, cornerDone, merge, addKey, keyAt, removeKey,
     terrainMM, setTerrain, setup, normalize, stale,
   };

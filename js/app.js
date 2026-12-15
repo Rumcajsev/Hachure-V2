@@ -3,7 +3,7 @@
   const MM = window.MM;
   const $ = (s) => document.querySelector(s);
   const RAD = Math.PI / 180;
-  const STORE = 'hexmap-atelier-doc-v2';
+  const history = MM.createHistory();
 
   /* ---------- state ---------- */
   let doc;
@@ -21,7 +21,6 @@
     view: { x: 0, y: 0, z: 0.5 },
     rendered: null, previewK: 0.5,
     painting: null,     // a brush stroke in progress: {keys: hexes it changed, last: [q, r] under the mouse}
-    undo: [], redo: [],
     traceImg: null,     // {id, bmp?, missing?} decoded trace image for doc.trace
     align: null,        // two-point alignment in progress: {img:[], map:[]}
   };
@@ -114,6 +113,9 @@
         b.title = title;
         b.dataset.tool = id;
         b.innerHTML = `<svg viewBox="0 0 24 24">${ICON[id]}</svg>`;
+        // A mouse click should leave Space available for panning. A keyboard
+        // user tabbing to the same button keeps native Space activation.
+        b.onmousedown = e => { if (e.button === 0) e.preventDefault(); };
         b.onclick = () => setTool(id);
         nav.appendChild(b);
       }
@@ -167,8 +169,8 @@
     try {
       await MM.NetworkPanel.regenerate();
     } catch (e) {
-      const prev = S.undo.pop();
-      if (prev) setDoc(JSON.parse(prev), true);
+      const prev = history.rollback();
+      if (prev) setDoc(prev, true);
       $('#busy').hidden = true; $('#busy').textContent = 'Rendering…';
       alert('Could not generate the network: ' + e.message);
       return;
@@ -275,44 +277,52 @@
 
   /* ---------- document lifecycle ---------- */
   function setDoc(d, keepView, traceOnly) {
+    const replacing = !!doc;
+    areaJob?.abort();
+    clearTimeout(softTimer);
+    softOpen = false;
     doc = d;
+    areaStatsMemo = null;
     S.sel = null; S.drawing = null; S.align = null;
     buildMapForm(); buildStyleForm(); buildSelection(); buildToolOptions(); buildTraceForm();
     syncTools();
     syncTraceImage();
     if ($('#exportScale').options.length) updateExportOptions();
     if (!keepView) fitView();
-    if (traceOnly) { saveSoon(); drawView(); } else requestRender();
+    if (replacing) saveSoon();
+    if (traceOnly) drawView(); else requestRender();
   }
-  // true when two serialised docs differ only in their trace placement (no re-render needed)
-  // (the real-world location and the saved land cover, heights by hex and OSM lines are view-only too: they only change the check layers)
-  const sansTrace = (json) => { const o = JSON.parse(json); delete o.trace; delete o.geo; delete o.landCover; delete o.heights; delete o.lines; return JSON.stringify(o); };
-  const onlyTraceDiffers = (a, b) => sansTrace(a) === sansTrace(b);
-  function snapshot() {
-    S.undo.push(JSON.stringify(doc));
-    if (S.undo.length > 150) S.undo.shift();
-    S.redo = [];
+  const snapshot = () => history.snapshot(doc);
+  const dropSnapshotIfUnchanged = () => history.discardUnchanged(doc);
+  function restore(step) {
+    if (step) setDoc(step.doc, true, step.viewOnly);
   }
-  function dropSnapshotIfUnchanged() {
-    if (S.undo.length && S.undo[S.undo.length - 1] === JSON.stringify(doc)) S.undo.pop();
-  }
-  function undo() {
-    if (!S.undo.length) return;
-    const cur = JSON.stringify(doc), prev = S.undo.pop();
-    S.redo.push(cur);
-    setDoc(JSON.parse(prev), true, onlyTraceDiffers(cur, prev));
-  }
-  function redo() {
-    if (!S.redo.length) return;
-    const cur = JSON.stringify(doc), next = S.redo.pop();
-    S.undo.push(cur);
-    setDoc(JSON.parse(next), true, onlyTraceDiffers(cur, next));
-  }
-  let saveTimer = null;
-  function saveSoon() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { try { localStorage.setItem(STORE, JSON.stringify(doc)); } catch (e) { /* quota */ } }, 600);
-  }
+  const undo = () => restore(history.undo(doc));
+  const redo = () => restore(history.redo(doc));
+
+  window.addEventListener('trace-storage-error', () => {
+    alert('The trace image is available only in this tab. Choose Save and include the image before closing.');
+  });
+  const drafts = MM.createDrafts(() => localStorage, () => doc, message => {
+    $('#draftMessage').textContent = message;
+    $('#draftWarning').hidden = !message;
+    $('#downloadOriginal').hidden = !drafts.raw();
+    $('#resumeDraft').hidden = !drafts.canRecover;
+  });
+  const saveSoon = drafts.schedule;
+  $('#downloadDraft').onclick = () => saveJSON();
+  $('#resumeDraft').onclick = () => {
+    if (confirm('Replace the unreadable draft with this map and resume autosaving? Download the original first if you need to keep it.')) drafts.recover();
+  };
+  $('#downloadOriginal').onclick = () => {
+    if (drafts.raw()) download(new Blob([drafts.raw()], { type: 'application/json' }), 'original-draft.json');
+  };
+  window.addEventListener('pagehide', drafts.flush);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) drafts.flush(); });
+  window.addEventListener('beforeunload', e => {
+    drafts.flush();
+    if (drafts.unsaved) { e.preventDefault(); e.returnValue = true; }
+  });
   function changed(terrainOnlyLight) {
     requestRender(terrainOnlyLight);
     saveSoon();
@@ -985,7 +995,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const st = S.painting;
     S.painting = null;
     drag = null;
-    if (st && S.undo.length) doc.hexes = JSON.parse(S.undo.pop()).hexes;
+    if (st && history.depth) { doc.hexes = history.rollback().hexes; saveSoon(); }
     drawView();
   }
 
@@ -1364,7 +1374,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   }
   window.addEventListener('mouseup', endDrag);
   // switching windows mid-stroke can swallow the mouse up: finish the stroke so its render isn't left waiting
-  window.addEventListener('blur', () => { if (drag && drag.kind === 'paint') endDrag(); });
+  window.addEventListener('blur', () => { spaceDown = false; S.altKey = false; endDrag(); });
 
   function traceMouseDown(e, mx, my, sx, sy) {
     const t = doc.trace;
@@ -1448,8 +1458,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   window.addEventListener('keydown', (e) => {
     const tag = (e.target.tagName || '').toLowerCase();
     if (document.querySelector('dialog[open]')) return;
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     const k = e.key;
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 's') {
+      e.preventDefault();
+      if (!e.repeat) saveJSON();
+      return;
+    }
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+    if ((k === ' ' || k === 'Enter') && e.target.closest?.('button, summary, a')) return;
     // mid-stroke: Esc or undo takes the stroke back; switching tools waits until the mouse is up
     if (S.painting) {
       if (k === 'Escape' || ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z')) { e.preventDefault(); cancelStroke(); return; }
@@ -1457,7 +1473,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
-    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 's') { e.preventDefault(); saveJSON(); return; }
+    if (e.metaKey || e.ctrlKey) return;
     if (k === '?') { toggleHelp(); return; }
     if (k === 'Escape' && !$('#helpPop').hidden) { toggleHelp(false); return; }
     if (k === ' ') { spaceDown = true; e.preventDefault(); return; }
@@ -1816,17 +1832,28 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     traceChanged(); buildTraceForm();
     if (!replace) setTool('trace'); else buildToolOptions();
   }
+  async function clearOldTraces() {
+    if (!confirm('Remove other trace images from this browser? The current map and previous draft keep their images. Older files saved without an embedded image may need the original image again.')) return;
+    try {
+      const keep = [doc.trace?.id];
+      for (const text of [drafts.raw(), drafts.previous()]) if (text) keep.push(JSON.parse(text).trace?.id);
+      const n = await MM.Trace.removeOthers(keep);
+      flash(n + ' stored trace image(s) removed.');
+    } catch { alert('Could not safely clear stored images.'); }
+  }
   function buildTraceForm() {
     const box = $('#traceForm');
     box.innerHTML = '';
     const t = doc.trace;
+    const cleanup = el('button', { textContent: 'Clear other stored images…' }, { click: clearOldTraces });
     if (!t) {
       const br = el('div', { className: 'btnrow' });
       br.append(el('button', { textContent: 'Load image…' }, { click: () => loadTraceDialog() }));
-      box.append(br, el('p', { className: 'help', textContent: 'Or drop an image on the map. Never exported.' }));
+      box.append(br, el('p', { className: 'help', textContent: 'Or drop an image on the map. Never exported.' }), cleanup);
       return;
     }
     const upd = () => traceChanged();
+    box.append(cleanup);
     box.append(el('p', { className: 'help', textContent: `${t.name} · ${t.w}×${t.h}px`, title: t.name }));
     if (S.traceImg && S.traceImg.missing) {
       box.append(el('p', { className: 'help warn', textContent: 'This image is not stored in this browser. Pick the same file again to show it; its placement is kept.' }));
@@ -2253,24 +2280,34 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(chips);
     }
   }
+  let areaJob;
   async function makeAreas() {
+    if (areaJob) return;
     if (doc.areas.edited && !confirm('The areas were changed by hand. Making them again replaces those changes. Go on?')) return;
-    $('#busy').hidden = false; $('#busy').textContent = 'Making the areas…';
-    await new Promise((r) => setTimeout(r, 30));
-    snapshot();
-    let info;
-    try { info = MM.Areas.generate(doc); } catch (e) {
-      const prev = S.undo.pop();
-      if (prev) setDoc(JSON.parse(prev), true);
-      $('#busy').hidden = true; $('#busy').textContent = 'Rendering…';
-      alert('Could not make the areas: ' + e.message);
-      return;
+    const job = areaJob = new AbortController();
+    const original = doc, before = JSON.stringify(doc);
+    $('#areaProgress').hidden = false;
+    try {
+      const result = await MM.generateAreas(JSON.parse(before), job.signal);
+      if (job.signal.aborted) return;
+      if (original !== doc || drag || JSON.stringify(doc) !== before) {
+        flash('The map changed. Run Make areas again to use the new ground.');
+        return;
+      }
+      snapshot();
+      doc.areas = result.areas;
+      areaStatsMemo = null;
+      S.sel = null; buildSelection(); buildMapForm();
+      changed();
+      flash(`${result.info.areas} areas made (${(result.info.ms / 1000).toFixed(1)} s).`);
+    } catch (e) {
+      if (!job.signal.aborted) alert('Could not make the areas: ' + e.message);
+    } finally {
+      areaJob = null;
+      $('#areaProgress').hidden = true;
     }
-    $('#busy').textContent = 'Rendering…';
-    S.sel = null; buildSelection(); buildMapForm();
-    changed();
-    flash(`${info.areas} areas made (${(info.ms / 1000).toFixed(1)} s).`);
   }
+  $('#cancelAreas').onclick = () => areaJob?.abort();
 
   /* ---------- paper ---------- */
   const SQ3 = Math.sqrt(3);
@@ -2346,7 +2383,6 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       dropSnapshotIfUnchanged();
       dlg.close();
       setDoc(doc);
-      saveSoon();
       MM.GeoPanel.extend(data, box); // the real-world data and the network carried onto the new ground (its own undo step)
     };
     dlg.showModal();
@@ -2750,8 +2786,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     const more = el('button', { className: 'icon', title: 'Style file: reset, export, import', innerHTML: '⋯' });
     menuButton(more, [
-      ['Export style…', () => download(new Blob([JSON.stringify(doc.style, null, 2)], { type: 'application/json' }), 'map-style.json')],
-      ['Import style…', () => pickFile((txt) => { snapshot(); doc.style = Object.assign({}, MM.DEFAULT_STYLE, MM.migrateHillStyle(JSON.parse(txt))); buildStyleForm(); buildToolOptions(); changed(); })],
+      ['Export style…', () => download(new Blob([MM.Files.encode(doc.style, 'style')], { type: 'application/json' }), 'map-style.json')],
+      ['Import style…', () => pickFile((txt) => { const style = MM.Files.readStyle(txt); snapshot(); doc.style = style; buildStyleForm(); buildToolOptions(); changed(); })],
       '-',
       ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, MM.Kinds.STYLE[MM.Kinds.of(doc)]))); buildStyleForm(); buildToolOptions(); changed(); }],
     ]);
@@ -2799,46 +2835,45 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
+  async function readFile(file, apply) {
+    try { apply(await file.text()); }
+    catch (e) { alert('Could not open file: ' + e.message); }
+  }
   function pickFile(cb) {
     const inp = $('#fileInput');
     inp.value = '';
-    inp.onchange = () => { const f = inp.files[0]; if (f) f.text().then(cb); };
+    inp.onchange = () => { const f = inp.files[0]; if (f) readFile(f, cb); };
     inp.click();
   }
   const baseName = () => ((doc.labels[0] && doc.labels[0].text) || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '-');
   async function saveJSON() {
+    try { await writeMapFile(); }
+    catch (e) { alert('Could not save map: ' + e.message); }
+  }
+  async function writeMapFile() {
     if (campaign() && MM.NetworkPanel) await MM.NetworkPanel.finish(); // roads left straight in graph view get their shapes
     let out = doc;
-    const blob = doc.trace && (await MM.Trace.getBlob(doc.trace.id));
+    const name = baseName();
+    const blob = out.trace && (await MM.Trace.getBlob(out.trace.id));
     if (blob) {
       const mb = (blob.size * 1.37) / 1048576;
       const embed = confirm(`Include the trace image in the saved file? It adds about ${mb < 1 ? '<1' : Math.round(mb)} MB.\n\nOK: include it, so the file opens with the image anywhere.\nCancel: save the map without it. The image stays in this browser and you can pick the file again elsewhere.`);
-      if (embed) out = Object.assign({}, doc, { trace: Object.assign({}, doc.trace, { data: await MM.Trace.blobToDataURL(blob) }) });
+      if (embed) out = Object.assign({}, out, { trace: Object.assign({}, out.trace, { data: await MM.Trace.blobToDataURL(blob) }) });
     }
-    download(new Blob([JSON.stringify(out)], { type: 'application/json' }), baseName() + '.json');
+    download(new Blob([MM.Files.encode(out, 'map')], { type: 'application/json' }), name + '.json');
   }
-  function loadDocText(txt) {
-    const d = JSON.parse(txt);
-    const def = MM.newDoc();
-    delete d.preset;
-    d.style = Object.assign({}, def.style, MM.migrateHillStyle(d.style || {}));
-    for (const k of ['hexes', 'parcels', 'roads', 'rivers', 'bigRivers', 'works', 'forts', 'towns', 'houses', 'crossings', 'labels', 'markers']) d[k] = d[k] || def[k];
-    d.gridOffset = d.gridOffset || { x: 0, y: 0 };
-    for (const r of d.rivers) MM.migrateRiver(r, d.style);
-    MM.applyPaper(d, d.paper || MM.paperFromSize(d));
-    if (d.geo && !MM.Geo.valid(d.geo)) delete d.geo;
-    MM.Campaign.normalize(d);
-    MM.Areas.normalize(d);
-    if (d.trace) {
-      if (!(d.trace.w > 0 && d.trace.h > 0 && d.trace.scale > 0)) delete d.trace;
-      else {
-        d.trace = Object.assign(MM.Trace.defaults(), d.trace);
-        if (!d.trace.id) d.trace.id = MM.uid();
-        // an embedded image goes into browser storage; the doc keeps only its placement
-        if (d.trace.data) { MM.Trace.putBlob(d.trace.id, MM.Trace.dataURLToBlob(d.trace.data)); delete d.trace.data; }
-      }
-    }
-    return d;
+  function openText(txt) {
+    const next = MM.Files.readMap(txt), previous = doc;
+    try { setDoc(next); }
+    catch (e) { setDoc(previous, true); throw e; }
+    history.snapshot(previous);
+  }
+  function recoverPrevious() {
+    try {
+      const previous = drafts.previous();
+      if (!previous) { alert('No previous draft yet.'); return; }
+      openText(previous);
+    } catch (e) { alert('Could not recover draft: ' + e.message); }
   }
 
   function randomMap() {
@@ -2850,16 +2885,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (doc.trace) d.trace = doc.trace;
     setDoc(d, true);
   }
-  const openMap = () => pickFile((txt) => { try { snapshot(); setDoc(loadDocText(txt)); } catch (e) { alert('Could not open file: ' + e.message); } });
+  const openMap = () => pickFile(openText);
   // the cog next to the app's name: file, undo and the shortcuts
   menuButton($('#btnMenu'), [
     ['New map…', newMapDialog],
     ['Extend map…', extendMapDialog],
     ['Random map', randomMap],
-    ['Staff map example', () => { snapshot(); setDoc(MM.staffExample()); setTab('style'); saveSoon(); }],
-    ['Operational map example', () => { snapshot(); setDoc(MM.operationalExample()); setTab('style'); saveSoon(); }],
+    ['Staff map example', () => { snapshot(); setDoc(MM.staffExample()); setTab('style'); }],
+    ['Operational map example', () => { snapshot(); setDoc(MM.operationalExample()); setTab('style'); }],
     '-',
     ['Open…', openMap],
+    ['Recover previous draft', recoverPrevious],
     ['Save', saveJSON, 'Ctrl+S'],
     '-',
     ['Undo', undo, 'Ctrl+Z'],
@@ -2870,121 +2906,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   $('#btnFit').onclick = fitView;
   document.addEventListener('mousedown', (e) => { if (!$('#helpPop').hidden && !e.target.closest('#helpPop, .menu')) toggleHelp(false); });
   $('#previewQ').onchange = (e) => { S.previewK = +e.target.value; requestRender(); };
-  /* Export at a print resolution: the map is rendered at k = dpi / 25.4 / PXMM and placed on a full sheet with margins. */
-  const MAX_EXPORT_PX = 40e6; // terrain rendering needs ~50 bytes per pixel
-  function exportSize(dpi) {
-    const ppmm = dpi / 25.4, p = doc.paper;
-    return { k: ppmm / MM.PXMM, W: Math.round(p.w * ppmm), H: Math.round(p.h * ppmm) };
-  }
-  function updateExportOptions() {
-    const sel = $('#exportScale'), keep = sel.value;
-    sel.innerHTML = '';
-    let best = null;
-    for (const dpi of [72, 100, 150, 200, 300]) {
-      const { W, H } = exportSize(dpi), ok = W * H <= MAX_EXPORT_PX;
-      sel.append(el('option', { value: dpi, disabled: !ok, textContent: `${dpi} dpi · ${W}×${H}${ok ? '' : ' (too large)'}` }));
-      if (ok) best = dpi;
-    }
-    const want = [...sel.options].find((o) => o.value === keep && !o.disabled) || [...sel.options].find((o) => o.value === String(Math.min(best, 200)));
-    if (want) sel.value = want.value;
-  }
-  // whether a rendered canvas holds anything: a few pixels across it are not all fully transparent
-  function drew(c) {
-    const g = c && c.width && c.getContext('2d', { willReadFrequently: true });
-    if (!g) return false;
-    for (let j = 1; j < 8; j++) for (let i = 1; i < 8; i++) if (g.getImageData(Math.floor((c.width * i) / 8), Math.floor((c.height * j) / 8), 1, 1).data[3]) return true;
-    return false;
-  }
-  // PNG pHYs chunk so the file prints at the right physical size
-  function withDpi(buf, dpi) {
-    const src = new Uint8Array(buf), ppm = Math.round(dpi / 0.0254);
-    const chunk = new Uint8Array(21), dv = new DataView(chunk.buffer);
-    dv.setUint32(0, 9); chunk.set([112, 72, 89, 115], 4); dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1;
-    let c = ~0;
-    for (let i = 4; i < 17; i++) { c ^= chunk[i]; for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); }
-    dv.setUint32(17, ~c >>> 0);
-    const out = new Uint8Array(src.length + 21);
-    out.set(src.subarray(0, 33)); out.set(chunk, 33); out.set(src.subarray(33), 54);
-    return new Blob([out], { type: 'image/png' });
-  }
-  /* Single-page PDF whose page is exactly the sheet size, with the render embedded as a JPEG.
-     PrintScaling /None makes print dialogs default to "Actual size" instead of "Fit". */
-  function makePdf(jpeg, W, H, wMM, hMM, title) {
-    const NL = '\n';
-    const pt = (mm) => +(mm * 72 / 25.4).toFixed(3), pw = pt(wMM), ph = pt(hMM);
-    const enc = new TextEncoder(), parts = [], offs = [];
-    let len = 0;
-    const put = (x) => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
-    const obj = (n, body) => { offs[n] = len; put(`${n} 0 obj${NL}${body}${NL}endobj${NL}`); };
-    // title as UTF-16BE hex so any characters survive
-    let t = 'FEFF';
-    for (const ch of title) { const c = ch.charCodeAt(0); t += c.toString(16).padStart(4, '0').toUpperCase(); }
-    const content = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
-    put(`%PDF-1.4${NL}%\u00E2\u00E3\u00CF\u00D3${NL}`);
-    obj(1, '<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>');
-    obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-    obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /TrimBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
-    offs[4] = len;
-    put(`4 0 obj${NL}<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>${NL}stream${NL}`);
-    put(jpeg);
-    put(`${NL}endstream${NL}endobj${NL}`);
-    obj(5, `<< /Length ${content.length} >>${NL}stream${NL}${content}${NL}endstream`);
-    const d = new Date(), z = (n) => String(n).padStart(2, '0');
-    obj(6, `<< /Title <${t}> /Creator (Hex Map Atelier) /CreationDate (D:${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}) >>`);
-    const xref = len;
-    let x = `xref${NL}0 7${NL}0000000000 65535 f ${NL}`;
-    for (let i = 1; i <= 6; i++) x += String(offs[i]).padStart(10, '0') + ` 00000 n ${NL}`;
-    put(`${x}trailer${NL}<< /Size 7 /Root 1 0 R /Info 6 0 R >>${NL}startxref${NL}${xref}${NL}%%EOF${NL}`);
-    return new Blob(parts, { type: 'application/pdf' });
-  }
-  function updateExportInfo() {
-    const p = doc.paper, pdf = $('#exportFormat').value === 'pdf';
-    $('#exportInfo').textContent = `${p.size === 'custom' ? 'Custom' : p.size} sheet · ${p.w} × ${p.h} mm, margins included. ` +
-      (pdf ? 'The PDF page is exactly this size; print at 100% / Actual size. ' : '') + 'Use 150–300 dpi for print.';
-  }
-  $('#exportScale').onchange = updateExportInfo;
-  $('#exportFormat').onchange = () => { try { localStorage.setItem('hexmap-atelier-export-format', $('#exportFormat').value); } catch (e) {} updateExportInfo(); };
-  try { const f = localStorage.getItem('hexmap-atelier-export-format'); if (f) $('#exportFormat').value = f; } catch (e) {}
-  $('#btnExport').onclick = () => { updateExportOptions(); updateExportInfo(); $('#exportDialog').showModal(); };
-  $('#exportCancel').onclick = () => $('#exportDialog').close();
-  $('#exportGo').onclick = async () => {
-    const dpi = +$('#exportScale').value, fmt = $('#exportFormat').value;
-    $('#exportDialog').close();
-    $('#busy').hidden = false;
-    $('#busy').textContent = 'Exporting…';
-    await new Promise((r) => setTimeout(r, 30));
-    let map = null, sheet = null;
-    try {
-      await document.fonts.ready;
-      if (campaign() && MM.NetworkPanel) await MM.NetworkPanel.finish(); // roads left straight in graph view get their shapes
-      const { k, W, H } = exportSize(dpi);
-      map = MM.renderMap(Object.assign({}, doc, { style: Object.assign({}, doc.style, { staffCheck: false }) }), k, { once: true }); // the hex check is preview only
-      // a browser short of memory hands back a canvas that draws nothing: say so rather than save an empty file
-      if (!drew(map)) throw new Error(`the browser ran out of memory for ${W} × ${H} pixels. Try a lower dpi, or close other tabs`);
-      sheet = document.createElement('canvas');
-      sheet.width = W; sheet.height = H;
-      const sc = sheet.getContext('2d');
-      sc.fillStyle = doc.paper.marginColor || '#ffffff';
-      sc.fillRect(0, 0, W, H);
-      sc.drawImage(map, Math.round((W - map.width) / 2), Math.round((H - map.height) / 2));
-      const name = `${baseName()}-${doc.paper.size === 'custom' ? `${doc.paper.w}x${doc.paper.h}mm` : doc.paper.size}-${dpi}dpi.${fmt}`;
-      if (fmt === 'pdf') {
-        const jpg = await new Promise((res) => sheet.toBlob(res, 'image/jpeg', 0.95));
-        if (!jpg) throw new Error('the browser could not encode the image');
-        const title = (doc.labels[0] && doc.labels[0].text) || 'Map';
-        download(makePdf(new Uint8Array(await jpg.arrayBuffer()), W, H, doc.paper.w, doc.paper.h, title), name);
-      } else {
-        const blob = await new Promise((res) => sheet.toBlob(res, 'image/png'));
-        if (!blob) throw new Error('the browser could not encode the image');
-        download(withDpi(await blob.arrayBuffer(), dpi), name);
-      }
-    } catch (e) { alert('Export failed: ' + e.message); }
-    // let go of the big canvases now, not whenever the browser gets round to it
-    if (map) map.width = map.height = 0;
-    if (sheet) sheet.width = sheet.height = 0;
-    $('#busy').textContent = 'Rendering…';
-    $('#busy').hidden = true;
-  };
+  const { updateExportOptions } = MM.createExport({ getDoc: () => doc, el, download, baseName });
 
   // drop an image to trace over it, or a .json map to open it
   canvas.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
@@ -2993,7 +2915,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const f = e.dataTransfer.files[0];
     if (!f) return;
     if (/^image\//.test(f.type)) loadTraceFile(f, false);
-    else if (/\.json$/i.test(f.name)) f.text().then((txt) => { try { snapshot(); setDoc(loadDocText(txt)); } catch (err) { alert('Could not open file: ' + err.message); } });
+    else if (/\.json$/i.test(f.name)) readFile(f, openText);
   });
 
   /* ---------- boot ---------- */
@@ -3012,8 +2934,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     $('#hexInfo').textContent = `${q}, ${r} · ${h.t || 'clear'} · L${h.e || 0}`;
   });
   canvas.addEventListener('pointerleave', () => { $('#hexInfo').textContent = ''; });
-  let initial = null;
-  try { const s = localStorage.getItem(STORE); if (s) initial = loadDocText(s); } catch (e) { initial = null; }
+  let initial = drafts.load(MM.Files.readMap);
   if (!initial) initial = MM.generateMap(MM.newDoc(), 1797);
   resizeCanvas();
   setDoc(initial);
@@ -3021,7 +2942,6 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   setTool('select');
   document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
   setTab((() => { try { return localStorage.getItem(TAB_KEY); } catch (e) { return null; } })() || 'edit');
-  MM.Trace.purge(doc.trace ? [doc.trace.id] : []);
   // re-render once web fonts arrive so labels use them
   MM.loadFonts().then(() => requestRender());
   document.fonts.addEventListener && document.fonts.addEventListener('loadingdone', () => requestRender());

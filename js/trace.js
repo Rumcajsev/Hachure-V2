@@ -32,19 +32,20 @@
 
     async putBlob(id, blob) {
       blobs.set(id, blob);
-      try { await tx('readwrite', (s) => s.put(blob, id)); } catch (e) { console.warn('Trace image not stored', e); }
+      try { await tx('readwrite', (s) => s.put(blob, id)); } catch (e) {
+        window.dispatchEvent(new CustomEvent('trace-storage-error', { detail: id }));
+      }
     },
     async getBlob(id) {
       if (blobs.has(id)) return blobs.get(id);
       try { const b = await tx('readonly', (s) => s.get(id)); if (b) blobs.set(id, b); return b || null; } catch (e) { return null; }
     },
-    // remove stored images that no map refers to any more
-    async purge(keepIds) {
-      try {
-        const keys = await tx('readonly', (s) => s.getAllKeys());
-        const drop = (keys || []).filter((k) => !keepIds.includes(k));
-        if (drop.length) await tx('readwrite', (s) => { drop.forEach((k) => s.delete(k)); return null; });
-      } catch (e) { /* ignore */ }
+    // Other JSON files may still refer to these images after a restart.
+    async removeOthers(keepIds) {
+      const keys = await tx('readonly', s => s.getAllKeys());
+      const drop = keys.filter(k => !keepIds.includes(k));
+      if (drop.length) await tx('readwrite', s => { for (const id of drop) s.delete(id); });
+      return drop.length;
     },
 
     dataURLToBlob(url) {

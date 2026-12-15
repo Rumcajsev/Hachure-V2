@@ -63,6 +63,13 @@
       <div id="styleForm"></div>
     </div>
     <div id="panelFoot">
+      <div id="areaProgress" hidden>Making areas… <button id="cancelAreas">Cancel</button></div>
+      <div id="draftWarning" role="alert" hidden>
+        <p id="draftMessage"></p>
+        <button id="downloadDraft">Save map file</button>
+        <button id="downloadOriginal">Download original draft</button>
+        <button id="resumeDraft">Replace unreadable draft…</button>
+      </div>
       <button id="btnExport" class="primary" title="Export the sheet as a print-ready PNG or PDF">Export…</button>
     </div>
   </aside>
@@ -134,6 +141,7 @@
 <script src="js/import-lines.js"></script>
 <script src="js/campaign.js"></script>
 <script src="js/areas.js"></script>
+<script src="js/area-job.js"></script>
 <script src="js/render.js"></script>
 <script src="js/render-ink.js"></script>
 <script src="js/render-topo.js"></script>
@@ -144,6 +152,10 @@
 <script src="js/geo-panel.js"></script>
 <script src="js/network-panel.js"></script>
 <script src="js/geo-picker.js"></script>
+<script src="js/files.js"></script>
+<script src="js/history.js"></script>
+<script src="js/drafts.js"></script>
+<script src="js/export.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

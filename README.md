@@ -44,6 +44,8 @@ Load a scan or screenshot of a real or historical map under *Trace image* on the
 * *Lock in place* stops you moving the image by accident.
 * The placement is saved with the map and can be undone. The image file is kept in the browser. **Save** asks whether to include the image in the `.json`. If you leave it out and open the map in another browser, the panel asks you to pick the file again and keeps its placement.
 
+* Switching projects and restarting the editor keeps local trace images. To reclaim space, use *Map → Trace image → Clear other stored images*. This keeps the current map and the saved drafts. Other JSON files that only reference a local image may need the original again.
+
 ## Real world
 The *World* tab holds everything that comes from real ground; the *Map* tab keeps the sheet itself (paper, grid, trace image).
 It is a column of folding cards, and only one is open at a time: opening a card closes the one before.
@@ -115,11 +117,20 @@ To make a map bigger without redrawing it (say an A4 map that should print on A2
 * One Ctrl+Z undoes the whole change. Filling in the new ground from real-world data is its own undo step, after the extension's.
 
 ## Files
-* **Save / Open**: saves the whole map as `.json`. The map is also saved automatically in the browser.
+* **Save / Open**: saves the whole map as `.json`. The editor autosaves in this browser after edits, including Undo and Redo. It also tries to save when you leave the tab.
+* **Recover previous draft** in the cog menu opens the previous autosave. Undo takes you back. This is one revision of the shared browser draft. Keep separate JSON files for separate projects.
+* If storage fills up or a different tab has changed the draft, a warning offers **Save map file**. Download a copy before closing. If the current draft cannot be read, the editor tries the previous draft and pauses autosave. Download the original before using **Replace unreadable draft** to resume.
+* New JSON files identify their type and format version. Use Open for maps and Import style for styles. The editor also reads earlier untagged files.
 * **Export…**: pick *PDF* or *PNG* and a resolution, then it renders the whole sheet, margins included, at 72–300 dpi. Settings above about 40 MP are turned off because they would run out of memory.
   * *PDF*: one page exactly the size of the sheet (A3 is 297 × 420 mm, a custom sheet is its own size), with the map embedded as a high-quality JPEG. The PDF asks print dialogs to default to *Actual size*, so it prints 1:1 and hexes keep their size in mm. Check the dialog is not set to *Fit* if your printer cannot print to the edge.
   * *PNG*: the DPI is written into the PNG so it prints at the right size, lossless.
 * **Style tab → ⋯ → Export / Import style**: saves a tuned look as a reusable style file.
+
+## Development checks
+
+Run `node tools/check.js` from the project directory with Node 20 or later. The command checks JavaScript syntax, file loading, drafts, history, areas and campaign generation. The full campaign suite uses the local GeoNames tiles in `data/places/`. Once those checks pass, open the printed loopback URL in a browser. The browser suite uses a temporary port, intercepts downloads and closes the test server when finished. Use `--node-only` to skip the browser or `--browser-only` to skip the two longer generator suites.
+
+The editor still opens directly from disk. Area generation runs in a worker on a web server. When opened from disk it yields between rounds so you can cancel. Changes made while it runs invalidate the result. History shares unchanged document sections and keeps up to 150 steps within a 32 MiB serialized data budget, always retaining the most recent step.
 
 ## How the look is made (js/render.js)
 1. **Paper**: watercolour washes from noise, with darker "bloom" edges.

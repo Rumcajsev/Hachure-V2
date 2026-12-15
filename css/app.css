@@ -206,3 +206,8 @@ details.credits { margin-top: 10px; }
 details.credits > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 details.credits > summary:hover { color: var(--text); }
 .worldNote { margin: 4px 2px; }
+
+#draftWarning, #areaProgress { margin-bottom: 10px; font-size: 13px; color: var(--accent); }
+#draftWarning p { margin: 0 0 6px; }
+#draftWarning button { margin: 3px 0; }
+#areaProgress button { margin-left: 8px; }

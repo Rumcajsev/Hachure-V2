@@ -1,0 +1,154 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Atelier browser checks</title>
+<pre id="results"></pre>
+<iframe title="Test editor" width="1000" height="700"></iframe>
+<script>
+const frame = document.querySelector('iframe');
+const log = msg => document.querySelector('pre').textContent += msg + '\n';
+const check = (ok, name) => { if (!ok) throw Error(name); log('PASS ' + name); };
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(test) {
+  for (let i = 0; i < 250; i++) { if (test()) return; await wait(50); }
+  throw Error('Timed out waiting for ' + test);
+}
+async function run() {
+  if (location.hostname !== '127.0.0.1' || localStorage.getItem('hexmap-atelier-doc-v2') !== null)
+    throw Error('Use a fresh test origin from node tools/check.js');
+  const w = frame.contentWindow;
+  const $ = sel => w.document.querySelector(sel);
+  const app = () => w.MMapp;
+  const button = name => [...w.document.querySelectorAll('button')].find(b => b.textContent.startsWith(name)).click();
+  const key = (k, target = w.document.body) => target.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true, cancelable: true }));
+  const alerts = [], downloads = [], errors = [];
+  async function load() {
+    await new Promise(resolve => { frame.onload = resolve; frame.src = '../index.html'; });
+    if (!app()) throw Error('Editor failed to boot');
+    w.alert = msg => alerts.push(msg);
+    w.addEventListener('error', e => errors.push(e.message));
+    w.HTMLAnchorElement.prototype.click = function () { downloads.push(this.href); };
+    await until(() => app().S.rendered);
+  }
+  await load();
+  const original = JSON.stringify(app().doc);
+  check($('#btnExport').dispatchEvent(new w.KeyboardEvent('keydown', {
+    key: ' ', bubbles: true, cancelable: true,
+  })), 'Space remains available on native buttons');
+  function pixels() {
+    const canvas = app().S.rendered;
+    const g = canvas.getContext('2d');
+    const values = [];
+    for (let x = 20; x < canvas.width; x += 41) values.push(...g.getImageData(x, 100, 1, 1).data);
+    return values.join(',');
+  }
+  const watercolour = pixels();
+  $('[data-tab=style]').click();
+  button('Ink plan');
+  await wait(800);
+  check(pixels() !== watercolour, 'Look changes rendered pixels');
+  key('z');
+  await wait(800);
+  await load();
+  check(app().doc.style.look === 'watercolour', 'Undo survives reload after autosave');
+  check(pixels() === watercolour, 'Reload restores the original rendering');
+  button('Ink plan');
+  key('z');
+  const input = $('#fileInput');
+  button('⋯');
+  button('Import style');
+  const transfer = new w.DataTransfer();
+  transfer.items.add(new w.File([original], 'map.json'));
+  input.files = transfer.files;
+  input.dispatchEvent(new w.Event('change'));
+  await until(() => alerts.length);
+  check(alerts.pop().includes('Invalid style'), 'Wrong file type rejected');
+  key('y');
+  check(app().doc.style.look === 'ink', 'Failed import preserves Redo');
+  await load();
+  check(app().doc.style.look === 'ink', 'Immediate reload flushes Redo');
+  const hexes = JSON.stringify(app().doc.hexes);
+  $('[data-tool=elev]').click();
+  $('#view').dispatchEvent(new w.MouseEvent('mousedown', { clientX: 310, clientY: 300, bubbles: true }));
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  check(JSON.stringify(app().doc.hexes) !== hexes, 'Painting changes terrain');
+  key('z');
+  check(JSON.stringify(app().doc.hexes) === hexes, 'Painting can be undone');
+  key('s', $('#previewQ'));
+  check(downloads.length === 1, 'Save works from a form control');
+  const saved = await (await fetch(downloads.pop())).json();
+  check(saved.fileType === 'map', 'Map file identifies its format');
+  for (const format of ['png', 'pdf']) {
+    $('#btnExport').click();
+    $('#exportFormat').value = format;
+    $('#exportScale').value = '72';
+    $('#exportGo').click();
+    await until(() => downloads.length || alerts.length);
+    if (alerts.length) throw Error(alerts.pop());
+    const bytes = await (await fetch(downloads.pop())).arrayBuffer();
+    const view = new DataView(bytes);
+    check(format === 'png' ? view.getUint32(16) === 1191 && view.getUint32(20) === 842 && view.getUint32(41) === 2835 :
+      new TextDecoder().decode(bytes.slice(0, 1000)).includes('/MediaBox [0 0 1190.551 841.89]'), format + ' sheet dimensions');
+  }
+  const M = w.MM;
+  await M.Trace.putBlob('check-A', new Blob(['image A']));
+  $('#btnMenu').click(); button('New map'); button('Area map'); $('#newCreate').click();
+  await load();
+  check(app().doc.kind === 'area' && await (await w.MM.Trace.getBlob('check-A')).text() === 'image A', 'New map reload preserves other trace images');
+  const before = JSON.stringify(app().doc);
+  const local = w.MM.Areas.setup(w.MM.newDoc({ size: 'A5' }), { terrain: 4 });
+  const worker = w.Worker;
+  let workerCompleted = false;
+  w.Worker = class extends worker {
+    constructor(url) {
+      super(url);
+      this.addEventListener('message', () => { workerCompleted = true; });
+    }
+  };
+  const generated = await w.MM.generateAreas(structuredClone(local), new AbortController().signal);
+  check(workerCompleted, 'Worker completed without fallback');
+  w.Worker = undefined;
+  const fallback = await w.MM.generateAreas(local, new AbortController().signal);
+  w.Worker = worker;
+  check(JSON.stringify(generated.areas) === JSON.stringify(fallback.areas), 'Local and worker layouts match');
+  button('Make areas'); $('#cancelAreas').click();
+  await until(() => $('#areaProgress').hidden);
+  check(before === JSON.stringify(app().doc), 'Cancellation preserves the map');
+  button('Make areas');
+  await until(() => $('#areaProgress').hidden);
+  check(app().doc.areas.list.length > 0, 'Area generation commits');
+  key('z');
+  check(before === JSON.stringify(app().doc), 'Generation is one undo step');
+  button('Make areas');
+  const min = $('#mapForm input[type=number]:not([disabled])');
+  min.value = String(Number(min.value) + 1);
+  min.dispatchEvent(new w.Event('change'));
+  await until(() => $('#areaProgress').hidden);
+  check(!app().doc.areas.list.length, 'Changed map discards stale area results');
+  $('#btnMenu').click(); button('Staff map example');
+  await load();
+  check(app().doc.style.look === 'staff', 'Example replacement survives reload');
+  $('#btnMenu').click(); button('Random map');
+  const randomSeed = app().doc.seed;
+  await load();
+  check(app().doc.seed === randomSeed, 'Random map survives reload');
+  const files = new w.DataTransfer();
+  files.items.add(new w.File([original], 'original.json'));
+  $('#btnMenu').click(); button('Open…');
+  $('#fileInput').files = files.files;
+  $('#fileInput').dispatchEvent(new w.Event('change'));
+  await until(() => app().doc.style.look === 'watercolour');
+  await load();
+  check(app().doc.style.look === 'watercolour', 'Open survives reload');
+  const draftKey = 'hexmap-atelier-doc-v2';
+  localStorage.setItem(draftKey, '{');
+  await load();
+  check(!$('#draftWarning').hidden && !$('#resumeDraft').hidden && app().doc.seed === randomSeed &&
+    localStorage.getItem(draftKey) === '{', 'Unreadable draft opens previous revision without overwriting');
+  w.confirm = () => true;
+  $('#resumeDraft').click();
+  check($('#draftWarning').hidden && JSON.parse(localStorage.getItem(draftKey)).seed === randomSeed, 'Explicit recovery resumes autosave');
+  check(!errors.length && !alerts.length, 'No unexpected errors ' + errors.concat(alerts).join(', '));
+}
+run().then(() => { log('Complete'); return fetch('/pass', { method: 'POST' }); })
+  .catch(e => { log('FAIL ' + e.message + '\n' + e.stack); return fetch('/fail', { method: 'POST' }); });
+</script>
