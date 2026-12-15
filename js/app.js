@@ -1,5 +1,5 @@
 /* Editor: viewport, tools, panels, undo, persistence, export. */
-(function () {
+(async function () {
   const MM = window.MM;
   const $ = (s) => document.querySelector(s);
   const RAD = Math.PI / 180;
@@ -7,6 +7,19 @@
 
   /* ---------- state ---------- */
   let doc;
+  window.addEventListener('trace-storage-error', () => {
+    alert('The trace image is available only in this tab. Choose Save and include the image before closing.');
+  });
+  const drafts = MM.createDrafts(() => localStorage, () => doc, message => {
+    $('#draftMessage').textContent = message;
+    $('#draftWarning').hidden = !message;
+    $('#downloadOriginal').hidden = !drafts.raw();
+    $('#resumeDraft').hidden = !drafts.canRecover;
+  }, text => {
+    const label = $('#draftStatus');
+    if (label.textContent !== text) label.textContent = text;
+  });
+  let initial = await drafts.load(MM.Files.readMap);
   const S = {
     tool: 'select', level: 2, terrain: 'forest', brush: 0,
     snapRoad: true, snapRiver: false, snapWorks: false, worksSmooth: false,
@@ -300,15 +313,6 @@
   const undo = () => restore(history.undo(doc));
   const redo = () => restore(history.redo(doc));
 
-  window.addEventListener('trace-storage-error', () => {
-    alert('The trace image is available only in this tab. Choose Save and include the image before closing.');
-  });
-  const drafts = MM.createDrafts(() => localStorage, () => doc, message => {
-    $('#draftMessage').textContent = message;
-    $('#draftWarning').hidden = !message;
-    $('#downloadOriginal').hidden = !drafts.raw();
-    $('#resumeDraft').hidden = !drafts.canRecover;
-  });
   const saveSoon = drafts.schedule;
   $('#downloadDraft').onclick = () => saveJSON();
   $('#resumeDraft').onclick = () => {
@@ -2934,7 +2938,6 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     $('#hexInfo').textContent = `${q}, ${r} · ${h.t || 'clear'} · L${h.e || 0}`;
   });
   canvas.addEventListener('pointerleave', () => { $('#hexInfo').textContent = ''; });
-  let initial = drafts.load(MM.Files.readMap);
   if (!initial) initial = MM.generateMap(MM.newDoc(), 1797);
   resizeCanvas();
   setDoc(initial);

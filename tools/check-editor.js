@@ -64,36 +64,94 @@ growing.snapshot({ a: 2 });
 growing.undo({ a: 'x'.repeat(90) });
 assert.ok(growing.bytes <= 200);
 
-let current = { value: 'A' }, message, full = false;
-const data = new Map(), store = {
-  getItem: k => data.get(k) ?? null,
-  setItem(k, v) { if (full) throw Error('quota'); data.set(k, v); },
-};
-const make = () => M.createDrafts(() => store, () => current, m => { message = m; });
-const a = make(), b = make();
-const write = draft => { draft.schedule(); draft.flush(); };
-a.load(JSON.parse);
-write(a);
-assert.equal(b.load(JSON.parse).value, 'A');
-current = { value: 'B' };
-write(a);
-assert.equal(JSON.parse(a.previous()).value, 'A');
-current = { value: 'C' };
-write(b);
-assert.match(message, /Another tab/);
-full = true;
-write(a);
-assert.ok(a.unsaved && message.includes('failed'));
-assert.equal(make().load(JSON.parse).value, 'B');
-full = false;
-a.flush();
-assert.equal(a.unsaved, false);
-data.set('hexmap-atelier-doc-v2', '{');
-const broken = make();
-assert.equal(broken.load(JSON.parse).value, 'B');
-write(broken);
-assert.equal(data.get('hexmap-atelier-doc-v2'), '{');
-broken.recover();
-assert.equal(make().load(JSON.parse).value, 'C');
-assert.equal(JSON.parse(broken.previous()).value, 'B');
-console.log('Draft recovery, quota and stale tab checks passed');
+async function testDrafts() {
+  let current = { value: 'A' }, message, state;
+  const key = 'hexmap-atelier-doc-v2', backup = key + '-previous';
+  const data = new Map(), records = new Map();
+  const store = { getItem: k => data.get(k) ?? null, removeItem: k => data.delete(k) };
+  const db = {
+    async get(id) { return records.get(id); },
+    async remove(id) { records.delete(id); },
+    async commit(version, current, previous) {
+      if ((records.get('active')?.version ?? 0) !== version) return false;
+      records.set('active', { version: version + 1, current, previous });
+      return true;
+    },
+  };
+  const make = (open = async () => db) => M.createDrafts(() => store, () => current,
+    m => { message = m; }, s => { state = s; }, open);
+  const write = draft => { draft.schedule(); return draft.flush(); };
+  const a = make(), b = make();
+  await a.load(JSON.parse);
+  await write(a);
+  assert.equal(data.size, 0);
+  assert.equal((await b.load(JSON.parse)).value, 'A');
+  current = { value: 'B' };
+  await write(a);
+  assert.equal(JSON.parse(a.previous()).value, 'A');
+  current = { value: 'C' };
+  await write(b);
+  assert.match(message, /Another tab/);
+  const quota = new DOMException('Full', 'QuotaExceededError');
+  const commit = db.commit;
+  db.commit = async () => { throw quota; };
+  await write(a);
+  assert.ok(a.unsaved && message.includes('full'));
+  assert.equal((await make().load(JSON.parse)).value, 'B');
+  db.commit = commit;
+  await a.flush();
+  assert.equal(a.unsaved, false);
+  records.get('active').current = '{';
+  const broken = make();
+  assert.equal((await broken.load(JSON.parse)).value, 'B');
+  await write(broken);
+  assert.equal(records.get('active').current, '{');
+  await broken.recover();
+  assert.equal((await make().load(JSON.parse)).value, 'C');
+  assert.equal(JSON.parse(broken.previous()).value, 'B');
+
+  current = { value: 'x'.repeat(6 * 1024 * 1024), edit: 1 };
+  const saving = write(broken);
+  assert.equal(state, 'Saving…');
+  current.edit++;
+  await write(broken);
+  await saving;
+  assert.equal(state, 'Saved in this browser');
+  assert.equal((await make().load(JSON.parse)).edit, 2);
+  assert.equal(JSON.parse(broken.previous()).edit, 1);
+  assert.equal(records.size, 1);
+
+  records.clear();
+  const first = '{"value":"legacy"}', older = '{"value":"previous"}';
+  data.set(key, first);
+  data.set(backup, older);
+  for (const open of [
+    async () => { throw Error('unavailable'); },
+    async () => ({ ...db, commit: async () => { throw quota; } }),
+    async () => ({ ...db, get: async () => undefined }),
+  ]) {
+    const interrupted = make(open);
+    assert.equal((await interrupted.load(JSON.parse)).value, 'legacy');
+    assert.match(message, /paused/);
+    assert.equal(data.get(key), first);
+    assert.equal(data.get(backup), older);
+  }
+  const resumed = make();
+  assert.equal((await resumed.load(JSON.parse)).value, 'legacy');
+  assert.equal(resumed.previous(), older);
+  assert.equal(data.size, 0);
+
+  records.clear();
+  data.set(key, 'idb:old');
+  records.set('idb:old', { current: first, previous: older });
+  const migrated = make();
+  assert.equal((await migrated.load(JSON.parse)).value, 'legacy');
+  assert.equal(migrated.previous(), older);
+  assert.equal(data.size, 0);
+  assert.deepEqual([...records.keys()], ['active']);
+  data.set(key, '{"value":"divergent"}');
+  assert.equal((await make().load(JSON.parse)).value, 'legacy');
+  assert.ok(data.has(key));
+  console.log('IndexedDB migration, recovery, pending edits, quota and stale tab checks passed');
+}
+testDrafts().catch(error => { console.error(error); process.exitCode = 1; });

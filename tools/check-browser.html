@@ -15,15 +15,21 @@ async function until(test) {
 async function run() {
   if (location.hostname !== '127.0.0.1' || localStorage.getItem('hexmap-atelier-doc-v2') !== null)
     throw Error('Use a fresh test origin from node tools/check.js');
+  const draftKey = 'hexmap-atelier-doc-v2';
+  const dbName = 'hexmap-atelier-drafts';
+  if ((await indexedDB.databases()).some(db => db.name === dbName))
+    throw Error('Use an empty test database');
   const w = frame.contentWindow;
   const $ = sel => w.document.querySelector(sel);
   const app = () => w.MMapp;
   const button = name => [...w.document.querySelectorAll('button')].find(b => b.textContent.startsWith(name)).click();
   const key = (k, target = w.document.body) => target.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true, cancelable: true }));
   const alerts = [], downloads = [], errors = [];
+  const savedDraft = () => until(() => $('#draftStatus').textContent === 'Saved in this browser');
   async function load() {
+    if (app() && $('#draftStatus').textContent === 'Saving…') await savedDraft();
     await new Promise(resolve => { frame.onload = resolve; frame.src = '../index.html'; });
-    if (!app()) throw Error('Editor failed to boot');
+    await until(() => app());
     w.alert = msg => alerts.push(msg);
     w.addEventListener('error', e => errors.push(e.message));
     w.HTMLAnchorElement.prototype.click = function () { downloads.push(this.href); };
@@ -31,6 +37,25 @@ async function run() {
   }
   await load();
   const original = JSON.stringify(app().doc);
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const fixture = run => new Promise((resolve, reject) => {
+    const tx = db.transaction('revisions', 'readwrite');
+    const req = run(tx.objectStore('revisions'));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onabort = () => reject(tx.error);
+  });
+  const active = () => fixture(store => store.get('active'));
+  localStorage.setItem(draftKey, original);
+  localStorage.setItem(draftKey + '-previous', original);
+  await load();
+  const imported = await active();
+  check(imported.current === original && imported.previous === original && !localStorage.getItem(draftKey) &&
+    !localStorage.getItem(draftKey + '-previous'), 'Legacy JSON and backup migrated to IndexedDB');
+
   check($('#btnExport').dispatchEvent(new w.KeyboardEvent('keydown', {
     key: ' ', bubbles: true, cancelable: true,
   })), 'Space remains available on native buttons');
@@ -44,10 +69,10 @@ async function run() {
   const watercolour = pixels();
   $('[data-tab=style]').click();
   button('Ink plan');
-  await wait(800);
+  await savedDraft();
   check(pixels() !== watercolour, 'Look changes rendered pixels');
   key('z');
-  await wait(800);
+  await savedDraft();
   await load();
   check(app().doc.style.look === 'watercolour', 'Undo survives reload after autosave');
   check(pixels() === watercolour, 'Reload restores the original rendering');
@@ -64,8 +89,12 @@ async function run() {
   check(alerts.pop().includes('Invalid style'), 'Wrong file type rejected');
   key('y');
   check(app().doc.style.look === 'ink', 'Failed import preserves Redo');
+  const leaving = () => w.dispatchEvent(new w.Event('beforeunload', { cancelable: true }));
+  check(!leaving(), 'Leaving during a pending save requests confirmation');
+  await savedDraft();
+  check(leaving(), 'Completed transaction clears the leave warning');
   await load();
-  check(app().doc.style.look === 'ink', 'Immediate reload flushes Redo');
+  check(app().doc.style.look === 'ink' && !localStorage.getItem(draftKey), 'Redo persists in IndexedDB');
   const hexes = JSON.stringify(app().doc.hexes);
   $('[data-tool=elev]').click();
   $('#view').dispatchEvent(new w.MouseEvent('mousedown', { clientX: 310, clientY: 300, bubbles: true }));
@@ -139,14 +168,55 @@ async function run() {
   await until(() => app().doc.style.look === 'watercolour');
   await load();
   check(app().doc.style.look === 'watercolour', 'Open survives reload');
-  const draftKey = 'hexmap-atelier-doc-v2';
-  localStorage.setItem(draftKey, '{');
+  const damaged = { ...await active(), current: '{' };
+  await fixture(store => store.put(damaged, 'active'));
   await load();
   check(!$('#draftWarning').hidden && !$('#resumeDraft').hidden && app().doc.seed === randomSeed &&
-    localStorage.getItem(draftKey) === '{', 'Unreadable draft opens previous revision without overwriting');
+    (await active()).current === '{', 'Unreadable draft opens previous revision without overwriting');
   w.confirm = () => true;
   $('#resumeDraft').click();
-  check($('#draftWarning').hidden && JSON.parse(localStorage.getItem(draftKey)).seed === randomSeed, 'Explicit recovery resumes autosave');
+  await savedDraft();
+  check($('#draftWarning').hidden && JSON.parse((await active()).current).seed === randomSeed, 'Explicit recovery resumes autosave');
+  const big = JSON.parse(original);
+  big.testData = 'x'.repeat(6 * 1024 * 1024);
+  big.seed = 123456;
+  w.MMapp.setDoc(big);
+  await savedDraft();
+  await load();
+  check(app().doc.seed === big.seed && app().doc.testData.length === big.testData.length &&
+    $('#draftWarning').hidden, 'Oversized draft survives reload');
+  button('Ink plan');
+  await savedDraft();
+  await load();
+  check(app().doc.style.look === 'ink', 'Further large map edits survive reload');
+
+  $('#btnMenu').click(); button('Recover previous draft');
+  check(app().doc.style.look === 'watercolour' && app().doc.seed === big.seed, 'Large draft backup can be recovered');
+  await savedDraft();
+  const legacy = { current: JSON.stringify(big), previous: original };
+  await fixture(store => {
+    store.delete('active');
+    store.delete('version');
+    store.put(legacy, 'idb:fixture');
+  });
+  localStorage.setItem(draftKey, 'idb:fixture');
+  await load();
+  check((await active()).current === legacy.current && (await active()).previous === original &&
+    !localStorage.getItem(draftKey) && !await fixture(store => store.get('idb:fixture')), 'Legacy IndexedDB pointer migrated');
+  // Two independent connections start from one revision and race to commit.
+  const writers = ['A', 'B'].map(value => {
+    const client = { warning: '' };
+    client.drafts = w.MM.createDrafts(() => localStorage, () => ({ ...big, testData: value }),
+      message => { client.warning = message; });
+    return client;
+  });
+  await Promise.all(writers.map(c => c.drafts.load(JSON.parse)));
+  await Promise.all(writers.map(c => { c.drafts.schedule(); return c.drafts.flush(); }));
+  const winner = JSON.parse((await active()).current).testData;
+  check(writers.filter(c => c.drafts.unsaved && c.warning.includes('Another tab')).length === 1 &&
+    writers.filter(c => !c.drafts.unsaved && JSON.parse(c.drafts.raw()).testData === winner).length === 1,
+    'Concurrent transactions preserve one winner and warn the other editor');
+  db.close();
   check(!errors.length && !alerts.length, 'No unexpected errors ' + errors.concat(alerts).join(', '));
 }
 run().then(() => { log('Complete'); return fetch('/pass', { method: 'POST' }); })

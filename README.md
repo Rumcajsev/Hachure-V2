@@ -117,7 +117,8 @@ To make a map bigger without redrawing it (say an A4 map that should print on A2
 * One Ctrl+Z undoes the whole change. Filling in the new ground from real-world data is its own undo step, after the extension's.
 
 ## Files
-* **Save / Open**: saves the whole map as `.json`. The editor autosaves in this browser after edits, including Undo and Redo. It also tries to save when you leave the tab.
+* **Save / Open**: saves the whole map as `.json`. The editor stores every autosave and its previous revision in IndexedDB. Wait for *Saved in this browser* before leaving. If the browser warns about pending changes, stay on the page until the save finishes or download a JSON copy.
+* On first use, the editor migrates earlier browser drafts automatically, including large maps that used a localStorage reference. It reads back both revisions before removing the old copies. Open the editor in the same browser profile and at the same address you used before. UI preferences remain in localStorage.
 * **Recover previous draft** in the cog menu opens the previous autosave. Undo takes you back. This is one revision of the shared browser draft. Keep separate JSON files for separate projects.
 * If storage fills up or a different tab has changed the draft, a warning offers **Save map file**. Download a copy before closing. If the current draft cannot be read, the editor tries the previous draft and pauses autosave. Download the original before using **Replace unreadable draft** to resume.
 * New JSON files identify their type and format version. Use Open for maps and Import style for styles. The editor also reads earlier untagged files.

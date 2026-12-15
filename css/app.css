@@ -207,6 +207,7 @@ details.credits > summary { cursor: pointer; color: var(--muted); font-size: 12p
 details.credits > summary:hover { color: var(--text); }
 .worldNote { margin: 4px 2px; }
 
+#draftStatus:not(:empty) { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 #draftWarning, #areaProgress { margin-bottom: 10px; font-size: 13px; color: var(--accent); }
 #draftWarning p { margin: 0 0 6px; }
 #draftWarning button { margin: 3px 0; }
