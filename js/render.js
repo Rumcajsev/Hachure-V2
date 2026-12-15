@@ -702,9 +702,32 @@
 
   // step: about 1 mm on a battle map's hex (6% of its radius); a campaign map's hexes are only its terrain detail, so
   // its paths take the same step on paper (markScale) instead of one six times finer, with six times the points
+  /* A road as straight runs with rounded bends (looks with straightRoads): each corner becomes a curve whose size
+     follows the road's class, trimming at most 40% of either run next to it. */
+  function filletPath(r, step, S) {
+    const pts = r.pts.filter((p, i, a) => !i || Math.hypot(p[0] - a[i - 1][0], p[1] - a[i - 1][1]) > 0.001);
+    if (pts.length < 3) return MM.densify(r.pts, step);
+    const out = [pts[0]], radius = S * ({ main: 0.69, road: 0.29, track: 0.11 }[r.cls] ?? 0.29);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[i - 1], v = pts[i], b = pts[i + 1], u = [a[0] - v[0], a[1] - v[1]], w = [b[0] - v[0], b[1] - v[1]];
+      const la = Math.hypot(...u), lb = Math.hypot(...w);
+      const turn = Math.acos(Math.max(-1, Math.min(1, -(u[0] * w[0] + u[1] * w[1]) / (la * lb))));
+      const d = Math.min(la * 0.4, lb * 0.4, radius * Math.tan(turn / 2));
+      if (d < 0.1) { out.push(v); continue; }
+      const n = Math.max(4, Math.ceil((2 * d) / step));
+      for (let j = 0; j <= n; j++) {
+        const t = j / n, l = ((1 - t) ** 2 * d) / la, h = (t * t * d) / lb;
+        out.push([v[0] + l * u[0] + h * w[0], v[1] + l * u[1] + h * w[1]]);
+      }
+    }
+    out.push(pts[pts.length - 1]);
+    return MM.densify(out, step);
+  }
+
   MM.densePaths = function (doc) {
-    const S = doc.hexSize, step = MM.Kinds.markScale(doc) * 0.06;
-    const roads = doc.roads.filter((r) => r.pts.length >= 2).map((r) => ({ ref: r, pts: MM.smoothPath(r.pts, step) }));
+    const S = doc.hexSize, step = MM.Kinds.markScale(doc) * 0.06, look = MM.Kinds.lookFor(doc);
+    const straight = !!(look.straightRoads && look.straightRoads(doc.style));
+    const roads = doc.roads.filter((r) => r.pts.length >= 2).map((r) => ({ ref: r, pts: straight ? filletPath(r, step, S) : MM.smoothPath(r.pts, step) }));
     const rivers = doc.rivers.filter((r) => r.pts.length >= 2).map((r) => {
       const pts = MM.smoothPath(r.pts, step), cum = MM.cumLen(pts), tot = cum[cum.length - 1] || 1;
       const rs = MM.riverSize(r, doc.style), full = rs.size * Math.sqrt(3) * S;
@@ -2771,7 +2794,7 @@
      200 dpi A3 sheet: about 0.4 GB) and dropped the view's fields, so the next edit drew the whole map again. */
   MM.renderMap = function (doc, k, opt = {}) {
     doc = MM.Kinds.renderDoc(doc); // a map with hidden hexes: its mark sizes, converted for its hexes
-    const look = MM.lookOf(doc.style), out = look.render(doc, k, opt);
+    const look = MM.Kinds.lookFor(doc), out = look.render(doc, k, opt);
     // an area map's borders and numbers: a look that does not place them in its own layers gets them on top
     if (!look.drawsAreas && MM.Kinds.of(doc) === 'area') {
       const ctx = out.getContext('2d');

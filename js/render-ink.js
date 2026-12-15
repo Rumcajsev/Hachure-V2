@@ -741,8 +741,10 @@
     return out;
   };
 
-  // geometry other looks build on: fields on a coarse grid, their outlines, villages (render-topo.js)
-  MM._inkKit = { makeGrid, rasterHexes, shapeRaster, shapeField, closeField, sampleF, contours, boxSmooth, resample, townLayer, gridKey, hexKey };
+  // geometry other looks build on: fields on a coarse grid, their outlines, water, villages, parcels (render-topo.js,
+  // render-staff.js, render-operational.js)
+  MM._inkKit = { makeGrid, rasterHexes, shapeRaster, shapeField, closeField, sampleF, contours, boxSmooth, resample, townLayer, gridKey, hexKey,
+    smoothstep, waterLayer, isBrook, drawParcels, addRun };
 
   /* Line weights are in mm, hachure length in hex radii, the others are multipliers. The ink look also reads a few
      shared keys: roadWidth, buildingScale, forest/water/marsh smoothing, levelSmooth / levelWarp (ridge outlines). */

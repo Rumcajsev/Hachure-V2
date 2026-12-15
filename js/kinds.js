@@ -60,5 +60,10 @@
   };
   const showsStyle = (doc, group, tag) => (KINDS.includes(tag) ? of(doc) === tag : !NO_STYLE[of(doc)].includes(group));
 
-  MM.Kinds = { KINDS, of, hiddenGrid, REF_HEX_MM, MARK_KEYS, markScale, renderDoc, STYLE, startStyle, NO_TOOLS, hasTool, NO_STYLE, showsStyle };
+  // looks that draw only some kinds (the staff and operational maps are hex battle maps); another kind draws a map
+  // whose style names one of them in watercolour
+  const hasLook = (doc, look) => !look.kinds || look.kinds.includes(of(doc));
+  const lookFor = (doc) => { const look = MM.lookOf(doc.style); return hasLook(doc, look) ? look : MM.LOOKS.watercolour; };
+
+  MM.Kinds = { KINDS, of, hiddenGrid, REF_HEX_MM, MARK_KEYS, markScale, renderDoc, STYLE, startStyle, NO_TOOLS, hasTool, NO_STYLE, showsStyle, hasLook, lookFor };
 })();

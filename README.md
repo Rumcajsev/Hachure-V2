@@ -1,8 +1,13 @@
 # Hex Map Atelier
 
-A hex-grid battle-map editor with two art styles. Pick one under *Look* at the top of the *Style* tab:
+A hex-grid battle-map editor with several art styles. Pick one under *Look* at the top of the *Style* tab:
 * **Watercolour**: hand-painted washes, based on the Rivoli (1797) reference map.
 * **Ink plan**: a pen-and-ink battle plan on plain paper, with hachured ridges, little tree symbols, thin blue water, flat olive fields and villages, and hand lettering.
+* **Topographic**: a 1970s–80s topographic sheet with flat green woods, brown contours and red roads.
+* **Staff map** (battle maps only): Polish survey-sheet conventions. Straight roads, level tint, relief shading, contours and elevation numbers switch on and off separately. *Check hexes* marks each hex's terrain and level in the preview only.
+* **Operational** (battle maps only): a printed hex wargame map in three regions (Low Countries, Ardennes, Mediterranean), with summits, hex numbers and settlements as circles or buildings.
+
+The cog menu has an editable example of each of the last two (*Staff map example*, *Operational map example*). Opening one replaces the current map, so save first. Undo brings it back.
 
 Each look keeps its own settings, so you can switch back and forth without losing anything. The Style tab shows only the settings of the current look, plus the shared ones (fieldworks, labels, hex grid).
 

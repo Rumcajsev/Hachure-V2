@@ -154,7 +154,7 @@
   const C = MM.Campaign;
   // the points' names where the map draws them, with their boxes (for picking and dragging them)
   function netNames() {
-    const font = MM.lookOf(doc.style).labelFont(doc.style), d = font === doc.style.labelFont ? doc : Object.assign({}, doc, { style: Object.assign({}, doc.style, { labelFont: font }) });
+    const font = MM.Kinds.lookFor(doc).labelFont(doc.style), d = font === doc.style.labelFont ? doc : Object.assign({}, doc, { style: Object.assign({}, doc.style, { labelFont: font }) });
     const roads = MM.densePaths(doc).roads.filter((r) => r.ref.net).map((r) => r.pts);
     const measure = (text, font, sp) => { vctx.save(); vctx.font = font; if ('letterSpacing' in vctx) vctx.letterSpacing = sp + 'px'; const w = vctx.measureText(text).width; vctx.restore(); return w; };
     return C.placeNames(d, roads, measure).map((l) => { const w = measure(l.text, l.font, l.spacing), h = l.size * 0.8; return Object.assign(l, { x0: l.x, x1: l.x + w, y0: l.y - h / 2, y1: l.y + h / 2 }); });
@@ -2639,6 +2639,26 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['topoRoad', 'Road', 'color'], ['topoRoadWidth', 'Road width (mm)', 'range', 0.15, 1, 0.05],
       ['topoBuilding', 'Buildings & black plate', 'color'], ['topoBuiltUp', 'Built-up area', 'color'],
     ], 'topo'],
+    // staff map (js/render-staff.js); its road and elevation switches are in staffSection
+    ['Survey colours', [
+      ['staffPaper', 'Paper', 'color'], ['staffForest', 'Woodland', 'color'], ['staffContour', 'Contours', 'color'],
+      ['staffRoad', 'Main roads', 'color'], ['staffWater', 'Water', 'color'],
+    ], 'staff'],
+    ['Terrain detail', [
+      ['staffRough', 'Forest edge', 'range', 0, 1.4, 0.05], ['staffTrees', 'Tree symbols', 'range', 0, 1, 0.05],
+      ['roadWidth', 'Road width', 'range', 0.02, 0.16, 0.005], ['buildingScale', 'Building size', 'range', 0.3, 1.5, 0.01],
+    ], 'staff'],
+    // operational map (js/render-operational.js); its region presets are in opRegionSection
+    ['Operational terrain', [
+      ['opDensity', 'Tree density', 'range', 0.15, 2, 0.05], ['opCover', 'Forest coverage', 'range', 0.7, 1.3, 0.05],
+      ['opRelief', 'Slope contrast', 'range', 0, 2, 0.05], ['opGrain', 'Paper grain', 'range', 0, 2, 0.05],
+      ['opPeaks', 'Summits', 'check'], ['opLevels', 'Elevation numbers', 'check'], ['opCoords', 'Hex numbers', 'check'],
+    ], 'operational'],
+    ['Routes & settlements', [
+      ['opDirect', 'Straight roads', 'check'], ['roadWidth', 'Road width', 'range', 0.02, 0.12, 0.005],
+      ['opTowns', 'Settlements', 'select', [['auto', 'Match region'], ['dots', 'Circles'], ['blocks', 'Buildings']]],
+      ['buildingScale', 'Building size', 'range', 0.3, 1.5, 0.05],
+    ], 'operational'],
     ['Names', [
       ['topoLabelFont', 'Font', 'select', MM.FONTS], ['topoLabelColor', 'Names', 'color'], ['topoRegionColor', 'Landscape names (big labels)', 'color'],
     ], 'topo'],
@@ -2660,13 +2680,57 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     hillShape: (v) => v.toFixed(2), hillSimplify: (v) => v.toFixed(2), hillWobble: (v) => v.toFixed(2),
   };
 
+  /* Operational look: the region presets, each a set of colours and densities (MM.operationalPresets). */
+  function opRegionSection() {
+    const sec = el('section'), chips = el('div', { className: 'chips' }), presets = MM.operationalPresets;
+    sec.append(el('h3', { textContent: 'Region', title: 'Colours and densities of a region; the sliders below adjust them' }), chips);
+    for (const [key, p] of Object.entries(presets)) {
+      const sw = [p.bands[0], p.bands[3], p.wood, p.road, p.water].map((c) => `<span class="sw" style="background:${c};margin-right:1px"></span>`).join('');
+      chips.append(el('button', { innerHTML: `${sw}&nbsp;${p.name}`, className: doc.style.opPreset === key ? 'active' : '', title: p.note }, {
+        click: () => { if (doc.style.opPreset === key) return; snapshot(); doc.style.opPreset = key; buildStyleForm(); changed(); },
+      }));
+    }
+    sec.append(el('p', { className: 'help', textContent: (presets[doc.style.opPreset] || presets.low).note }));
+    return sec;
+  }
+  /* Staff look: roads and elevation as switches. Tint and shading are one saved key (staffMode A–D); each switch's
+     strength slider shows while it is on. Check hexes is preview only: export leaves it out. */
+  function staffSection() {
+    const sec = el('section'), st = doc.style;
+    const tint = () => ['B', 'D'].includes(st.staffMode), shade = () => ['C', 'D'].includes(st.staffMode);
+    const setMode = (t, h) => { st.staffMode = t ? (h ? 'D' : 'B') : (h ? 'C' : 'A'); };
+    const toggle = (label, read, write, tip, strength) => {
+      const box = el('input', { type: 'checkbox', checked: read(), title: tip });
+      const r = row(label, box);
+      r.title = tip;
+      sec.append(r);
+      let level = null;
+      if (strength) {
+        const [key, max, step] = strength;
+        level = row('Strength', control(st, key, { type: 'range', min: step, max, step, def: MM.DEFAULT_STYLE[key] }, () => changed()));
+        level.hidden = !read();
+        sec.append(level);
+      }
+      box.addEventListener('change', () => { snapshot(); write(box.checked); if (level) level.hidden = !read(); changed(); });
+    };
+    sec.append(el('h3', { textContent: 'Roads & relief' }));
+    toggle('Straight roads', () => st.staffGeometry === 'straight', (v) => { st.staffGeometry = v ? 'straight' : 'smooth'; }, 'Straight runs with rounded bends; off for smooth curves');
+    toggle('Level tint', tint, (v) => setMode(v, shade()), 'Darken each level up', ['staffTint', 0.21, 0.005]);
+    toggle('Relief shading', shade, (v) => setMode(tint(), v), 'Light the slopes from the north-west', ['staffShade', 0.65, 0.01]);
+    toggle('Major contours', () => st.staffMajor !== false, (v) => { st.staffMajor = v; }, 'A line between game levels');
+    toggle('Intermediate contours', () => !!st.staffMinor, (v) => { st.staffMinor = v; }, 'Fine lines between the levels');
+    toggle('Elevation numbers', () => !!st.staffNumbers, (v) => { st.staffNumbers = v; }, 'Level numbers on raised hexes, in the map and the export');
+    toggle('Check hexes', () => !!st.staffCheck, (v) => { st.staffCheck = v; }, 'Preview only: each hex centre shows its terrain (W woods, M marsh, L lake, F field, C clear) and level');
+    return sec;
+  }
+
   function buildStyleForm() {
     const box = $('#styleForm');
     box.innerHTML = '';
-    const L = MM.lookOf(doc.style), look = L.name;
+    const L = MM.Kinds.lookFor(doc), look = L.name;
     // Look: which renderer draws the map. Each keeps its own settings, so switching back and forth loses nothing.
     const looks = el('div', { className: 'chips' });
-    for (const { name, label, tip } of Object.values(MM.LOOKS)) {
+    for (const { name, label, tip } of Object.values(MM.LOOKS).filter((l) => MM.Kinds.hasLook(doc, l))) {
       looks.append(el('button', { textContent: label, className: look === name ? 'active' : '', title: tip }, {
         click: () => { if (look === name) return; snapshot(); doc.style.look = name; buildStyleForm(); changed(); },
       }));
@@ -2674,6 +2738,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const lookSec = el('section');
     lookSec.append(el('h3', { textContent: 'Look', title: 'Which art style draws the map. Each keeps its own settings.' }), looks);
     box.append(lookSec);
+    if (look === 'operational') box.append(opRegionSection());
+    if (look === 'staff') box.append(staffSection());
     const seasons = el('div', { className: 'chips' });
     for (const name in MM.PALETTES) {
       const p = MM.PALETTES[name];
@@ -2790,6 +2856,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     ['New map…', newMapDialog],
     ['Extend map…', extendMapDialog],
     ['Random map', randomMap],
+    ['Staff map example', () => { snapshot(); setDoc(MM.staffExample()); setTab('style'); saveSoon(); }],
+    ['Operational map example', () => { snapshot(); setDoc(MM.operationalExample()); setTab('style'); saveSoon(); }],
     '-',
     ['Open…', openMap],
     ['Save', saveJSON, 'Ctrl+S'],
@@ -2890,7 +2958,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       await document.fonts.ready;
       if (campaign() && MM.NetworkPanel) await MM.NetworkPanel.finish(); // roads left straight in graph view get their shapes
       const { k, W, H } = exportSize(dpi);
-      map = MM.renderMap(doc, k, { once: true });
+      map = MM.renderMap(Object.assign({}, doc, { style: Object.assign({}, doc.style, { staffCheck: false }) }), k, { once: true }); // the hex check is preview only
       // a browser short of memory hands back a canvas that draws nothing: say so rather than save an empty file
       if (!drew(map)) throw new Error(`the browser ran out of memory for ${W} × ${H} pixels. Try a lower dpi, or close other tabs`);
       sheet = document.createElement('canvas');
@@ -2936,6 +3004,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   const centre = (x, y) => { const r = canvas.getBoundingClientRect(); S.view.x = x - r.width / 2 / S.view.z; S.view.y = y - r.height / 2 / S.view.z; drawView(); };
   const clearSel = () => { S.sel = null; if (S.tool !== 'select') setTool('select'); buildSelection(); drawView(); };
   MM.GeoPanel.init({ doc: () => doc, el, row, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView, changed, centre, clearSel, flash });
+  // the hex under the pointer, in the canvas corner (battle maps only: other kinds' hexes are hidden terrain detail)
+  canvas.addEventListener('pointermove', (ev) => {
+    const b = canvas.getBoundingClientRect(), [x, y] = toMap(ev.clientX - b.left, ev.clientY - b.top);
+    if (MM.Kinds.hiddenGrid(doc) || x < 0 || y < 0 || x > doc.width || y > doc.height) { $('#hexInfo').textContent = ''; return; }
+    const [q, r] = MM.Hex.fromPixel(x, y, doc), h = doc.hexes[MM.Hex.key(q, r)] || {};
+    $('#hexInfo').textContent = `${q}, ${r} · ${h.t || 'clear'} · L${h.e || 0}`;
+  });
+  canvas.addEventListener('pointerleave', () => { $('#hexInfo').textContent = ''; });
   let initial = null;
   try { const s = localStorage.getItem(STORE); if (s) initial = loadDocText(s); } catch (e) { initial = null; }
   if (!initial) initial = MM.generateMap(MM.newDoc(), 1797);

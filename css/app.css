@@ -51,6 +51,8 @@ button.open { border-color: #5a564d; background: #36342f; }
 #viewctl select { padding: 2px 4px; height: 28px; }
 #renderInfo { color: #f0a69d; font-size: 12px; max-width: 300px; }
 #renderInfo:empty { display: none; }
+#hexInfo { color: var(--muted); font: 12px ui-monospace, monospace; padding: 0 4px; }
+#hexInfo:empty { display: none; }
 
 #tools { display: flex; flex-direction: column; align-items: center; padding: 6px; gap: 4px; min-height: 0; overflow-y: auto; scrollbar-width: none; }
 #tools button { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; position: relative; }

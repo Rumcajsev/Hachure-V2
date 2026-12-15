@@ -79,6 +79,8 @@
          seasons,             true when the season colour presets apply
          drawsAreas,          true when render draws an area map's borders itself (MM._render.drawAreas, in its
                               own layer order); otherwise renderMap draws them on top of the finished map
+         kinds,               the kinds of map it can draw (js/kinds.js), when not all of them
+         straightRoads(st),   true when roads are drawn as straight runs with rounded bends instead of smooth curves
        })
      Its settings go in the Art style panel as STYLE_UI groups tagged with its name (js/app.js). Shared pieces of
      drawing (grid, markers, fieldworks, forts, town walls, campaign points) are in MM._render (js/render.js). */
