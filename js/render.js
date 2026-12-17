@@ -113,27 +113,34 @@
   // stipple texture: jittered dots, each with a random threshold & tone
   // Each dot carries the ink of its true area (πr²), however few pixels it covers, so a small preview shows the same
   // tone as a large export. Dots closer than 1.3 px are spaced out to 1.3 px and grown to keep the ink per area.
-  function getDots(W, H, spacing, radius, seed) {
+  function getDots(W, H, spacing, radius, seed, woods = false) {
     const sp = Math.max(1.3, spacing);
     radius = Math.max(0.2, (radius * sp) / spacing);
     spacing = sp;
-    const key = [W, H, spacing.toFixed(2), radius.toFixed(2), seed].join(':');
+    const key = [W, H, spacing.toFixed(2), radius.toFixed(2), seed, woods].join(':');
     if (dotCache.has(key)) return dotCache.get(key);
     const N = W * H, thr = new Float32Array(N).fill(2), cov = new Float32Array(N), tone = new Float32Array(N);
     const dcx = new Float32Array(N), dcy = new Float32Array(N); // centre of the dot covering each pixel
     const rnd = MM.rng(seed * 131 + 7), rowH = spacing * 0.866;
+    const jitter = woods ? 0.32 : 0.55;
     for (let gy = -1; gy * rowH < H + spacing; gy++)
       for (let gx = -1; gx * spacing < W + spacing; gx++) {
-        const cx = gx * spacing + (gy & 1 ? spacing / 2 : 0) + (rnd() - 0.5) * spacing * 0.55;
-        const cy = gy * rowH + (rnd() - 0.5) * spacing * 0.55;
+        const cx = gx * spacing + (gy & 1 ? spacing / 2 : 0) + (rnd() - 0.5) * spacing * jitter;
+        const cy = gy * rowH + (rnd() - 0.5) * spacing * jitter;
         const t = rnd(), tn = rnd(), rr = radius * (0.7 + rnd() * 0.6);
         // the 1 px soft edge below spreads π(r² + 1/12) of ink (π(r + ½)³/3 when r < ½): scale it back to πr²
         const norm = (rr * rr) / (rr >= 0.5 ? rr * rr + 1 / 12 : (rr + 0.5) ** 3 / 3);
-        const x0 = Math.max(0, Math.floor(cx - rr - 1)), x1 = Math.min(W - 1, Math.ceil(cx + rr + 1));
-        const y0 = Math.max(0, Math.floor(cy - rr - 1)), y1 = Math.min(H - 1, Math.ceil(cy + rr + 1));
+        // Vary the printed impression without consuming the placement RNG.
+        const skew = woods ? cellNoise(gx, gy, 71) * 0.48 : 0;
+        const stretch = woods ? 1 + cellNoise(gx, gy, 72) * 0.26 : 1;
+        const reach = woods ? rr * 1.32 : rr;
+        const x0 = Math.max(0, Math.floor(cx - reach - 1)), x1 = Math.min(W - 1, Math.ceil(cx + reach + 1));
+        const y0 = Math.max(0, Math.floor(cy - reach - 1)), y1 = Math.min(H - 1, Math.ceil(cy + reach + 1));
         for (let y = y0; y <= y1; y++)
           for (let x = x0; x <= x1; x++) {
-            const c = clamp01(rr + 0.5 - Math.hypot(x + 0.5 - cx, y + 0.5 - cy)) * norm;
+            const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+            const dist = woods ? Math.hypot(dx * stretch + dy * skew, dy / stretch) : Math.hypot(dx, dy);
+            const c = clamp01(rr + 0.5 - dist) * norm;
             const i = y * W + x;
             if (c > 0 && c > cov[i]) { cov[i] = c; thr[i] = t; tone[i] = tn; dcx[i] = cx; dcy[i] = cy; }
           }
@@ -439,13 +446,14 @@
     const ts = MM.Hex.texShift(doc), nx = ox - ts.x * k, ny = oy - ts.y * k;
     const grain = crop(getGrain(W, H, k, seed, ts), W, ox, oy, w, h);
     const fields = (!part && reuse) || buildFields();
-    const { washA, washB, lev, forest, water, marsh, pool, roadD, hillVary } = fields;
+    const { washA, washB, dilution, lev, forest, water, marsh, pool, roadD, hillVary } = fields;
 
     // everything here depends only on the hexes, paths, seed and the TERRAIN_GEOM style keys
     function buildFields() {
       const wf = 1 / (st.washScale * k), ff = 1 / (S * 1.25);
       const washA = upsample(lowField(w, h, step, (x, y) => P[0].fbm(x * wf, y * wf, 5), nx, ny), w, h);
       const washB = upsample(lowField(w, h, step, (x, y) => P[1].fbm(x * wf * 1.9 + 5.2, y * wf * 1.9 + 1.3, 4), nx, ny), w, h);
+      const dilution = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * wf * 0.85 + 13.7, y * wf * 1.15 - 8.4, 5), nx, ny), w, h);
       const wx = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
       const wy = upsample(lowField(w, h, step, (x, y) => P[3].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
 
@@ -491,7 +499,7 @@
       const roadD = (forest || marsh) ? roadEdgeDist(doc, k, w, h, win) : null;
       // hills: the slope band's width wanders along the outline with this noise
       const hillVary = lev.some(Boolean) ? wx : null;
-      return { washA, washB, lev, forest, water, marsh, pool, roadD, hillVary };
+      return { washA, washB, dilution, lev, forest, water, marsh, pool, roadD, hillVary };
     }
 
     const clr = (st.roadClearance ?? 0.06) * S, fR = st.forestDotSize * S;
@@ -506,11 +514,11 @@
     };
     const dots = (d, c) => ({ thr: crop(d.thr, W, ox, oy, w, h), cov: crop(d.cov, W, ox, oy, w, h), tone: crop(d.tone, W, ox, oy, w, h),
       cx: c ? crop(d.cx, W, ox, oy, w, h) : null, cy: c ? crop(d.cy, W, ox, oy, w, h) : null });
-    const sDots = lev.length ? dots(getDots(W, H, st.slopeDotSpacing * S, st.slopeDotSize * S, 1)) : null;
-    const fDots = forest ? dots(getDots(W, H, st.forestDotSpacing * S, st.forestDotSize * S, 2), true) : null;
+    const sDots = lev.length ? dots(getDots(W, H, st.slopeDotSpacing * S * 0.58, st.slopeDotSize * S * 0.56, 1)) : null;
+    const fDots = forest ? dots(getDots(W, H, st.forestDotSpacing * S, st.forestDotSize * S, 2, true), true) : null;
 
     const levC = st.levels.map(hexToRgb), pw1 = hexToRgb(st.wash[0]), pw2 = hexToRgb(st.wash[1]);
-    const slopeC = hexToRgb(st.slopeColor);
+    const slopeC = hexToRgb(st.slopeColor), localInk = [0, 0, 0], paper = hexToRgb('#faf8ef');
     const mTint = hexToRgb(st.marshTint);
     const fc0 = hexToRgb(st.forestColors[0]), fc1 = hexToRgb(st.forestColors[1]), fTint = hexToRgb(st.forestTint);
     const waC = hexToRgb(st.waterColor), waE = hexToRgb(st.waterEdge);
@@ -526,17 +534,26 @@
     const ovImg = forest || water || pool ? new ImageData(dw, dy1 - dy0) : null, ov = ovImg && ovImg.data;
     let r, g, b;
     const mix = (c, t) => { r += (c[0] - r) * t; g += (c[1] - g) * t; b += (c[2] - b) * t; };
-    // water look shared by lakes, rivers and marsh pools: an even colour with a soft edge and the faintest touch of
-    // the bank colour along it. d = signed distance (px) to the bank, > 0 in the water; ga, wa = paper grain and
-    // wash at this pixel. Mixes into r, g, b; returns [coverage, water coverage].
-    const shadeWater = (d, ga, wa) => {
+    // Sample inward from either bank. A narrow brook never has enough
+    // clearance for a dark rim, even when it tapers out of a larger river.
+    const probe = Math.max(1, Math.round(S * 0.12));
+    const bankStrength = (i, x, y) => {
+      const D = water.D;
+      if (D[i] > S * 0.13) return 1;
+      const left = Math.max(0, x - probe), right = Math.min(w - 1, x + probe);
+      const up = Math.max(0, y - probe), down = Math.min(h - 1, y + probe);
+      return smooth(S * 0.05, S * 0.13, Math.max(D[i], D[y * w + left], D[y * w + right], D[up * w + x], D[down * w + x]));
+    };
+    const shadeWater = (d, ga, wa, bank = null) => {
       let A = 0;
       const wA = clamp01(d / (aaW * 2.2) + 0.5);
       if (wA > 0) {
         const tex = 1 + ga * 0.05 + wa * 0.18, dp = Math.max(d, 0);
-        const e = Math.exp(-dp / (S * 0.05)) * 0.1;
+        const e = bank == null ? Math.exp(-dp / (S * 0.05)) * 0.1
+          : bank * (0.08 + 0.68 * Math.exp(-dp / (S * 0.038)));
         const cr = (waC[0] + (waE[0] - waC[0]) * e) * tex, cg = (waC[1] + (waE[1] - waC[1]) * e) * tex, cb = (waC[2] + (waE[2] - waC[2]) * e) * tex;
-        mix([cr, cg, cb], wA * 0.96);
+        const lift = bank == null ? 0 : (1 - bank) * 0.23;
+        mix([cr + (paper[0] - cr) * lift, cg + (paper[1] - cg) * lift, cb + (paper[2] - cb) * lift], wA * 0.96);
         A = Math.max(A, wA * 0.96);
       }
       return [A, wA];
@@ -554,10 +571,15 @@
           const a = clamp01((f.D[i] - bw + ro * 0.4) / aaW + 0.5);
           if (a > 0) mix(levC[l + 1], a);
         }
-        // watercolour washes
-        mix(pw1, smooth(-0.3, 0.5, wa) * st.washAmount);
-        mix(pw2, smooth(-0.1, 0.5, wb) * st.washAmount * 0.8);
-        let lum = 1 + (wa * 0.6 - wb * 0.3) * st.washLum;
+        // Broad overlapping glazes use the active season's pigments. Dilution
+        // lifts the ground towards paper independently of the elevation edges.
+        const wet = dilution[i], strength = st.washAmount;
+        mix(pw1, smooth(-0.15, 0.32, wa - wb * 0.35) * strength);
+        mix(pw2, smooth(-0.18, 0.29, wb - wa * 0.4) * strength);
+        mix(levC[levC.length - 1], smooth(-0.04, 0.26, -wet - wa * 0.4) * strength * 0.82);
+        const lift = smooth(0, 0.28, wet + wb * 0.18) * strength * 0.24;
+        mix(paper, lift);
+        let lum = 1 + (wa * 0.38 - wb * 0.24 + wet * 0.22) * st.washLum;
         if (st.bloom > 0) lum -= (Math.exp(-((wa - 0.08) ** 2) / 0.0010) + 0.7 * Math.exp(-((wb + 0.05) ** 2) / 0.0008)) * st.bloom * 0.07;
         r *= lum; g *= lum; b *= lum;
 
@@ -567,15 +589,23 @@
           const f = lev[l];
           if (!f) continue;
           const d = f.D[i] + ro * 0.6;
-          if (d <= -hfz || d >= bw + aaW) continue;
+          if (d <= -hfz - bw * 0.25 || d >= bw + aaW || !bw) continue;
+          // Keep the original crest and elevation ramp. Only the stipple's foot wanders.
+          const width = bw * (0.72 + 0.53 * clamp01(0.5 + hillVary[i] + wb));
+          const foot = d - bw + width;
+          if (foot <= -hfz) continue;
+          // Tint the seasonal ink with the underlying glaze, retaining a dark crest.
+          localInk[0] = slopeC[0] * 0.72 + r * 0.14;
+          localInk[1] = slopeC[1] * 0.72 + g * 0.14;
+          localInk[2] = slopeC[2] * 0.72 + b * 0.14;
           let tone, dens;
-          if (d >= 0) {
-            const t = Math.min(1, d / bw), top = clamp01((d - bw) / aaW + 0.5);
-            tone = (0.06 + 0.42 * Math.pow(t, 1.6)) * (1 - top);
+          if (foot >= 0) {
+            const t = Math.min(1, foot / width), top = clamp01((d - bw) / aaW + 0.5);
+            tone = (0.03 + 0.32 * Math.pow(t, 1.6)) * (1 - top);
             dens = (0.12 + 0.88 * Math.pow(t, st.slopeFalloff * 0.7)) * (1 - top);
-          } else { const u = 1 + d / hfz; tone = 0.06 * u * u; dens = 0.12 * u; }
-          mix(slopeC, tone * st.slopeDensity);
-          if (sDots.thr[i] < dens * st.slopeDensity) mix(slopeC, sDots.cov[i] * 0.85);
+          } else { const u = 1 + foot / hfz; tone = 0.03 * u * u; dens = 0.12 * u; }
+          mix(localInk, tone * st.slopeDensity);
+          if (sDots.thr[i] < dens * st.slopeDensity) mix(localInk, sDots.cov[i]);
         }
         // marsh: a clear under-wash (the slider's 0..1 reaches a full-strength wash) and a few pools that
         // look just like lakes
@@ -596,7 +626,8 @@
 
         // water: lakes, big rivers and river lines
         if (water) {
-          const s = shadeWater(water.D[i] + ro, ga, wa);
+          const bank = water.D[i] + Math.max(0, ro) > -aaW * 1.1 ? bankStrength(i, x - ox, y - oy) : 1;
+          const s = shadeWater(water.D[i] + ro * (0.25 + 0.55 * bank), ga, wa, bank);
           A = Math.max(A, s[0]); wA = s[1];
         }
 
@@ -611,7 +642,9 @@
             const dens = st.forestDensity * smooth(-S * 0.07, S * 0.12, d) * dry * treeOk(i);
             if (dens > 0 && fDots.thr[i] < dens) {
               const sel = clamp01(0.5 + wb * 2.2 + (fDots.tone[i] - 0.5) * 0.7);
-              t2 = fDots.cov[i] * 0.9;
+              // Local wash and the existing paper tooth break up the ink.
+              const ink = 0.88 + wa * 0.12 + (fDots.tone[i] - 0.5) * 0.10;
+              t2 = fDots.cov[i] * clamp01(ink - Math.max(0, ga) * 0.09);
               mix([fc0[0] + (fc1[0] - fc0[0]) * sel, fc0[1] + (fc1[1] - fc0[1]) * sel, fc0[2] + (fc1[2] - fc0[2]) * sel], t2);
             }
             // overlay: opaque inside the wood (hides fields), blending to the wood's own edge falloff outside it
@@ -1222,28 +1255,49 @@
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
     ctx.strokeStyle = st.fieldColor;
-    ctx.globalAlpha = st.fieldAlpha;
-    ctx.lineWidth = S * 0.011;
+    const direction = new MM.Perlin(doc.seed + 147), shift = MM.Hex.texShift(doc);
+    ctx.lineCap = 'round';
     for (const key in doc.hexes) {
       if (doc.hexes[key].t !== 'field') continue;
       const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc);
       const rnd = MM.rng(MM.hashStr(MM.Hex.texKey(doc, q, r)) + doc.seed);
-      const n = 2 + Math.floor(rnd() * 2);
-      for (let j = 0; j < n; j++) {
-        const w = S * (0.3 + rnd() * 0.45), hh = S * (0.22 + rnd() * 0.4);
-        const px = cx + (rnd() - 0.5) * S * 0.8, py = cy + (rnd() - 0.5) * S * 0.8;
-        const ang = (rnd() < 0.5 ? 0 : Math.PI / 2) + (rnd() - 0.5) * 0.2, sp = S * (0.028 + rnd() * 0.02);
+      // Neighbouring plots share a bearing. Subdivide one footprint to avoid
+      // accidental cross-hatching and keep a strip of unpainted ground around it.
+      const angle = direction.noise((cx - shift.x) / (4 * S), (cy - shift.y) / (4 * S)) * 1.8;
+      const w = S * (1.03 + rnd() * 0.21), h = S * (0.76 + rnd() * 0.2);
+      const split = w * (0.38 + rnd() * 0.24), cut = h * (0.4 + rnd() * 0.2);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      ctx.translate(-w / 2, -h / 2);
+      const plot = (x, y, width, height, across, opacity) => {
         ctx.save();
-        ctx.translate(px, py);
-        ctx.rotate(ang);
-        ctx.beginPath();
-        for (let x = -w / 2; x <= w / 2; x += sp) {
-          ctx.moveTo(x + (rnd() - 0.5) * sp * 0.3, -hh / 2 + (rnd() - 0.5) * hh * 0.12);
-          ctx.lineTo(x + (rnd() - 0.5) * sp * 0.3, hh / 2 + (rnd() - 0.5) * hh * 0.12);
+        ctx.translate(x + width / 2, y + height / 2);
+        ctx.rotate((across ? Math.PI / 2 : 0) + (rnd() - 0.5) * 0.09);
+        const span = across ? height : width, run = across ? width : height;
+        const sp = S * (0.035 + rnd() * 0.029);
+        const weight = S * (0.009 + rnd() * 0.008);
+        for (let v = -span / 2 + sp / 2; v < span / 2; v += sp * (0.9 + rnd() * 0.2)) {
+          const start = run * (-0.48 + rnd() * 0.06), end = run * (0.48 - rnd() * 0.06);
+          ctx.globalAlpha = clamp01(st.fieldAlpha * opacity * (0.58 + rnd() * 0.65));
+          ctx.lineWidth = weight * (0.8 + rnd() * 0.4);
+          ctx.beginPath();
+          ctx.moveTo(v, start);
+          if (rnd() < 0.48) {
+            const gap = run * (rnd() * 0.58 - 0.35);
+            ctx.lineTo(v, gap);
+            ctx.moveTo(v, gap + run * (0.04 + rnd() * 0.16));
+          }
+          ctx.lineTo(v + (rnd() - 0.5) * sp * 0.28, end);
+          ctx.stroke();
         }
-        ctx.stroke();
         ctx.restore();
-      }
+      };
+      const across = rnd() < 0.5;
+      plot(0, 0, split, h, across, 1.1 + rnd() * 0.45);
+      plot(split, 0, w - split, cut, !across, 0.65 + rnd() * 0.5);
+      if (rnd() > 0.28) plot(split, cut, w - split, h - cut, across, 0.35 + rnd() * 0.5);
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -1558,12 +1612,14 @@
     const dash = (x, y, ang, rnd) => {
       const room = at(x, y) - gap;
       if (room <= 0) return;
-      const len = Math.min(S * 0.34, room * 2.2) * (0.5 + rnd() * 0.6);
+      const len = Math.min(S * 0.46, room * 2.6) * (0.55 + rnd() * 0.55);
       if (len < S * 0.06) return;
       const ca = Math.cos(ang), sa = Math.sin(ang), x2 = x + ca * len, y2 = y + sa * len;
       if (at(x2, y2) < gap || at((x + x2) / 2, (y + y2) / 2) < gap) return;
       const bend = (rnd() - 0.5) * S * 0.02;
-      ctx.globalAlpha = (0.35 + rnd() * 0.4) * Math.min(1, amt * 1.6);
+      ctx.globalAlpha = (0.36 + rnd() * 0.42) * Math.min(1, amt * 1.8);
+      ctx.lineWidth = S * (0.008 + rnd() * 0.012);
+      ctx.setLineDash(len > S * 0.14 && rnd() < 0.72 ? [len * (0.28 + rnd() * 0.31), len * 0.14, len, len] : []);
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.quadraticCurveTo((x + x2) / 2 - sa * bend, (y + y2) / 2 + ca * bend, x2, y2);
@@ -1574,7 +1630,7 @@
       if (n < 3) continue;
       const cum = MM.cumLen(pts), tot = cum[n - 1];
       const rnd = MM.rng(MM.hashStr(rv.ref.id || 'r') + 7);
-      const tries = Math.round((tot / S) * 60 * amt);
+      const tries = Math.round((tot / S) * 38 * amt);
       for (let t = 0; t < tries; t++) {
         const idx = Math.floor(rnd() * (n - 1)), a = pts[idx], b = pts[idx + 1];
         const ang = Math.atan2(b[1] - a[1], b[0] - a[0]), nx = -Math.sin(ang), ny = Math.cos(ang);
@@ -1664,7 +1720,7 @@
     layer.width = W; layer.height = H;
     const g = layer.getContext('2d');
     // per road class: under-edge strength and blur, ink strength, ink blur. Tracks first so roads sit on top.
-    const GROUPS = [['track', 0.05, 2.2, 0.6, 1.2], ['road', 0.10, 1.4, 1, 0.5], ['main', 0.16, 1.6, 1, 0.5]];
+    const GROUPS = [['track', 0.13, 1.2, 0.76, 0.75], ['road', 0.22, 1.15, 1, 0.45], ['main', 0.28, 1.35, 1, 0.4]];
     for (const [cls, edgeA, edgeB, inkA, inkB] of GROUPS) {
       const list = dense.roads.filter((rd) => (rd.ref.cls || 'road') === cls);
       if (!list.length) continue;
@@ -1684,7 +1740,7 @@
       // faint darker under-edge so pale roads read on pale paper
       ctx.globalAlpha = edgeA;
       ctx.globalCompositeOperation = 'multiply';
-      ctx.filter = `blur(${Math.max(0.6, edgeB * k)}px)`;
+      ctx.filter = `brightness(45%) blur(${Math.max(0.6, edgeB * k)}px)`;
       ctx.drawImage(layer, 0, 0);
       ctx.globalCompositeOperation = 'source-over';
       // ink blur is tuned at 200 dpi and kept the same on the map at every scale
@@ -1755,6 +1811,22 @@
     }
   }
 
+  /* Unified settlement tiers: Village, Town, City. Every style reads the same tier, count, layout and walls. */
+  MM.SETTLEMENT_TIERS = {
+    village: { label: 'Village', layout: 'roads', count: 6, spread: 1.0 },
+    town:    { label: 'Town',    layout: 'roads', count: 24, spread: 1.1 },
+    city:    { label: 'City',    layout: 'fill',  count: 65, spread: 1.35 },
+  };
+  MM.settlementTier = function (town) {
+    if (town && town.tier && MM.SETTLEMENT_TIERS[town.tier]) return town.tier;
+    if (town && town.opSymbol && MM.SETTLEMENT_TIERS[town.opSymbol]) return town.opSymbol;
+    const count = town?.count ?? 6;
+    return count >= 33 ? 'city' : count >= 10 ? 'town' : 'village';
+  };
+
+  function settlementColor(town, st) {
+    return MM.settlementTier(town) === 'city' ? st.townDark : st.townRed;
+  }
   function townColor(town, st) {
     if (town.color === 'dark') return st.townDark;
     if (town.color && town.color[0] === '#') return town.color;
@@ -2451,9 +2523,22 @@
 
   function drawTowns(ctx, doc, dense) {
     const st = doc.style, S = doc.hexSize;
+    const shift = MM.Hex.texShift(doc), pigment = new MM.Perlin(doc.seed + 267);
+    // Keep each printed corner inside the footprint used for road clearance.
+    const roof = (x, y, w, h, rnd, join = 0) => {
+      const d = Math.min(w, h) * 0.13;
+      const top = join < 0 ? 0 : d, bottom = join > 0 ? 0 : d;
+      ctx.moveTo(x + rnd() * d, y + rnd() * top);
+      ctx.lineTo(x + w - rnd() * d, y + rnd() * top);
+      ctx.lineTo(x + w - rnd() * d, y + h - rnd() * bottom);
+      ctx.lineTo(x + rnd() * d, y + h - rnd() * bottom);
+      ctx.closePath();
+    };
     for (const town of doc.towns) {
       const { buildings, walls, poly } = townWalls(town, doc, dense);
-      const col = townColor(town, st);
+      const col = hexToRgb(town.tier ? settlementColor(town, st) : townColor(town, st)), dark = hexToRgb(st.townDark);
+      const region = pigment.noise((town.x - shift.x) / (5 * S), (town.y - shift.y) / (5 * S));
+      const depth = 0.27 + 0.55 * region;
       const rnd = MM.rng((town.seed >>> 0) + 17);
       if (walls === 'bastion' && town.rampart === 'stone') stoneRampart(ctx, doc, dense, poly, (town.seed >>> 0) + 101);
       else if (walls === 'bastion') handWork(ctx, doc, dense, closedDense(poly, S * 0.04), true, { seed: (town.seed >>> 0) + 101, mid: 0.04, band: 0.12, inner: true, bridges: true });
@@ -2462,11 +2547,13 @@
         ctx.save();
         ctx.translate(b.x, b.y);
         ctx.rotate(b.ang);
-        ctx.fillStyle = col;
-        ctx.globalAlpha = 0.9 + rnd() * 0.08;
+        const ink = clamp01(depth + (rnd() - 0.5) * 0.34);
+        ctx.fillStyle = `rgb(${col.map((v, i) => Math.round(255 * (v + (dark[i] - v) * ink))).join(',')})`;
+        ctx.globalAlpha = 0.84 + rnd() * 0.15;
         ctx.beginPath();
-        ctx.rect(-b.w / 2, -b.h / 2, b.w, b.h);
-        if (b.L) ctx.rect(b.L.dx - b.L.w / 2, b.L.dy - b.L.h / 2 - b.h * 0.1, b.L.w, b.L.h);
+        const join = b.L ? Math.sign(b.L.dy) : 0;
+        roof(-b.w / 2, -b.h / 2, b.w, b.h, rnd, join);
+        if (b.L) roof(b.L.dx - b.L.w / 2, b.L.dy - b.L.h / 2 - b.h * 0.1, b.L.w, b.L.h, rnd, -join);
         ctx.fill();
         ctx.restore();
       }
@@ -2481,7 +2568,9 @@
       ctx.fillStyle = townColor(h, st);
       ctx.globalAlpha = 0.92;
       ctx.beginPath();
-      for (const r of g.rects) ctx.rect(r[0], r[1], r[2], r[3]);
+      const rnd = MM.rng(MM.hashStr(h.id || 'house') + doc.seed);
+      const joined = h.shape === 'L' || h.shape === 'U';
+      g.rects.forEach((r, i) => roof(r[0], r[1], r[2], r[3], rnd, joined ? (i ? -1 : 1) : 0));
       ctx.fill();
       ctx.restore();
     }
@@ -2490,12 +2579,30 @@
   /* Hex grid in ink. Each edge (or tick) is its own pen stroke: with style.gridHand > 0 the ends wander a little,
      the line bows slightly, the weight varies from stroke to stroke and a faint second pass sits just beside it,
      like a grid ruled by hand with a dip pen. All jitter is seeded by the edge's position, so it is stable. */
-  function drawGrid(ctx, doc) {
+  function drawGrid(ctx, doc, names = []) {
     const st = doc.style, S = doc.hexSize;
     // on a campaign or area map the hexes are only the terrain detail (js/kinds.js)
     if (st.gridMode === 'none' || MM.Kinds.hiddenGrid(doc)) return;
-    const hand = st.gridHand ?? 0, lw = st.gridWidth * S, seed = doc.seed | 0, ts = MM.Hex.texShift(doc);
+    const quiet = st.look === 'watercolour' && st.gridMode === 'ticks';
+    const alpha = st.gridAlpha * (quiet ? 0.75 : 1);
+    const hand = st.gridHand ?? 0, lw = st.gridWidth * S * (quiet ? 0.8 : 1), seed = doc.seed | 0, ts = MM.Hex.texShift(doc);
     ctx.save();
+    // Leave a narrow gap in ticks under the printed names, without covering terrain.
+    if (quiet && names.length) {
+      ctx.beginPath();
+      ctx.rect(0, 0, doc.width, doc.height);
+      for (const l of names) {
+        ctx.save();
+        ctx.translate(l.x, l.y);
+        ctx.rotate((l.rot || 0) * RAD);
+        ctx.font = MM.labelFont(l, st);
+        if ('letterSpacing' in ctx) ctx.letterSpacing = (st.labelSpacing * l.size * 0.1).toFixed(2) + 'px';
+        const w = ctx.measureText(l.text).width * l.condense + l.size * 0.32;
+        ctx.rect(-w / 2, -l.size * 0.52, w, l.size * 1.04);
+        ctx.restore();
+      }
+      ctx.clip('evenodd');
+    }
     ctx.strokeStyle = st.gridColor;
     ctx.lineCap = hand > 0 ? 'round' : 'butt';
     const seen = new Set(), t = st.gridMode === 'lines' ? 1 : st.gridTick;
@@ -2530,10 +2637,10 @@
     }
     for (let i = 0; i < NB; i++) {
       const wf = NB > 1 ? 1 + hand * (i / (NB - 1) - 0.5) * 0.7 : 1;
-      ctx.globalAlpha = st.gridAlpha;
+      ctx.globalAlpha = alpha;
       ctx.lineWidth = lw * wf;
       ctx.stroke(main[i]);
-      if (hand > 0) { ctx.globalAlpha = st.gridAlpha * 0.35 * hand; ctx.lineWidth = lw * wf * 0.55; ctx.stroke(ghost[i]); }
+      if (hand > 0) { ctx.globalAlpha = alpha * 0.35 * hand; ctx.lineWidth = lw * wf * 0.55; ctx.stroke(ghost[i]); }
     }
     ctx.restore();
   }
@@ -2640,16 +2747,39 @@
     ctx.globalAlpha = l.alpha ?? 0.95;
     ctx.textAlign = l.align || 'center';
     ctx.textBaseline = 'middle';
+    if (l.condense < 1) {
+      ctx.scale(l.condense, 1);
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = l.size * 0.038;
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.strokeText(l.text, 0, 0);
+    }
     ctx.fillText(l.text, 0, 0);
     ctx.restore();
   }
 
-  MM.townLabel = function (town, doc) {
-    const st = doc.style;
+  MM.townLabel = function (town, doc, dense) {
+    const st = doc.style, tier = MM.settlementTier(town);
+    const scale = tier === 'city' ? 1.38 : tier === 'town' ? 1.15 : 1;
+    const weight = tier === 'city' ? 700 : tier === 'town' ? Math.max(600, st.labelWeight || 600) : st.labelWeight;
+    const upper = tier === 'city' || st.labelUpper;
+    const size = (town.labelSize ?? st.labelSize) * doc.hexSize * scale, rot = town.labelRot ?? st.labelRot;
+    const watercolour = st.look === 'watercolour';
+    let dy = town.labelDy ?? doc.hexSize * 0.42;
+    // Only the generated village offset follows the roofs. Keep edited offsets absolute.
+    if (watercolour && tier === 'village' && !rot && !town.labelDx && Math.abs(dy - doc.hexSize * 0.46) < 1e-6) {
+      for (const b of MM.townBuildings(town, doc, dense || MM.densePaths(doc)).buildings) {
+        for (const box of buildingBoxes(b)) {
+          const bottom = box.y + (Math.abs(Math.sin(box.ang)) * box.w + Math.abs(Math.cos(box.ang)) * box.h) / 2;
+          dy = Math.max(dy, bottom - town.y + size * 0.68);
+        }
+      }
+      dy = Math.min(dy, doc.height - town.y - size * 0.55);
+    }
     return {
-      text: st.labelUpper ? (town.name || '').toUpperCase() : town.name || '', x: town.x + (town.labelDx ?? 0), y: town.y + (town.labelDy ?? doc.hexSize * 0.42),
-      size: (town.labelSize ?? st.labelSize) * doc.hexSize, rot: town.labelRot ?? st.labelRot,
-      font: st.labelFont, weight: st.labelWeight,
+      text: upper ? (town.name || '').toUpperCase() : town.name || '', x: town.x + (town.labelDx ?? 0), y: town.y + dy,
+      size, rot, condense: watercolour && st.labelFont === 'Zilla Slab' ? 0.83 : 1,
+      font: st.labelFont, weight, tier,
     };
   };
 
@@ -2670,7 +2800,7 @@
       ctx.restore();
     }
     ctx.restore();
-    if (town.name) drawText(ctx, doc.style, MM.townLabel(town, doc));
+    if (town.name) drawText(ctx, doc.style, MM.townLabel(town, doc, dense));
   };
 
   /* A campaign map's points (js/campaign.js): km or step badges half way along the roads, a dot for every point on the
@@ -2720,9 +2850,9 @@
     ctx.restore();
   }
 
-  function drawLabels(ctx, doc) {
+  function drawLabels(ctx, doc, names) {
     const st = doc.style;
-    for (const t of doc.towns) if (t.name) drawText(ctx, st, MM.townLabel(t, doc));
+    for (const name of names) drawText(ctx, st, name);
     for (const l of doc.labels) drawText(ctx, st, l);
   }
 
@@ -2746,18 +2876,55 @@
   }
 
   /* ---------- stage 3 + entry point ---------- */
+  // One tapered fibre per jittered patch of paper. Hash patch coordinates so
+  // changing output resolution never changes the placement or direction.
+  function addFibres(field, W, H, k, seed, ts) {
+    const pitch = 6.5, radius = Math.max(0.7, 0.72 * k);
+    for (let j = Math.floor(-ts.y / pitch) - 1; j <= (H / k - ts.y) / pitch + 1; j++) {
+      for (let i = Math.floor(-ts.x / pitch) - 1; i <= (W / k - ts.x) / pitch + 1; i++) {
+        const rand = n => cellNoise(i, j, seed + n);
+        const cx = ((i + 0.5 + rand(1)) * pitch + ts.x) * k;
+        const cy = ((j + 0.5 + rand(2)) * pitch + ts.y) * k;
+        const angle = rand(3) * 1.35, u = Math.cos(angle), v = Math.sin(angle);
+        const len = (4.1 + 4.4 * rand(4)) * k, amp = rand(5) * 6.8 * Math.min(1, k);
+        const bend = rand(6) * 1.2;
+        const rx = len * u + radius, ry = len * Math.abs(v) + radius;
+        for (let y = Math.max(0, Math.floor(cy - ry)); y < Math.min(H, cy + ry); y++) {
+          for (let x = Math.max(0, Math.floor(cx - rx)); x < Math.min(W, cx + rx); x++) {
+            const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+            const a = (dx * u + dy * v) / len;
+            const b = (dy * u - dx * v) / radius + bend * (a * a - 0.25);
+            field[y * W + x] += amp * Math.max(0, 1 - a * a - b * b);
+          }
+        }
+      }
+    }
+  }
+
   // per-pixel paper grain × vignette multiplier; depends only on size, seed and two style values
   let finishCache = null;
-  function getFinish(W, H, k, seed, grain, vignette, ts) {
-    const key = [W, H, k, seed, grain, vignette, ts.x, ts.y].join(':');
+  function getFinish(W, H, k, seed, grain, vignette, ts, watercolour = false) {
+    const key = [W, H, k, seed, grain, vignette, ts.x, ts.y, watercolour].join(':');
     if (finishCache && finishCache.key === key) return finishCache.mul;
     const gr = getGrain(W, H, k, seed, ts), gs = grain * 0.075, mul = new Float32Array(W * H);
+    // Reuse the finish buffer for finer tooth. Leave terrain noise intact.
+    if (watercolour && grain) {
+      toothField(W, H, k / 1.65, seed + 731, mul);
+      addFibres(mul, W, H, k, seed, ts);
+    }
     for (let y = 0, i = 0; y < H; y++) {
       const dy = (y / H - 0.5) * 2;
       for (let x = 0; x < W; x++, i++) {
         const dx = (x / W - 0.5) * 2;
         const v = Math.max(0, Math.sqrt(dx * dx * 0.85 + dy * dy * 0.85) - 0.5);
-        mul[i] = (1 + gr[i] * gs) * (1 - vignette * v * v * 1.1);
+        if (!watercolour) {
+          mul[i] = (1 + gr[i] * gs) * (1 - vignette * v * v * 1.1);
+          continue;
+        }
+        // Stronger pigment deposits in hollows, softer highlights on ridges.
+        const absorption = 0.48 - 0.16 * Math.tanh(gr[i]);
+        const relief = gr[i] * 0.69 + mul[i] * absorption;
+        mul[i] = (1 + Math.min(1.35, relief) * gs) * (1 - vignette * v * v * 1.1);
       }
     }
     if (W * H <= 16e6) finishCache = { key, mul }; // don't pin a print-size buffer in memory
@@ -2900,16 +3067,17 @@
     drawWorks(ctx, doc, dense);
     drawForts(ctx, doc, dense);
     drawTowns(ctx, doc, dense); tick('towns');
-    drawGrid(ctx, doc);
+    const names = doc.towns.filter(t => t.name).map(t => MM.townLabel(t, doc, dense));
+    drawGrid(ctx, doc, names);
     drawAreas(ctx, doc, dense); tick('areas');
     drawMarkers(ctx, doc);
     drawNetwork(ctx, doc, dense); tick('network');
-    drawLabels(ctx, doc); tick('labels');
+    drawLabels(ctx, doc, names); tick('labels');
     drawSpeckles(ctx, doc); tick('speckles');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     // paper grain + vignette over everything (so ink and roads sit "in" the paper)
-    const mul = getFinish(W, H, k, doc.seed | 0, doc.style.grain, doc.style.vignette, MM.Hex.texShift(doc));
+    const mul = getFinish(W, H, k, doc.seed | 0, doc.style.grain, doc.style.vignette, MM.Hex.texShift(doc), true);
     const id = ctx.getImageData(0, 0, W, H), d = id.data;
     for (let i = 0, p = 0, n = W * H; i < n; i++, p += 4) {
       const m = mul[i];

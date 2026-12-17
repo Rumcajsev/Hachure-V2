@@ -819,7 +819,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     vctx.save();
     vctx.font = MM.labelFont(l, doc.style);
     if ('letterSpacing' in vctx) vctx.letterSpacing = ((l.spacing ?? doc.style.labelSpacing) * l.size * 0.1).toFixed(2) + 'px';
-    const w = vctx.measureText(l.text || ' ').width;
+    const w = vctx.measureText(l.text || ' ').width * (l.condense || 1);
     vctx.restore();
     const align = l.align || 'center';
     const x0 = align === 'left' ? 0 : align === 'right' ? -w : -w / 2;
@@ -875,10 +875,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const dn = MM.densePaths(doc), autos = MM.bridges(Object.assign({}, doc, { crossings: [] }), dn);
       for (const c of [...doc.crossings].reverse()) { const g = MM.crossingPlace(c, doc, dn, autos); if (Math.hypot(g.x - mx, g.y - my) < Sx * 0.2 + tol) return { type: 'crossing', obj: c }; }
     }
-    for (const t of [...doc.towns].reverse()) if (t.name && hitLabel(MM.townLabel(t, doc), mx, my)) return { type: 'townLabel', obj: t };
+    const dense = MM.densePaths(doc);
+    for (const t of [...doc.towns].reverse()) if (t.name && hitLabel(MM.townLabel(t, doc, dense), mx, my)) return { type: 'townLabel', obj: t };
     for (const t of [...doc.towns].reverse()) if (Math.hypot(t.x - mx, t.y - my) < Sx * 0.45) return { type: 'town', obj: t };
     for (const f of [...doc.forts].reverse()) if (Math.hypot(f.x - mx, f.y - my) < (f.size ?? 1) * Sx * 0.8) return { type: 'fort', obj: f };
-    const dense = MM.densePaths(doc);
     for (const [list, type] of [[dense.roads, 'road'], [dense.rivers, 'river']])
       for (const d of list) {
         const n = MM.nearestOnPath(d.pts, mx, my);
@@ -1251,7 +1251,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       else if (hit.type === 'area') drag = null;
       else if (hit.vi !== undefined) drag = { kind: 'vertex', hit };
       else if (o.net) drag = null; // a network road moves with its towns, not on its own
-      else if (hit.type === 'townLabel') drag = { kind: 'move', ox: mx - (o.x + (o.labelDx ?? 0)), oy: my - (o.y + (o.labelDy ?? doc.hexSize * 0.42)), hit };
+      else if (hit.type === 'townLabel') {
+        const label = MM.townLabel(o, doc);
+        drag = { kind: 'move', ox: mx - label.x, oy: my - label.y, hit };
+      }
       else if (isPath(hit.type)) drag = { kind: 'path', lx: mx, ly: my, hit };
       else drag = { kind: 'move', ox: mx - o.x, oy: my - o.y, hit };
       if (!drag) dropSnapshotIfUnchanged(); // selected only: nothing to drag
