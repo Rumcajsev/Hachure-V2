@@ -577,6 +577,43 @@
     return { relief: geo + '#' + elev, stand: geo + '#' + forest, fields: geo + '#' + tilled, water: geo + '#' + wet + '#' + JSON.stringify(doc.rivers) + JSON.stringify(doc.bigRivers || []) + doc.style.riverWidth + '#' + (doc.sea ? doc.sea.key : '') };
   }
 
+  /* ---------- engraved plates and washes kept between renders ----------
+     I.engrave reads the scene (every document field but the labels, markers, areas and campaign network, which are
+     drawn after it), five Imperial style keys and the shared style keys the scene builders read (road and river
+     widths, building scale, ...). The key keeps the whole document minus those overlays and minus the style keys
+     that only the lettering, grid, overlays, paper or press read, so it errs towards re-engraving. One entry each;
+     an evicted entry's canvases are freed. opt.once renders (exports) neither read nor fill these caches. */
+  const ENGRAVE_STYLE = new Set(['impRelief', 'impWoods', 'impWoodStyle', 'impWater', 'impPreset']);
+  const OVERLAY_STYLE = /^(imp|label|title|subFont|grid|marker|net[A-Z]|area[A-Z])/;
+  const OVERLAY_DOC = new Set(['labels', 'markers', 'areas', 'network']);
+  const WASH_STYLE = ['impWash', 'impNeatline', 'impAccent', 'impFieldTint', 'impRoadPlate', 'impRoadTint', 'impRoofTint', 'impShoreTint', 'impWaterPlate', 'impWaterTint', 'impWoodPlate', 'impWoodTint'];
+  function plateKey(doc, Wo, Ho, r, preset) {
+    try {
+      const d = {}, st = {};
+      for (const k in doc) if (!OVERLAY_DOC.has(k) && k !== 'style' && k !== 'sea' && k[0] !== '_') d[k] = doc[k];
+      for (const k in doc.style) if (ENGRAVE_STYLE.has(k) || !OVERLAY_STYLE.test(k)) st[k] = doc.style[k];
+      d.style = st;
+      d.sea = doc.sea ? doc.sea.key || doc.sea : null;
+      return JSON.stringify([Wo, Ho, r, preset, d]);
+    } catch (e) { return null; }
+  }
+  const freeCanvas = (c) => { if (c) c.width = c.height = 0; };
+  const cloneCanvas = (src) => {
+    const c = makeCanvas(src.width, src.height), x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(src, 0, 0);
+    return c;
+  };
+  let plateMemo = null; // { key, plates: [canvas per target], info }
+  let washMemo = null; // { key, mulC, mixC }
+  function storePlates(key, plates, info) {
+    if (plateMemo) for (const c of plateMemo.plates) freeCanvas(c);
+    plateMemo = { key, plates, info };
+  }
+  function storeWashes(key, mulC, mixC) {
+    if (washMemo) { freeCanvas(washMemo.mulC); freeCanvas(washMemo.mixC); }
+    washMemo = { key, mulC, mixC };
+  }
+
   /* ---------- the look ---------- */
   function renderImperial(doc, k, opt = {}) {
     const t0 = performance.now(), st = doc.style, stages = [], tick = (n) => { const now = performance.now(); stages.push([n, Math.round(now - (tick.t || t0))]); tick.t = now; };
@@ -594,14 +631,31 @@
     const fieldFoot = opt.once ? I.fieldFootprint(sc) : cached('fieldHexes', keys.fields, () => I.fieldFootprint(sc));
     tick('fields');
     const kinds = preset === 'chromo' ? ['black', 'sienna', 'blue', 'woods'] : preset === 'tinted' ? ['mono', 'woods'] : ['mono'];
-    const targets = kinds.map((kind) => {
+    const blank = () => kinds.map((kind) => {
       const c = makeCanvas(Wo, Ho), x = c.getContext('2d', { willReadFrequently: true });
       x.fillStyle = PAPER; x.fillRect(0, 0, Wo, Ho);
       x.setTransform(r, 0, 0, r, 0, 0);
       return { ctx: x, kind };
     });
+    const engraveOpts = { RF, wf, mf, standField, fieldFoot, relief: st.impRelief ?? 1, woods: st.impWoods ?? 1, woodStyle: st.impWoodStyle || 'legacy', water: st.impWater ?? 1, tinted: preset === 'tinted' };
+    const pKey = opt.once ? null : plateKey(doc, Wo, Ho, r, preset);
+    let targets, info;
+    if (pKey === null) {
+      // an export (or an uncacheable document): engrave straight onto the plates, as before
+      targets = blank();
+      info = I.engrave(I.plateCtx(targets, 'relief'), sc, engraveOpts);
+    } else {
+      if (!plateMemo || plateMemo.key !== pKey) {
+        // engrave onto the cache's own plates, so a fresh and a cached render start from the same pixels and state
+        const base = blank();
+        const baseInfo = I.engrave(I.plateCtx(base, 'relief'), sc, engraveOpts);
+        storePlates(pKey, base.map((t) => t.ctx.canvas), baseInfo);
+      }
+      targets = blank();
+      targets.forEach((t, i) => { t.ctx.save(); t.ctx.setTransform(1, 0, 0, 1, 0, 0); t.ctx.drawImage(plateMemo.plates[i], 0, 0); t.ctx.restore(); });
+      info = plateMemo.info;
+    }
     const g = I.plateCtx(targets, 'relief');
-    const info = I.engrave(g, sc, { RF, wf, mf, standField, fieldFoot, relief: st.impRelief ?? 1, woods: st.impWoods ?? 1, woodStyle: st.impWoodStyle || 'legacy', water: st.impWater ?? 1, tinted: preset === 'tinted' });
     tick('engrave');
     // the map-unit overlays (Pass 06): the lettering and spot heights are placed first, so the engraved hex grid
     // can leave clean gaps under them; then the grid, markers, area borders, campaign network and the lettering
@@ -610,17 +664,19 @@
     const font = MM.LOOKS.imperial.labelFont(st), sdoc = Object.assign({}, doc, { style: Object.assign({}, st, { labelFont: font, titleFont: font }) });
     const items = labelItems(g, doc, st, sc.dense0, st.impLettering || 'hybrid', sc, info);
     let spots = [];
-    // the printed ink share under a plate-px box (spot heights look for open summits; names for a fuller halo)
+    // the printed ink share under a plate-px box (spot heights look for open summits; names for a fuller halo).
+    // Each non-woods plate is read once per phase (snap = null starts a new one) and sampled from that copy:
+    // the spot heights see the bare engraving, the names see it with the grid, markers, areas and network
+    let snap = null;
     const plateDensity = (x0, y0, w, h) => {
+      if (!snap) snap = targets.filter((t) => t.kind !== 'woods').map((t) => t.ctx.getImageData(0, 0, Wo, Ho).data);
       let s = 0, n = 0;
-      for (const t of targets) {
-        if (t.kind === 'woods') continue;
+      for (const d of snap) {
         const X = Math.max(0, Math.floor(x0 * r)), Y = Math.max(0, Math.floor(y0 * r)), w2 = Math.max(1, Math.min(Wo - X, Math.ceil(w * r))), h2 = Math.max(1, Math.min(Ho - Y, Math.ceil(h * r)));
         if (X >= Wo || Y >= Ho) return 1;
-        const d = t.ctx.getImageData(X, Y, w2, h2).data;
         let ts = 0;
-        for (let i = 0; i < d.length; i += 4) ts += clamp((PAPER_LUM - (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2])) / DEN, 0, 1);
-        s += ts; n = d.length / 4;
+        for (let yy = Y; yy < Y + h2; yy++) for (let i = (yy * Wo + X) * 4, e = i + w2 * 4; i < e; i += 4) ts += clamp((PAPER_LUM - (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2])) / DEN, 0, 1);
+        s += ts; n = w2 * h2;
       }
       return n ? s / n : 1;
     };
@@ -636,24 +692,35 @@
     R.drawMarkers(g, sdoc);
     engravedAreas(g, sdoc, sc.dense0, st.impType || '#1f1d19');
     R.drawNetwork(g, sdoc, sc.dense0, { fill: '#25231e', edge: '#25231e', ink: st.impType || '#1f1d19', badge: PAPER, halo: PAPER, haloAlpha: 0.92, text: null });
+    snap = null;
     drawLetters(g, items, st, (x, y, w, h) => plateDensity(x * sc.f, y * sc.f, w * sc.f, h * sc.f));
     g.setTransform(r, 0, 0, r, 0, 0);
     if (spots.length) drawSpots(g, spots, st);
     if (st.impNeatline) neatline(g, sc.W, sc.H);
+    snap = null;
     tick('lettering');
     // the press
     const out = makeCanvas(Wo, Ho);
     const P = paper(Wo, Ho, r, { tooth: st.impTooth ?? 1, patina: st.impPatina ?? 1, seed: (doc.seed | 0) + 1815, stock: st.impPaper || '#f2ebdc' });
     tick('paper');
     const read = (t) => t.ctx.getImageData(0, 0, Wo, Ho).data;
-    let plates, mulC = null, mixC = null;
+    let plates, mulC = null, mixC = null, ownMul = true, ownMix = true;
     if (preset === 'bw') plates = [{ data: read(targets[0]), ink: hex(st.impInk), thin: hex(st.impInkThin) }];
     else {
-      const woodsT = targets.find((t) => t.kind === 'woods');
-      const woodsInk = trackOnGrid(read(woodsT), Wo, Ho, r, wf.G);
       const k2 = preset === 'tinted' ? st.impWash ?? 1 : 1;
-      ({ mulC, mixC } = washes(sc, info, st, preset, woodsInk, Wo, Ho, r, k2));
+      // the washes follow the engraving (the woods plate takes no lettering) and their own colour keys
+      const wKey = pKey === null ? null : pKey + '#' + JSON.stringify(WASH_STYLE.map((n) => st[n]));
+      if (wKey !== null && washMemo && washMemo.key === wKey) ({ mulC, mixC } = washMemo);
+      else {
+        const woodsT = targets.find((t) => t.kind === 'woods');
+        const woodsInk = trackOnGrid(read(woodsT), Wo, Ho, r, wf.G);
+        ({ mulC, mixC } = washes(sc, info, st, preset, woodsInk, Wo, Ho, r, k2));
+        if (wKey !== null) storeWashes(wKey, mulC, mixC);
+      }
+      if (wKey !== null) { ownMul = ownMix = false; }
       if (MM.Kinds.of(doc) === 'area') {
+        // the ribbons go on a copy, so the cached wash stays clean
+        if (!ownMul) { mulC = cloneCanvas(mulC); ownMul = true; }
         const x = mulC.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0);
         areaRibbons(x, doc, preset === 'tinted' ? st.impRoofTint : st.impRoadPlate, 0.22, sc.dense0);
       }
@@ -671,8 +738,8 @@
     tick('read');
     press(out, P, plates, mulC, mixC, { bite: st.impBite ?? 1 }, r);
     for (const t of targets) t.ctx.canvas.width = t.ctx.canvas.height = 0;
-    if (mulC) mulC.width = mulC.height = 0;
-    if (mixC) mixC.width = mixC.height = 0;
+    if (mulC && ownMul) freeCanvas(mulC);
+    if (mixC && ownMix) freeCanvas(mixC);
     tick('press');
     out.stats = { mode: 'imperial', terrain: 0, total: performance.now() - t0, stages };
     return out;

@@ -1,34 +1,70 @@
-# Inspector settings
+# Inspector settings components
 
-Choose a control by what the user needs to do. The helpers below live in js/app.js unless marked otherwise. This is an inventory and migration guide. Only the colour strip is shared across modules today among the picker helpers listed here.
+Every setting in the side panel is built from the components in `js/ui.js` (`MM.ui`), styled by `css/ui.css`. New tools, panels and settings use them too. Don't hand-build inputs, selects, checkboxes or sliders, and don't add per-panel sizes for controls. `node tools/check-ui.js` (part of `node tools/check.js`) fails when a panel does.
 
-| User task | Control | Current implementation or next step |
+`experiments/settings-components.html` shows every control working together on a small map.
+
+## Pick the control by what the user does
+
+| The user wants to… | Component | Examples |
 | --- | --- | --- |
-| Find related settings | Section with heading and optional divider | Standardise the markup used by layoutCard |
-| Identify a setting | Labelled row | Reuse row, which links a single field to its label |
-| Turn one option on or off | Checkbox | Wrap the native checkbox and row together |
-| Choose among a few visual options | Segmented buttons | Reuse segmentRow for border, shape and hex edges |
-| Choose from a longer list | Select | Reuse control with a select spec, preserving numeric values when needed |
-| Pick a colour | Swatches and custom picker | Use MM.colourStrip from js/colours.js with a stable memory key |
-| Enter a measurement | Number field with unit | Generalise mmInput for other units |
-| Adjust a value visually | Slider with readout or editable number | Reuse control for ranges. Extract the linked width fields for precise input |
-| Return to a baseline | Reset to default | Share defaultSlider behaviour where a default exists |
-| Name or describe something | Text field or multiline input | Standardise commit and cancellation for text edits |
-| Run a command or activate a tool | Button or pressed tool button | Keep commands separate from saved values. Label space uses segmentRow actions |
-| Understand a restriction | Hint or validation message | Associate the message with its field and explain how to fix invalid input |
+| Group related settings | `MM.ui.section(title)` or an `<h3>` in a `section` | Paper & grid, Layout, Border |
+| Name a setting | `MM.ui.row(label, control, opts)` | Every setting |
+| Turn one option on or off | `MM.ui.toggle(checked, onChange)` | Snap to hexes, Centre on sheet |
+| Choose among 2–4 options, all visible | `MM.ui.segments(selected, choices, opts)` | Border style, Hex edges, Tier, Orientation |
+| Pick one preset from a longer list that wraps | `MM.ui.chips(selected, choices, opts)` | River size, Terrain, Look, Season |
+| Choose from a long list | `MM.ui.select(value, options, onChange)` | Paper size, Font |
+| Set an exact number | `MM.ui.stepper(value, opts)` | Margin, border width, hex size, sides, counts, angles |
+| Adjust a value by eye | `MM.ui.slider(value, opts)` | Opacity, strength, spread, contrast, cover |
+| Pick a colour | `MM.ui.colour(key, value, commit, opts)` (js/colours.js) | Ink, background, border colour |
+| Name or describe something | `MM.ui.text(value, opts)` | Town name, symbol text |
+| Run a command, or switch a tool on | `MM.ui.button(label, onClick, opts)`, `MM.ui.buttons(...)` | Make areas, Remove, Fit hex |
+| Explain a setting or a problem | `MM.ui.hint(text, { tone })`, or `row(..., { hint })` | Map area size, invalid input |
 
-## Adding a setting
+### Stepper or slider?
 
-For a simple property, start with row and control. For visual choices, supply a selected value and a list of values, accessible names and trusted SVG paths. The panel owns document changes, redraws and undo.
+Ask whether anyone would type a specific number for the setting.
+
+- **Yes: use a stepper.** `[ −  12 mm  + ]`. Sizes in mm, counts, sides, metres, angles. Type a value, then Enter or leave the field to commit; Escape restores the value. − and + step, and holding repeats. Shift gives ten steps, and so do PageUp and PageDown in the field. Steps settle briefly before they commit, so a run of clicks is one change, and the app merges repeated changes to one setting into a single undo step. Angles step in 15° and accept any typed whole degree.
+- **No, it's judged by eye: use a slider.** Label, track, read-only value and, with a default, a reset button, all on one row. Give a `def` and the default is marked on the track. When the default lies strictly inside the range it sits in the middle of the track, with a small detent. The value commits when the thumb is released; arrow keys step by value, and Escape restores.
+- **Never both for one setting.** Don't put a slider next to a number box, and don't stretch a slider across the full panel width.
+
+### Segments, chips or select?
+
+- **2–4 short choices: segments.** Every option is visible, and the arrow keys move between them. `control()` in app.js turns a `select` spec with up to 3 short options into segments automatically. Pass `ui: 'select'` to keep a dropdown.
+- **A wrapping list of presets: chips.** Chips can show a colour swatch, and `multi: true` lets several be on at once. A list of commands, such as areas to jump to, is buttons in a `.chips` box, not chips.
+- **A long list: select.**
+
+## How components behave
+
+- **Commits.** Components only report values. `onCommit(value)` runs when the user settles on a value, and the panel does the undo snapshot, the save and the redraw. A component never commits the value it was built with, so clicking the selected option adds no undo step.
+- **Previews.** `onInput` (stepper, slider, text) and `onPreview` / `onCancel` (segments) are for a temporary look that leaves the saved map untouched, like the border width and the Layout segments.
+- **Labels.** `row()` links its label to a single field. A row with several controls becomes a named group, and a toggle row is one big label. Steppers and sliders take their accessible names from the row, so don't pass `label` when they are in a row.
+- **Layout.** Every row has a label column and a 196 px control column, and every control is 32 px tall. Use `{ stack: true }` when the control needs the full width: long segment lists, wrapping chips, text areas. Hide a setting that doesn't apply instead of disabling it, as width and colour are hidden when the border is off.
+- **Keyboard.** All of these use native controls, so Tab reaches each one. Arrow keys move inside segment groups and chips.
+
+## In app.js
+
+For a setting bound to an object property, `control(obj, key, spec, onChange)` picks the component and handles undo:
 
 ```js
-box.append(segmentRow('Shape', shape, choices, {
-  commit: value => layoutEdit(layout => { layout.border.shape = value; }),
-}));
+box.append(row('Opacity', control(t, 'opacity', { type: 'range', min: 0.05, max: 1, step: 0.01 }, upd)));         // slider
+box.append(row('Sides', control(o, 'sides', { type: 'range', ui: 'stepper', min: 3, max: 8, step: 1 }, upd)));      // stepper
+box.append(row('Rotation', control(o, 'rot', ROTATION, upd)));                                                       // 15° stepper
+box.append(row('Canal', control(o, 'canal', { type: 'check' }, upd)));                                               // toggle
+box.append(row('Orientation', control(doc, 'orient', { type: 'select', options: [['pointy', 'Pointy top'], ['flat', 'Flat top']] }, upd))); // segments
 ```
 
-For hover previews provide preview(owner, value), cancel(owner) and beforeCommit to clear the temporary preview. A preview must leave the saved document untouched. Clicking the selected value should add no undo entry. A committed change should undo in one step.
+`mmStepper(value, { min, max, step }, apply)` is a stepper for sizes on the sheet in mm. For anything else, call the component and commit in the callback:
 
-## Next migration
+```js
+box.append(row('Snap to hex corners', MM.ui.toggle(S.snapRiver, (on) => (S.snapRiver = on))));
+box.append(row('Tier', MM.ui.segments(tier, [['village', 'Village'], ['town', 'Town'], ['city', 'City']], { onPick: setTier })));
+box.append(row('Cover', MM.ui.slider(cover, { min: 0, max: 100, step: 1, format: (v) => v + '%', onCommit: setCover })));
+```
 
-Extract the border width slider and number field together. Check typing, dragging, cancellation, keyboard changes and undo. Keep min, step and units in one place. Then move helpers used by multiple panels into a shared module, starting with rows and numeric inputs. Keep conditional visibility in the panel, such as hiding width and colour when the border is off.
+The World, Network and Coast panels get `row` from app.js and call `MM.ui` directly.
+
+## Adding a component
+
+If no component fits, add one to `js/ui.js` and `css/ui.css`. Add a row to the table above and an example to the prototype page, and list it in `tools/check-ui.js`. Don't build a one-off control inside a panel.

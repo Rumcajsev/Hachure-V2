@@ -12,6 +12,7 @@ for (const dir of ['js', 'tools']) for (const f of fs.readdirSync(path.join(root
   if (f.endsWith('.js')) run('--check', dir + '/' + f);
 }
 run('tools/check-editor.js');
+run('tools/check-ui.js');
 if (!process.argv.includes('--browser-only')) {
   run('tools/check-layout.js');
   run('tools/check-areas.js');
@@ -29,7 +30,7 @@ const server = http.createServer((req, res) => {
     server.close();
     return;
   }
-  if (!/^(index\.html|tools\/check-browser\.html|js\/[\w-]+\.js|assets\/[\w-]+\.jpg|css\/app\.css)$/.test(file)) {
+  if (!/^(index\.html|tools\/check-browser\.html|js\/[\w-]+\.js|assets\/[\w-]+\.jpg|css\/(app|ui)\.css)$/.test(file)) {
     res.writeHead(404).end();
     return;
   }

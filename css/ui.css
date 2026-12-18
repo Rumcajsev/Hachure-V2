@@ -1,0 +1,153 @@
+/* Inspector settings components (js/ui.js). One control height, one label column, one spacing scale.
+   Everything in the side panel is laid out by these rules; panels add no sizes of their own for controls. */
+:root {
+  --ui-h: 32px;          /* every control: fields, steppers, segments, selects, buttons */
+  --ui-r: 7px;           /* outer radius */
+  --ui-r-in: 5px;        /* swatches and inner buttons */
+  --ui-ctl: 196px;       /* the right-hand control column */
+  --ui-field: #1b1a18;
+  --ui-well: #191917;
+  --ui-line: #3b3934;
+  --ui-line2: #4c4941;
+  --ui-label: #d2ccbd;
+  --ui-error: #ef9986;
+  --ui-warn: #f0c36a;
+}
+
+/* Sections and headings: sentence case, readable size, divider between sections */
+:is(#panel, #extendForm) section, :is(#panel, #extendForm) .ui-section { padding: 14px 14px 16px; border-bottom: 1px solid var(--line); }
+:is(#panel, #extendForm) h3 { margin: 0 0 10px; font-size: 13.5px; line-height: 20px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
+:is(#panel, #extendForm) h4 { margin: 14px 0 6px; font-size: 12.5px; font-weight: 600; color: var(--ui-label); }
+.ui-sectionHead, :is(#panel, #extendForm) .stylehead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.ui-sectionHead h3, :is(#panel, #extendForm) .stylehead h3 { margin: 0 !important; }
+:is(#panel, #extendForm) details.acc > summary { padding: 11px 14px; font-size: 13.5px; font-weight: 600; min-height: 42px; align-items: center; }
+:is(#panel, #extendForm) .accbody { padding: 2px 14px 14px; }
+
+/* Rows: label column + fixed control column; stacked rows put the control under the label */
+:is(#panel, #extendForm) .row { display: grid; grid-template-columns: minmax(0, 1fr) var(--ui-ctl); align-items: center; column-gap: 10px; min-height: var(--ui-h); margin: 8px 0; }
+:is(#panel, #extendForm) .row > .lbl { font-size: 13px; color: var(--ui-label); min-width: 0; overflow-wrap: anywhere; line-height: 1.3; cursor: default; }
+:is(#panel, #extendForm) .row > label.lbl { cursor: pointer; }
+:is(#panel, #extendForm) .row > .ctl { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+:is(#panel, #extendForm) .row > .ctl > :is(.ui-stepper, .ui-slider, .ui-seg, .ui-select, .ui-text, .colourStrip, select, input[type=text]) { flex: 1 1 auto; min-width: 0; width: 100%; }
+:is(#panel, #extendForm) .row.stack { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+:is(#panel, #extendForm) .row.stack > .ctl { justify-content: stretch; }
+:is(#panel, #extendForm) .rowHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
+:is(#panel, #extendForm) .rowHead > .lbl { font-size: 13px; color: var(--ui-label); }
+:is(#panel, #extendForm) .row:has(:is(input, select, textarea):disabled:not(.ui-reset)) > .lbl { color: var(--muted); }
+:is(#panel, #extendForm) .rowWithHint > .row { margin-bottom: 2px; }
+:is(#panel, #extendForm) .rowWithHint > .help { margin: 0 0 8px; }
+
+/* Fields share height, radius and border */
+:is(#panel, #extendForm) :is(select, input[type=text], input[type=number], input[type=search], textarea) { height: var(--ui-h); padding: 0 9px; background: var(--ui-field); border: 1px solid var(--ui-line); border-radius: var(--ui-r); font-size: 13px; }
+:is(#panel, #extendForm) textarea { height: auto; min-height: 64px; padding: 7px 9px; line-height: 1.45; resize: vertical; }
+:is(#panel, #extendForm) select { appearance: none; -webkit-appearance: none; padding-right: 26px; cursor: pointer; text-overflow: ellipsis; color-scheme: dark;
+  background: var(--ui-field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5' fill='none' stroke='%239d978a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center / 10px 7px; }
+:is(#panel, #extendForm) :is(select, input[type=text], textarea):hover:enabled { border-color: var(--ui-line2); }
+:is(#panel, #extendForm) :is(select, input[type=text], textarea):focus { border-color: var(--accent); outline: none; }
+:is(#panel, #extendForm) :is(select, input, textarea):disabled { opacity: .55; cursor: default; }
+
+/* Buttons */
+:is(#panel, #extendForm) button { min-height: 28px; border-radius: var(--ui-r-in); }
+.ui-btn, :is(#panel, #extendForm) .ui-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--ui-h); padding: 0 12px; border-radius: var(--ui-r); white-space: nowrap; }
+:is(#panel, #extendForm) .ui-btn.small, .ui-btn.small { height: 28px; padding: 0 9px; font-size: 12.5px; }
+.ui-btn svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ui-btn.primary { background: var(--accent); color: #1d1c1a; border-color: var(--accent); font-weight: 600; }
+.ui-btn.primary:hover:enabled { background: #d8b86c; border-color: #d8b86c; }
+.ui-btn.danger { color: #f0a69d; }
+.ui-btn[aria-pressed=true] { background: var(--accent); color: #1d1c1a; border-color: var(--accent); font-weight: 600; }
+.ui-btn:disabled { opacity: .45; cursor: default; }
+.ui-buttons, :is(#panel, #extendForm) .btnrow { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.ui-buttons > .ui-btn:not(.small) { flex: 1 1 0; min-width: max-content; }
+:is(#panel, #extendForm) .btnrow > button { min-height: var(--ui-h); padding: 0 12px; border-radius: var(--ui-r); }
+
+/* Toggle switch on a real checkbox; the whole row is its label */
+:is(#panel, #extendForm) label.row.check { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; margin-inline: -6px; padding: 0 6px; border-radius: var(--ui-r); }
+:is(#panel, #extendForm) label.row.check:hover { background: #ffffff08; }
+.ui-switch { appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 36px; height: 20px; margin: 0; border-radius: 10px;
+  background: #3a3833; border: 1px solid #55514a; cursor: pointer; transition: background .15s, border-color .15s; }
+.ui-switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #d3ccbd; box-shadow: 0 1px 2px #0007; transition: transform .15s; }
+.ui-switch:checked { background: var(--accent); border-color: var(--accent); }
+.ui-switch:checked::before { transform: translateX(16px); background: #1d1c1a; }
+.ui-switch:disabled { opacity: .45; cursor: default; }
+label.check:hover .ui-switch:not(:checked):enabled { border-color: #6a655b; }
+
+/* Segmented buttons */
+.ui-seg { display: flex; height: var(--ui-h); padding: 2px; background: var(--ui-well); border: 1px solid #44433e; border-radius: var(--ui-r); }
+:is(#panel, #extendForm) .ui-seg button, .ui-seg button { flex: 1 1 0; min-width: 0; min-height: 0; height: 100%; position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 4px;
+  border: 0; border-radius: var(--ui-r-in); background: transparent; color: #c5c2ba; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.ui-seg button + button::before { content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 1px; background: #464540; }
+.ui-seg button[aria-pressed=true]::before, .ui-seg button[aria-pressed=true] + button::before { display: none; }
+.ui-seg button:hover:enabled { background: #383734; color: white; }
+.ui-seg button[aria-pressed=true] { background: #595854; color: white; box-shadow: inset 0 1px 0 #ffffff25, 0 1px 3px #0006; }
+.ui-seg button span { overflow: hidden; text-overflow: ellipsis; }
+.ui-seg svg { width: 18px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.ui-seg.iconOnly svg { width: 30px; height: 20px; stroke-width: 1.65; }
+
+/* Chips: presets that wrap */
+:is(#panel, #extendForm) .chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; }
+:is(#panel, #extendForm) .row > .ctl > .chips { justify-content: flex-end; }
+:is(#panel, #extendForm) .row.stack > .ctl > .chips { justify-content: flex-start; }
+:is(#panel, #extendForm) .chips button, :is(#panel, #extendForm) .chips .ui-btn { height: auto; min-height: 28px; padding: 0 10px; border-radius: 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; }
+:is(#panel, #extendForm) .chips button[aria-pressed=true], :is(#panel, #extendForm) .chips button.active { background: var(--accent); color: #1d1c1a; border-color: var(--accent); font-weight: 600; }
+:is(#panel, #extendForm) .chips button .sw { width: 11px; height: 11px; margin: 0; border-radius: 3px; border: 1px solid rgba(0,0,0,.3); flex: none; }
+
+/* Stepper [ −  12 mm  + ]: no native spinners */
+.ui-stepper { display: flex; align-items: stretch; height: var(--ui-h); background: var(--ui-field); border: 1px solid var(--ui-line); border-radius: var(--ui-r); }
+.ui-stepper:hover { border-color: var(--ui-line2); }
+.ui-stepper:focus-within { border-color: var(--accent); }
+.ui-stepper.invalid { border-color: var(--ui-error); }
+.ui-stepper.disabled { opacity: .55; }
+:is(#panel, #extendForm) .ui-stepBtn, .ui-stepBtn { flex: 0 0 32px; width: 32px; min-height: 0; height: 100%; padding: 0; display: grid; place-items: center; border: 0; border-radius: calc(var(--ui-r) - 1px); background: transparent; color: var(--text); }
+.ui-stepBtn:hover:enabled { background: #ffffff12; }
+.ui-stepBtn:active:enabled { background: #ffffff20; }
+.ui-stepBtn:disabled { opacity: .3; cursor: default; }
+.ui-stepBtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.ui-stepField { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 0 4px; border-inline: 1px solid var(--ui-line); cursor: text; }
+:is(#panel, #extendForm) .ui-stepField input, .ui-stepField input { flex: 1 1 0; min-width: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; text-align: right; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ui-stepField input:focus { outline: none; }
+.ui-stepField abbr { flex: 1 1 0; color: var(--muted); font-size: 12px; text-decoration: none; white-space: nowrap; }
+
+/* Slider: track, read-only value, optional reset; the default is marked on centred tracks */
+.ui-slider { position: relative; display: flex; align-items: center; gap: 6px; height: var(--ui-h); }
+.ui-slider.centred::before { content: ''; position: absolute; left: calc(8px + (100% - var(--rest) - 16px) / 2); top: 9px; bottom: 9px; width: 2px; margin-left: -1px; border-radius: 1px; background: #807a6d; pointer-events: none; }
+.ui-slider.hasReset { --rest: 86px; }
+.ui-slider:not(.hasReset) { --rest: 52px; }
+.ui-range { --a: 0; --b: 0; --track: #46433c; --fill: var(--accent);
+  appearance: none; -webkit-appearance: none; flex: 1 1 auto; min-width: 0; width: auto !important; height: var(--ui-h); margin: 0; padding: 0; background: transparent; cursor: pointer; }
+.ui-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--track) calc(8px + var(--a) * (100% - 16px)), var(--fill) 0 calc(8px + var(--b) * (100% - 16px)), var(--track) 0); }
+.ui-range::-moz-range-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--track) calc(8px + var(--a) * (100% - 16px)), var(--fill) 0 calc(8px + var(--b) * (100% - 16px)), var(--track) 0); }
+.ui-range::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #efe7d4; border: 2px solid var(--accent); box-shadow: 0 1px 3px #0009; }
+.ui-range::-moz-range-thumb { box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; background: #efe7d4; border: 2px solid var(--accent); box-shadow: 0 1px 3px #0009; }
+.ui-range:hover::-webkit-slider-thumb { transform: scale(1.12); }
+.ui-range:focus-visible { outline: none; }
+.ui-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px #e6c98299, 0 1px 3px #0009; }
+.ui-range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px #e6c98299; }
+.ui-range:disabled { opacity: .45; cursor: default; }
+.ui-readout { flex: 0 0 46px; text-align: right; color: var(--muted); font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; user-select: none; }
+.ui-readout.changed { color: var(--accent); }
+:is(#panel, #extendForm) .ui-reset, .ui-reset { flex: 0 0 28px; width: 28px; height: 28px; min-height: 0; padding: 0; display: grid; place-items: center; color: var(--accent); background: transparent; border: 1px solid var(--ui-line); border-radius: var(--ui-r-in); }
+.ui-reset:hover:enabled { background: #36342f; border-color: #5a564d; }
+.ui-reset:disabled { color: var(--muted); opacity: .35; cursor: default; }
+.ui-reset svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Hints and validation */
+:is(#panel, #extendForm) .help { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 6px 0 0; }
+:is(#panel, #extendForm) .help.warn { color: var(--ui-warn); }
+:is(#panel, #extendForm) .help.error { color: var(--ui-error); }
+
+/* Colour strip (js/colours.js): swatches as tall as the other controls */
+:is(#panel, #extendForm) .colourStrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.3fr); gap: 4px; padding: 0; }
+:is(#panel, #extendForm) .colourStrip > button { width: auto; height: var(--ui-h); min-height: 0; padding: 0; border: 1px solid #ffffff2e; border-radius: var(--ui-r-in); }
+:is(#panel, #extendForm) .colourStrip > button.customColour { width: auto; }
+:is(#panel, #extendForm) .row:has(.colourStrip) > .lbl { flex: none; }
+
+/* swatch groups inside chips (seasons, palettes) */
+.sws { display: inline-flex; gap: 1px; }
+:is(#panel, #extendForm) .chips .sws .sw { width: 10px; height: 11px; border-radius: 2px; }
+.ui-buttons.compact > .ui-btn { flex: none; }
+/* glyph segments (annotation shapes) */
+.ui-seg.glyphs .glyph { font: 16px/1 system-ui, sans-serif; }
+/* World tab layer rows: eye button, name, opacity slider */
+:is(#panel, #extendForm) .row.layer { grid-template-columns: auto minmax(0, 1fr) var(--ui-ctl); column-gap: 6px; }

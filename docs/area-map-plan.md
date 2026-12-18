@@ -69,6 +69,35 @@ The work is done on a raster of about 1 mm cells over the sheet:
    area numbers.
 7. Drag a corner, merge two areas, undo, save and load.
 
+## Terrain presets by area (`js/area-terrain.js`, checked by `tools/check-area-terrain.js`)
+
+The first step towards "Paint an area" and "Random maps": pick areas (Shift-click for several), give them a preset
+(forest, farmland, marsh, open) and a cover, and the hidden hexes are painted. Stored as
+`doc.areas.terrain = { v: 1, seed, next, org, by: { [areaId]: { p, c, s? } }, gen: { [hexKey]: t } }`.
+
+* **Noise**: one Perlin fbm field per terrain over the whole sheet (in mm, gently warped, ranked so its values are
+  spread evenly 0–1; wavelength 0.6 × *Smallest*). The same field runs on both sides of a border, so patches carry on
+  across it. `org` anchors it, and moves with Extend map.
+* **Thresholds**: a hex takes the first terrain (marsh, forest, field) whose noise is under its threshold. An area's
+  threshold is the quantile of its own noise that gives the share asked for (after hand painting and the terrains
+  before), so it depends only on that area. Each hex blends the thresholds (and, for rerolled areas, the noise
+  fields) of the areas with presets within 16 mm, so the shares fade over a border rather than stop at it. The area's
+  own threshold is nudged for a few rounds to make up for the blending; its neighbours blend in their first,
+  un-nudged thresholds, so a change reaches no further than the neighbours.
+* **Cleanup**: patches and holes under 9 mm across (whole components, across borders) go once at the end.
+* **Ownership**: `gen` is what was written per hex. A hex may change only if it is blank and was never written, or
+  still holds what was written; anything else is hand painting and is kept (and counted in its area's share).
+  Terrain written in an area that loses its preset is taken away again.
+
+Limitations of this first version:
+
+* A patch stops hard at the border of an area with no preset (those are never painted).
+* Painting runs on the main thread (about 0.1–0.2 s on an A3 sheet with 4 mm hexes; larger, finer sheets take longer).
+* Moving corners, merging and *Make areas again* do not repaint; the next preset change does. A hex cleared by hand
+  over painted terrain stays cleared until it is painted by hand again.
+* The cover is a share of the area's land hexes, so very small areas (a few dozen hexes) come out less exactly.
+* No presets for hills (levels) or villages yet.
+
 ## Later, one at a time
 
 1. Size overlay: each area's clear space, red where too small.

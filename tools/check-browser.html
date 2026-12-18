@@ -5,7 +5,7 @@
 <iframe title="Test editor" width="1000" height="700"></iframe>
 <script>
 const frame = document.querySelector('iframe');
-const log = msg => { document.querySelector('pre').textContent += msg + '\n'; console.log(msg); };
+const log = msg => document.querySelector('pre').textContent += msg + '\n';
 const check = (ok, name) => { if (!ok) throw Error(name); log('PASS ' + name); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test) {
@@ -671,6 +671,64 @@ async function run() {
     await until(() => !app().doc.coast);
     key('z');
     await until(() => app().doc.coast);
+    // Editing the shore by hand: its own mode (Edit tab), a drag is one undo step, the card says it was edited and asks
+    // before a read replaces it
+    {
+      const Ed = api.Coast.Edit, esc = () => w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      check(btn('Edit the shore on the map') && !app().S.sel, 'The Shorelines card offers to edit the shore on the map');
+      btn('Edit the shore on the map').click();
+      await until(() => app().S.sel?.type === 'coast');
+      check(!$('#selection').hidden && $('#selection').textContent.includes('Shoreline') && btn('Done editing'), 'Editing the shore: the Edit tab shows the Shoreline panel, the card a Done button');
+      const d = app().doc, c = d.coast, id0 = c.id;
+      let ri = -1, vi = -1;
+      c.rings.forEach((R, r) => { if (ri < 0) { const k = R.findIndex(p => p[0] > 200 && p[1] > 200 && p[0] < d.width - 200 && p[1] < d.height - 200); if (k >= 0) { ri = r; vi = k; } } });
+      const V = app().S.view, rect = $('#view').getBoundingClientRect(), hit = Ed.vertexAt(d, c, c.rings[ri][vi][0], c.rings[ri][vi][1], 9 / V.z);
+      ri = hit.ri; vi = hit.vi; // the point the editor picks there (rings can share a corner)
+      const p0 = c.rings[ri][vi].slice();
+      const at = (x, y) => ({ clientX: rect.left + (x - V.x) * V.z, clientY: rect.top + (y - V.y) * V.z });
+      // (mouse positions are whole pixels: the move is 30 by 18 pixels, whatever the zoom)
+      const s0 = at(p0[0], p0[1]), sx = Math.round(s0.clientX), sy = Math.round(s0.clientY);
+      $('#view').dispatchEvent(new w.MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true, clientX: sx, clientY: sy }));
+      w.dispatchEvent(new w.MouseEvent('mousemove', { clientX: sx + 15, clientY: sy + 9 }));
+      w.dispatchEvent(new w.MouseEvent('mousemove', { clientX: sx + 30, clientY: sy + 18 }));
+      w.dispatchEvent(new w.MouseEvent('mouseup'));
+      const q = app().doc.coast.rings[ri][vi], ex = V.x + (sx + 30 - rect.left) / V.z, ey = V.y + (sy + 18 - rect.top) / V.z;
+      check(app().doc.coast.edited && app().doc.coast.id !== id0 && Math.abs(q[0] - ex) < 0.2 && Math.abs(q[1] - ey) < 0.2, 'Dragging a shore point moves it and marks the shore edited');
+      await until(() => $('#geoForm').textContent.includes('Edited by hand'));
+      check(btn('Replace the edited shore'), 'The card says the shore was edited by hand, and applying the read would replace it');
+      key('z');
+      await until(() => !app().doc.coast.edited);
+      check(app().S.sel?.type === 'coast' && JSON.stringify(app().doc.coast.rings[ri][vi]) === JSON.stringify(p0), 'Undo takes the drag back in one step, still editing the shore');
+      key('y');
+      await until(() => app().doc.coast.edited);
+      // a locked point past the map's edge does not move
+      const lr = app().doc.coast.rings.findIndex(R => R.some(p => Ed.locked(app().doc, p))), R = app().doc.coast.rings[lr], li = R.findIndex(p => Ed.locked(app().doc, p)), L0 = R[li].slice();
+      $('#view').dispatchEvent(new w.MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true, ...at(L0[0], L0[1]) }));
+      w.dispatchEvent(new w.MouseEvent('mousemove', at(app().doc.width / 2, app().doc.height / 2)));
+      w.dispatchEvent(new w.MouseEvent('mouseup'));
+      check(JSON.stringify(app().doc.coast.rings[lr][li]) === JSON.stringify(L0), 'A point past the map\'s edge is locked');
+      esc(); esc();
+      await until(() => app().S.sel?.type !== 'coast');
+      check(btn('Edit the shore on the map'), 'Esc leaves shoreline editing');
+      // a normal click on the shore no longer moves it
+      const before = JSON.stringify(app().doc.coast.rings), q1 = app().doc.coast.rings[ri][vi];
+      $('#view').dispatchEvent(new w.MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true, ...at(q1[0], q1[1]) }));
+      w.dispatchEvent(new w.MouseEvent('mousemove', at(q1[0] + 20, q1[1] + 20)));
+      w.dispatchEvent(new w.MouseEvent('mouseup'));
+      check(JSON.stringify(app().doc.coast.rings) === before, 'Outside shoreline editing a drag never moves the shore');
+      const wasConfirm = w.confirm;
+      w.confirm = () => false;
+      btn('Replace the edited shore').click();
+      check(app().doc.coast.edited, 'Applying a read over the edited shore asks first, and No keeps the edits');
+      w.confirm = () => true;
+      btn('Replace the edited shore').click();
+      await until(() => !app().doc.coast.edited);
+      key('z');
+      await until(() => app().doc.coast.edited);
+      check(JSON.stringify(app().doc.coast.rings) === before, 'Undo brings the edits back after a replace');
+      w.confirm = wasConfirm;
+      app().S.sel = null; app().buildSelection();
+    }
     card.closest('details').open = false;
   }
   // A real-world map with only shorelines: no roads or rivers needed; guided chosen in New map

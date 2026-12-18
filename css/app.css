@@ -23,7 +23,7 @@ input[type=number] { width: 72px; }
 input[type=range] { width: 120px; accent-color: var(--accent); }
 
 /* The map fills the window; the tools (left) and the side panel (right) float over it. */
-#app { position: relative; height: 100vh; --gap: 12px; --panelW: 310px; --barHeight: 40px; --panelSpace: calc(var(--panelW) + var(--gap)); }
+#app { position: relative; height: 100vh; --gap: 12px; --panelW: 344px; --barHeight: 40px; --panelSpace: calc(var(--panelW) + var(--gap)); }
 .float { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.45); }
 #leftbar { position: absolute; left: var(--gap); top: var(--gap); bottom: var(--gap); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; z-index: 5; }
 #leftbar > * { pointer-events: auto; }
@@ -127,12 +127,9 @@ button.open { border-color: #5a564d; background: #36342f; }
 #tabs button:hover { color: var(--text); }
 #tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
 #panel .tab { flex: 0 1 auto; overflow-y: auto; overflow-x: hidden; min-height: 0; scrollbar-gutter: stable; }
-#panel input[type=range] { width: 104px; }
-#panel .centred-slider { background: linear-gradient(var(--accent), var(--accent)) center / 1px 100% no-repeat; }
 #panel .tab[hidden] { display: none; }
 #panel section { border-bottom: 1px solid var(--line); padding: 10px 12px; }
 #panel section[hidden] { display: none; }
-#panel h3 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); font-weight: 600; }
 #editEmpty { padding: 14px 12px; margin: 0; }
 #toolWorld > h3 { margin-bottom: 6px; }
 #toolWorld .btnrow { margin-top: 6px; }
@@ -150,9 +147,6 @@ details.acc[open] > summary { color: var(--accent); }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 5px 0; min-height: 24px; }
 .row > :is(span, label):first-child { color: #c7c1b2; flex: 0 0 auto; }
 .row .ctl { display: flex; align-items: center; gap: 6px; }
-.row .val { width: 46px; white-space: nowrap; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11.5px; }
-.row .val.changed { color: var(--accent); }
-.row > label.resettable, .row .val { cursor: default; user-select: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
 .chips button { padding: 4px 9px; }
 .chips button.active { background: var(--accent); color: #1d1c1a; border-color: var(--accent); }
@@ -258,9 +252,6 @@ button.eye.on { color: var(--accent); }
 button.eye svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .row.layer { justify-content: flex-start; gap: 6px; }
 .row.layer > span { flex: 1; color: #c7c1b2; }
-#panel .row.layer input[type=range] { width: 96px; }
-#panel .step input[type=range] { width: 84px; }
-.step .row .val { width: 38px; }
 .cardBody select { max-width: 150px; text-overflow: ellipsis; }
 details.credits { margin-top: 10px; }
 details.credits > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
@@ -292,7 +283,7 @@ details.credits > summary:hover { color: var(--text); }
 }
 @media (max-width: 650px) {
 
-  #app { --panelSpace: 0px; --panelW: min(310px, 100vw - 24px); }
+  #app { --panelSpace: 0px; --panelW: min(344px, 100vw - 24px); }
 }
 @media (max-width: 530px) {
   #brandbar .brand, #saveState.expanded span { display: none; }
@@ -448,33 +439,16 @@ dialog#newDialog h2 { font-size: clamp(24px, 3vw, 32px); color: var(--text); mar
 /* Map tab, Layout: reserved spaces (js/layout.js) */
 .spaceCard { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px 8px; margin: 8px 0; }
 .spaceCard h4 { margin-top: 6px !important; }
-.row input.mm { width: 60px; }
 
 /* Annotation builder */
-.ann .ann-strip { display:flex; gap:3px; margin:5px 0; width:100%; }
-.ann .ann-strip button { flex:1; min-width:0; padding:4px 1px; min-height:25px; }
-.ann .ann-strip:has(> :nth-child(8)) button { font:17px/1.1 system-ui; }
-.ann button[aria-pressed=true] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); color:var(--accent); }
-.ann > input { width:100%; }
-.ann > button { margin:4px 5px 4px 0; }
 .ann summary { cursor:pointer; padding:6px 0; }
 .ann .btnrow { flex-wrap:wrap; }
 .ann .btnrow button { overflow-wrap:anywhere; }
-.ann .ctl:has(.ann-strip) { flex:1; max-width:210px; }
-.ann .ctl .ann-strip button { border-radius:50%; flex:0 0 25px; }
-.ann .ctl .ann-strip button[aria-pressed=true] { outline:1px solid var(--text); outline-offset:1px; }
 .ann-preview { display:block; margin:4px auto; width:72px; height:52px; background:#bcb69e; border-radius:5px; }
 
 /* Compact icon choices in the Layout inspector. */
 .layoutPanel .row { margin: 9px 0; }
 .layoutPanel hr { margin: 13px 0; border: 0; border-top: 1px solid var(--line); }
-.settingSegments { display: flex; width: 158px; padding: 2px; background: #191917; border: 1px solid #44433e; border-radius: 8px; }
-.settingSegments button { flex: 1; position: relative; display: grid; place-items: center; padding: 0; height: 29px; border: 0; border-radius: 5px; background: transparent; color: #c5c2ba; }
-.settingSegments button + button::before { content: ''; position: absolute; left: 0; height: 15px; width: 1px; background: #464540; }
-.settingSegments button.active::before, .settingSegments button.active + button::before { display: none; }
-.settingSegments button:hover { background: #383734; color: white; }
-.settingSegments button.active { background: #595854; color: white; box-shadow: inset 0 1px 0 #ffffff25, 0 1px 3px #0006; }
-.settingSegments svg { width: 32px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linejoin: round; stroke-linecap: round; }
 .layoutPanel input[type=range] { width: 92px; margin: 0; }
 #view.placingSpace { cursor: crosshair; }
 

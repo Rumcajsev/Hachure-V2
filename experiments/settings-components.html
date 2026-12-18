@@ -163,6 +163,11 @@ label.check:hover .switch:not(:checked) { border-color: #6a655b; }
 .readout { min-width: 52px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
 .readout.changed { color: var(--accent); }
 
+/* One-row slider: track, value, reset */
+.sliderLine { display: flex; align-items: center; gap: var(--s2); width: 100%; }
+.sliderLine .slider { flex: 1 1 auto; min-width: 0; }
+.sliderLine .readout { min-width: 44px; flex: none; }
+
 /* 9. Reset to default: a full-size button in a fixed slot, dimmed (never hidden) at the default. */
 .reset { flex: none; width: var(--h); padding: 0; color: var(--accent); background: transparent; border-color: var(--line); }
 .reset:disabled { color: var(--muted); opacity: .35; }
@@ -688,29 +693,15 @@ function build() {
       ['rect', 'Rect', 'M3 3h12v10H3z', 'Rectangular frame'],
       ['hex', 'Hex', 'M2 5l3.5-2.5L9 5l3.5-2.5L16 5v6l-3.5 2.5L9 11l-3.5 2.5L2 11z', 'Frame follows the hex edges'],
     ], { commit: v => commit('Border shape', d => { d.border.shape = v; }), previewFn: (d, v) => { d.border.shape = v; } }), 'bshape'));
-    // 8. Slider and stepper linked: dragging previews, letting go commits once, typing commits on Enter.
+    // 7. Width is an exact number, so it is a stepper only (no slider beside it): steps preview, settling commits.
     const setWidth = v => commit('Border width', d => { d.border.width = v; }, { merge: 'bwidth' });
     const widthMsg = hint('', null, 'error');
     widthMsg.hidden = true;
-    const number = stepper(b.width, { label: 'Border width', min: 0.05, max: 4, step: 0.05, compact: true, commit: setWidth,
+    const number = stepper(b.width, { label: 'Border width', min: 0.05, max: 4, step: 0.1, commit: setWidth,
       previewFn: (d, v) => { d.border.width = v; },
       onInvalid: msg => { widthMsg.hidden = !msg; widthMsg.textContent = msg || ''; } });
     number.input.setAttribute('aria-describedby', widthMsg.id);
-    const sMin = 0.05, sMax = Math.max(2, b.width);
-    const paint = v => { fill(slider, (v - sMin) / (sMax - sMin)); slider.setAttribute('aria-valuetext', +(+v).toFixed(2) + ' millimetres'); };
-    const slider = el('input', { type: 'range', className: 'range', min: sMin, max: sMax, step: 0.05, value: b.width }, {
-      input: () => { number.setDisplay(+slider.value); paint(+slider.value); preview(slider, d => { d.border.width = +slider.value; }); },
-      change: () => setWidth(+(+slider.value).toFixed(2)),
-      keydown: e => { if (e.key === 'Escape') { slider.value = b.width; number.setDisplay(b.width); paint(b.width); stopPreview(slider); } },
-      pointercancel: () => { slider.value = b.width; number.setDisplay(b.width); paint(b.width); stopPreview(slider); },
-    });
-    slider.dataset.kind = 8;
-    paint(b.width);
-    const sliderWrap = el('div', { className: 'slider' });
-    sliderWrap.append(slider);
-    const widthReset = resetButton('Border width', DEFAULTS.border.width + ' mm', () => setWidth(DEFAULTS.border.width));
-    widthReset.disabled = b.width === DEFAULTS.border.width;
-    border.append(keyed(row('Width', sliderWrap, { kind: 8, stack: true, aside: [number, widthReset], hint: widthMsg }), 'bwidth'));
+    border.append(keyed(row('Width', number, { kind: 7, hint: widthMsg }), 'bwidth'));
     border.append(keyed(row('Colour', colourStrip('Border colour', b.color, INKS, v => commit('Border colour', d => { d.border.color = v; }), { memory: 'border' })), 'bcolour'));
   } else {
     border.append(hint('Width and colour return when a border is chosen.'));
@@ -737,7 +728,10 @@ function build() {
   const size = defaultSlider('Label size', doc.labelScale, { min: 0.5, max: 2, def: 1, step: 0.05,
     fmtVal: v => v.toFixed(2) + '×', commit: v => commit(v === 1 ? 'Reset label size' : 'Label size', d => { d.labelScale = v; }, { merge: 'labelScale' }),
     previewFn: (d, v) => { d.labelScale = v; } });
-  labels.append(keyed(row('Label size', size.slider, { kind: 8, stack: true, aside: [size.out, size.reset] }), 'labelSize'));
+  // 8. Label size is judged by eye, so it is a slider only, on one row: track, read-only value, reset.
+  const sizeCtl = el('div', { className: 'sliderLine' });
+  sizeCtl.append(size.slider, size.out, size.reset);
+  labels.append(keyed(row('Label size', sizeCtl, { kind: 8 }), 'labelSize'));
 
   // Tools and commands
   const tools = section('Label space');

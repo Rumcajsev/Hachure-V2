@@ -65,12 +65,12 @@
   const fmtKm = (v) => String(+v.toFixed(1));
   /* ---------- the card ---------- */
   const SETTINGS = [
-    ['spacing', 'Spacing (km)', 4, 60, 1, 'How long a road should be: the distance between neighbouring towns. Every move is one road.'],
-    ['give', 'Give or take (km)', 0, 15, 0.5, 'How far a road may be from the spacing: no two towns are closer than spacing minus this, and roads longer than spacing plus this are built only where a town would otherwise be cut off'],
-    ['keys', 'Key towns', 1, 30, 1, 'How many of the largest places on the map become key towns'],
-    ['bend', 'Bend (°)', 90, 170, 2, 'A road A–B is dropped when a point C sits so close to it that A–C–B is wider than this angle (lower = sparser web)'],
-    ['degree', 'Roads a point', 2.2, 6, 0.1, 'Roads a point on average: the roads with the shortest way round go until the web is this sparse'],
-    ['meander', 'Meander', 0, 3, 0.25, 'How far roads swing off the straight line: 0 straight, 1 gentle, 2 strongly winding'],
+    ['spacing', 'Spacing', 4, 60, 1, 'km', 'How long a road should be: the distance between neighbouring towns. Every move is one road.'],
+    ['give', 'Give or take', 0, 15, 0.5, 'km', 'How far a road may be from the spacing: no two towns are closer than spacing minus this, and roads longer than spacing plus this are built only where a town would otherwise be cut off'],
+    ['keys', 'Key towns', 1, 30, 1, '', 'How many of the largest places on the map become key towns'],
+    ['bend', 'Bend', 90, 170, 2, '°', 'A road A–B is dropped when a point C sits so close to it that A–C–B is wider than this angle (lower = sparser web)'],
+    ['degree', 'Roads a point', 2.2, 6, 0.1, '', 'Roads a point on average: the roads with the shortest way round go until the web is this sparse'],
+    ['meander', 'Meander', 0, 3, 0.25, '', 'How far roads swing off the straight line: 0 straight, 1 gentle, 2 strongly winding'],
   ];
   let graph = false;   // graph view on
   let finishing = null; // finish() in progress
@@ -175,19 +175,17 @@
 
     // Map / Graph
     if (net.nodes.length || graph) {
-      const sw = el('div', { className: 'chips' });
-      for (const [on, label, tip] of [[false, 'Map', 'The painted map'], [true, 'Graph', 'The network as a graph over the faded map: quick to read and adjust. The map is painted again when you switch back.']])
-        sw.append(el('button', { type: 'button', textContent: label, title: tip, pressed: graph === on }, { click: () => setGraph(on) }));
-      box.append(sw);
+      box.append(MM.ui.segments(graph, [{ value: false, label: 'Map', title: 'The painted map' },
+        { value: true, label: 'Graph', title: 'The network as a graph over the faded map: quick to read and adjust. The map is painted again when you switch back.' }],
+      { onPick: (on) => setGraph(on), ariaLabel: 'Show the network as' }));
     }
     if (graph) { graphFill(box); return; }
 
     // everything at once
-    const mk = el('div', { className: 'btnrow' });
-    mk.append(el('button', { type: 'button', className: net.nodes.length || doc.landCover ? '' : 'primary', disabled: !!making, textContent: making ? 'Making the map…' : 'Make the whole map',
-      title: 'Read land cover, heights and rivers into the map, make woods, water, marsh, hills and rivers from them, and generate the network: one undo step' }, { click: () => makeAll() }));
-    if (making) mk.append(el('button', { type: 'button', textContent: 'Stop' }, { click: () => making && making.ac.abort() }));
-    box.append(mk);
+    box.append(MM.ui.buttons(
+      MM.ui.button(making ? 'Making the map…' : 'Make the whole map', () => makeAll(), { tone: net.nodes.length || doc.landCover ? undefined : 'primary', disabled: !!making,
+        title: 'Read land cover, heights and rivers into the map, make woods, water, marsh, hills and rivers from them, and generate the network: one undo step' }),
+      making && MM.ui.button('Stop', () => making && making.ac.abort())));
     status = el('p', { className: 'help', textContent: making ? making.text : 'Or one by one: the Elevation, Land cover and Rivers cards above, then Apply network below.' });
     box.append(status);
 
@@ -215,26 +213,22 @@
     if (d.goneE.length) what.push(`${d.goneE.length} road${d.goneE.length === 1 ? '' : 's'} gone`);
     if (net.nodes.length) box.append(el('p', { className: 'help', textContent: n ? `Apply would make ${what.join(', ')}.` : d.settings ? 'Same points and roads; Apply would draw the roads again with the new settings.' : 'The map has this network.' }));
 
-    const ab = el('div', { className: 'btnrow' });
-    ab.append(el('button', { type: 'button', className: 'primary', disabled: !!making || (net.nodes.length && !n && !d.settings), textContent: net.nodes.length ? 'Apply network' : 'Make the network',
-      title: 'Choose the points, build the roads and draw them on the map: one undo step' }, { click: apply }));
+    const ab = MM.ui.buttons(MM.ui.button(net.nodes.length ? 'Apply network' : 'Make the network', apply, { tone: 'primary', disabled: !!making || !!(net.nodes.length && !n && !d.settings),
+      title: 'Choose the points, build the roads and draw them on the map: one undo step' }));
     // everything set by hand: the edits, and the roads reshaped or drawn by hand (their lines)
     const e = net.edits, handRoads = doc.roads.filter((r) => r.net && r.hand);
     const ne = e.removed.length + e.pinned.length + Object.keys(e.key).length + Object.keys(e.links).length + Object.keys(e.major).length + Object.keys(e.names).length + Object.keys(e.moved).length + Object.keys(e.labels || {}).length + handRoads.length;
-    if (ne) ab.append(el('button', { type: 'button', textContent: `Reset edits (${ne})`, title: 'Forget everything set by hand: towns removed, kept, made key towns, renamed and moved, names moved, roads forced in or out, chaussées, and roads reshaped or drawn by hand. Then Apply network to make it again.' }, {
-      click: () => { api.snapshot(); net.edits = C.blankNetwork().edits; for (const r of handRoads) delete r.hand; api.dropSnapshotIfUnchanged(); api.saveSoon(); rev++; redraw(); },
-    }));
+    if (ne) ab.append(MM.ui.button(`Reset edits (${ne})`, () => { api.snapshot(); net.edits = C.blankNetwork().edits; for (const r of handRoads) delete r.hand; api.dropSnapshotIfUnchanged(); api.saveSoon(); rev++; redraw(); },
+      { title: 'Forget everything set by hand: towns removed, kept, made key towns, renamed and moved, names moved, roads forced in or out, chaussées, and roads reshaped or drawn by hand. Then Apply network to make it again.' }));
     box.append(ab);
   }
 
   // the settings, saved with the map; in graph view a change rebuilds the network at once
   function settingsRows(box) {
-    const { api } = kit(), { el, row } = api, doc = api.doc(), net = doc.network;
-    for (const [key, label, min, max, step, tip] of SETTINGS) {
-      const inp = el('input', { type: 'number', min, max, step, value: net.params[key] }, {
-        change: (e) => {
-          const v = Math.min(max, Math.max(min, +e.target.value));
-          if (!(v === v)) { e.target.value = net.params[key]; return; }
+    const { api } = kit(), { row } = api, doc = api.doc(), net = doc.network;
+    for (const [key, label, min, max, step, unit, tip] of SETTINGS) {
+      const inp = MM.ui.stepper(net.params[key], { min, max, step, unit, unitName: { km: 'kilometres', '°': 'degrees' }[unit],
+        onCommit: (v) => {
           api.snapshot();
           net.params[key] = v;
           api.dropSnapshotIfUnchanged(); api.saveSoon();
@@ -247,8 +241,7 @@
       box.append(row(label, inp));
       box.lastChild.title = tip;
     }
-    const show = el('select', {}, { change: (e) => { api.snapshot(); net.show = e.target.value; api.dropSnapshotIfUnchanged(); api.changed(); redraw(); } });
-    for (const [v, t] of [['none', 'Nothing'], ['km', 'Km']]) show.append(el('option', { value: v, textContent: t, selected: net.show === v }));
+    const show = MM.ui.select(net.show, [['none', 'Nothing'], ['km', 'Km']], (v) => { api.snapshot(); net.show = v; api.dropSnapshotIfUnchanged(); api.changed(); redraw(); });
     box.append(row('Roads show', show));
     box.lastChild.title = 'A badge half way along each road with its km, on the map and in the export';
   }
@@ -285,12 +278,11 @@
       if (out.length > 12) list.append(el('div', { className: 'help', textContent: `and ${out.length - 12} more` }));
       box.append(list);
     }
-    const ab = el('div', { className: 'btnrow' });
+    const ab = MM.ui.buttons();
     const e = net.edits, handRoads = doc.roads.filter((r) => r.net && r.hand);
     const ne = e.removed.length + e.pinned.length + Object.keys(e.key).length + Object.keys(e.links).length + Object.keys(e.major).length + Object.keys(e.names).length + Object.keys(e.moved).length + Object.keys(e.labels || {}).length + handRoads.length;
-    if (ne) ab.append(el('button', { type: 'button', textContent: `Reset edits (${ne})`, title: 'Forget everything set by hand and make the network again' }, {
-      click: () => { api.snapshot(); net.edits = C.blankNetwork().edits; for (const r of handRoads) delete r.hand; syncGraph(doc); api.dropSnapshotIfUnchanged(); api.saveSoon(); rev++; redraw(); },
-    }));
+    if (ne) ab.append(MM.ui.button(`Reset edits (${ne})`, () => { api.snapshot(); net.edits = C.blankNetwork().edits; for (const r of handRoads) delete r.hand; syncGraph(doc); api.dropSnapshotIfUnchanged(); api.saveSoon(); rev++; redraw(); },
+      { title: 'Forget everything set by hand and make the network again' }));
     box.append(ab);
     status = el('p', { className: 'help', textContent: 'The map is paused: it is painted again when you switch back to Map.' });
     box.append(status);

@@ -358,6 +358,103 @@ console.log('\nCampaign roads and areas keep off the sea');
   }
 }
 
+console.log('\nEditing the shore by hand');
+{
+  const m = MAPS.find((x) => x.name === 'hel'), fx = fixture(m.name), doc = makeDoc(m), b = Co.build(doc, rawFor(fx, doc, 0.04), 0.04), Ed = Co.Edit;
+  Co.apply(doc, b, 'clear');
+  const c = doc.coast, hexW = doc.hexSize * SQ3, hexesBefore = JSON.stringify(doc.hexes);
+  ok(!c.edited, 'a shore just read is not marked edited');
+  const inside = (p) => p[0] > hexW && p[1] > hexW && p[0] < doc.width - hexW && p[1] < doc.height - hexW;
+  const lockedPts = () => c.rings.map((R) => R.filter((p) => Ed.locked(doc, p)).map((p) => p.join(',')).join(';')).join('|');
+  // the cut past the map: locked
+  let frame = null;
+  c.rings.forEach((R, ri) => R.forEach((p, i) => { const q = R[(i + 1) % R.length]; if (!frame && Ed.locked(doc, p) && Ed.locked(doc, q)) frame = { ri, i, p, q }; }));
+  ok(!!frame, 'the rings close along the cut past the map');
+  {
+    const v = Ed.vertexAt(doc, c, frame.p[0], frame.p[1], 1), id = c.id, P = frame.p.slice();
+    ok(v && v.locked, 'a point past the map\'s edge is found as locked');
+    ok(!Ed.moveVertex(doc, c, frame.ri, frame.i, doc.width / 2, doc.height / 2) && frame.p[0] === P[0] && frame.p[1] === P[1] && c.id === id, 'a locked point does not move');
+    ok(/locked/.test(Ed.deleteVertex(doc, c, frame.ri, frame.i)) && c.id === id, 'a locked point is not deleted');
+    const mid = [(frame.p[0] + frame.q[0]) / 2, (frame.p[1] + frame.q[1]) / 2], sg = Ed.segmentAt(doc, c, mid[0], mid[1], 1e-3);
+    ok(!(sg && sg.ri === frame.ri && sg.i === frame.i) && Ed.insertVertex(doc, c, frame.ri, frame.i, mid) === -1 && c.id === id, 'no point is added on the cut past the map');
+  }
+  const locked0 = lockedPts();
+  // move: a point well inside the map; every cache of the sea is made again
+  let ri = -1, vi = -1;
+  c.rings.forEach((R, r) => { if (ri < 0) { const k = R.findIndex(inside); if (k >= 0) { ri = r; vi = k; } } });
+  {
+    const R = c.rings[ri], p0 = R[vi].slice(), id0 = c.id, key0 = Co.prepare(c).key, rd0 = Co.renderDoc(doc), gs0 = Co.gameSea(doc);
+    const far = [p0[0] + hexW * 0.6, p0[1] + hexW * 0.4], probe = [p0[0] * 0.15 + far[0] * 0.85, p0[1] * 0.15 + far[1] * 0.85];
+    ok(Ed.moveVertex(doc, c, ri, vi, far[0], far[1]) && Math.abs(R[vi][0] - far[0]) < 0.06 && Math.abs(R[vi][1] - far[1]) < 0.06, 'a shore point moves');
+    ok(c.id !== id0 && c.edited === true, 'an edit gives the shore a new id and marks it edited');
+    const rd1 = Co.renderDoc(doc);
+    ok(Co.prepare(c).key !== key0 && rd1.sea !== rd0.sea && rd1.sea.key !== rd0.sea.key && Co.gameSea(doc) !== gs0, 'the drawn sea, its rivers and the game\'s sea are made again at once');
+    ok(!Ed.moveVertex(doc, c, ri, vi, R[vi][0], R[vi][1]), 'a move to the same place is no edit (no empty undo step)');
+    Ed.moveVertex(doc, c, ri, vi, -500, -500);
+    ok(R[vi][0] === 0 && R[vi][1] === 0 && !Ed.locked(doc, R[vi]), 'a point dragged off the map stays on its edge, still editable');
+    Ed.moveVertex(doc, c, ri, vi, p0[0], p0[1]);
+  }
+  // insert and delete
+  {
+    const R = c.rings[ri], a = R[vi], q = R[(vi + 1) % R.length], mid = [(a[0] + q[0]) / 2, (a[1] + q[1]) / 2], n0 = R.length, id0 = c.id;
+    const sg = Ed.segmentAt(doc, c, mid[0] + 0.5, mid[1], 3);
+    ok(sg && sg.ri === ri && sg.i === vi, 'the shore segment under the cursor is found');
+    const k = Ed.insertVertex(doc, c, sg.ri, sg.i, sg.p);
+    ok(k === vi + 1 && R.length === n0 + 1 && Math.hypot(R[k][0] - mid[0], R[k][1] - mid[1]) < 0.2 && c.id !== id0, 'a point is added on the segment');
+    ok(Ed.deleteVertex(doc, c, ri, k) === '' && R.length === n0, 'a point is deleted');
+    const tri = { rings: [[[10, 10], [60, 10], [30, 50]]] };
+    ok(/at least 3/.test(Ed.deleteVertex(doc, tri, 0, 1)) && tri.rings[0].length === 3, 'a ring keeps at least 3 points');
+  }
+  // islands and bits of sea
+  {
+    const shares = Co.hexShares(doc, Co.seaTest(c.rings, hexW));
+    const deep = [...shares].filter(([k, s]) => s === 1 && inside(MM.Hex.center(...MM.Hex.parse(k), doc))).map(([k]) => MM.Hex.center(...MM.Hex.parse(k), doc));
+    const dry = [...shares].filter(([k, s]) => s === 0 && inside(MM.Hex.center(...MM.Hex.parse(k), doc))).map(([k]) => MM.Hex.center(...MM.Hex.parse(k), doc));
+    const n0 = c.rings.length, at = deep[Math.floor(deep.length / 2)], land = dry[Math.floor(dry.length / 2)];
+    const isl = Ed.addRing(doc, c, at[0], at[1], 1);
+    ok(isl && isl.island && c.rings.length === n0 + 1 && !Co.prepare(c).test(at[0], at[1]) && Ed.ringKind(c, isl.ri) === 'island', 'a ring added at sea is an island: land there now');
+    ok(Ed.ringAt(c, at[0], at[1]) === isl.ri, 'clicking inside the island picks its ring');
+    const pool = Ed.addRing(doc, c, land[0], land[1], 1);
+    ok(pool && !pool.island && Co.prepare(c).test(land[0], land[1]) && Ed.ringKind(c, pool.ri) === 'sea', 'a ring added on land is a bit of sea');
+    Ed.removeRing(c, pool.ri); Ed.removeRing(c, isl.ri);
+    ok(c.rings.length === n0 && Co.prepare(c).test(at[0], at[1]) && !Co.prepare(c).test(land[0], land[1]), 'deleting the rings gives back the sea and the land');
+    ok(Ed.removeRing({ rings: [[[0, 0], [1, 0], [0, 1]]] }, 0) === 0, 'deleting the last ring says none is left');
+  }
+  // smoothing and simplifying keep the cut past the map where it is
+  {
+    const big = c.rings.reduce((a, R, i) => (R.length > c.rings[a].length ? i : a), 0), n0 = c.rings[big].length;
+    const n1 = Ed.smoothRing(doc, c, big);
+    ok(n1 > n0 && lockedPts() === locked0, `smoothing rounds the ring (${n0} to ${n1} points), the locked points stay`);
+    const gone = Ed.simplifyRing(doc, c, big, 0.1);
+    ok(gone > 0 && c.rings[big].length === n1 - gone && lockedPts() === locked0, `simplifying takes ${gone} points off, the locked points stay`);
+    ok(c.rings.every((R) => R.length >= 3), 'every ring keeps at least 3 points');
+    // a ring whose editable run starts right after its first locked point keeps that run on smooth and simplify
+    const edgeDoc = { width: 100, height: 100, hexSize: 20 };
+    const edgeCoast = { id: 'e', rings: [[[-10, 50], [20, 45], [50, 55], [80, 45], [110, 50], [110, 110], [-10, 110]]] };
+    Ed.smoothRing(edgeDoc, edgeCoast, 0);
+    const insideAfterSmooth = edgeCoast.rings[0].filter((p) => !Ed.locked(edgeDoc, p));
+    ok(insideAfterSmooth.length >= 4, 'smoothing keeps an editable run starting immediately after the first locked point');
+    Ed.simplifyRing(edgeDoc, edgeCoast, 0, 0.05);
+    const insideAfterSimplify = edgeCoast.rings[0].filter((p) => !Ed.locked(edgeDoc, p));
+    ok(insideAfterSimplify.length >= 2, 'simplifying keeps an editable run starting immediately after the first locked point');
+  }
+  ok(JSON.stringify(doc.hexes) === hexesBefore, 'no edit changes the game\'s hexes');
+  // the water hexes made to follow the edited shore, when asked
+  {
+    const shares = Co.hexShares(doc, Co.seaTest(c.rings, hexW));
+    const deepKeys = [...shares].filter(([k, s]) => s === 1 && doc.hexes[k] && doc.hexes[k].t === 'water' && inside(MM.Hex.center(...MM.Hex.parse(k), doc))).map(([k]) => k);
+    const k = deepKeys[Math.floor(deepKeys.length / 2)], at = MM.Hex.center(...MM.Hex.parse(k), doc);
+    Ed.addRing(doc, c, at[0], at[1], 2.5);
+    const plan = Ed.resync(doc, true);
+    ok(plan.some(([key, t]) => key === k && t !== 'water') && JSON.stringify(doc.hexes) === hexesBefore, `matching the water hexes: ${plan.length} would change (the new island's land among them), worked out without changing them`);
+    const done = Ed.resync(doc);
+    ok(done.length === plan.length && (!doc.hexes[k] || doc.hexes[k].t !== 'water') && !c.painted.includes(k) && !Ed.resync(doc, true).length, 'and applied: the island is land to the game, and applying again changes nothing');
+  }
+  // a read applied again replaces the edits
+  Co.apply(doc, b, 'clear');
+  ok(!doc.coast.edited && JSON.stringify(doc.coast.rings) === JSON.stringify(b.rings), 'applying a read again replaces the edited shore');
+}
+
 let pending = 2;
 function finish() {
   if (--pending) return;

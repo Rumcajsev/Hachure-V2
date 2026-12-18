@@ -11,7 +11,57 @@
     boxSmooth,
     waterLayer,
     addRun,
+    gridKey,
+    hexKey,
   } = M._renderKit;
+
+  /* Caches, so an edit that leaves the terrain alone (towns, roads, rivers, crossings, works, forts, the grid, areas,
+     markers, labels, the network) costs only the vector layers:
+     - fieldCache: each terrain field (hill heights, field and marsh outlines with the ditches, the woods field) by the
+       grid and the hexes it reads, one entry each;
+     - baseCache: the terrain drawn at one size (paper, hills, fields, parcels, marsh, canopy) and the drawing state it
+       left, keyed by everything it reads; two sizes at most, evicted canvases freed.
+     opt.once (an export) reads the field cache but writes neither, and draws its terrain straight onto its own canvas. */
+  const fieldCache = new Map(), baseCache = [];
+  function cachedField(name, key, once, fn) {
+    const c = fieldCache.get(name);
+    if (c && c.key === key) return c.val;
+    const val = fn();
+    if (!once) fieldCache.set(name, { key, val });
+    return val;
+  }
+  const STATE_KEYS = ['fillStyle', 'strokeStyle', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit', 'lineDashOffset', 'globalAlpha',
+    'globalCompositeOperation', 'imageSmoothingEnabled', 'imageSmoothingQuality', 'font', 'textAlign', 'textBaseline', 'direction',
+    'letterSpacing', 'filter', 'shadowBlur', 'shadowColor', 'shadowOffsetX', 'shadowOffsetY'];
+  function snapState(ctx) {
+    const st = { dash: ctx.getLineDash(), m: ctx.getTransform() };
+    for (const key of STATE_KEYS) st[key] = ctx[key];
+    return st;
+  }
+  // the cached terrain, copied pixel for pixel, and the drawing state it left
+  function blitBase(ctx, e) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(e.canvas, 0, 0);
+    ctx.restore();
+    for (const key of STATE_KEYS) if (ctx[key] !== e.state[key]) ctx[key] = e.state[key];
+    ctx.setLineDash(e.state.dash);
+    ctx.setTransform(e.state.m);
+  }
+  function baseGet(key) {
+    const i = baseCache.findIndex((e) => e.key === key);
+    if (i < 0) return null;
+    const e = baseCache[i];
+    baseCache.splice(i, 1);
+    baseCache.push(e);
+    return e;
+  }
+  function basePut(e) {
+    baseCache.push(e);
+    while (baseCache.length > 2) { const old = baseCache.shift(); old.canvas.width = old.canvas.height = 0; }
+  }
+  const OP_TERRAIN_STYLE = ['opGrain', 'opRelief', 'opCover', 'opDensity'];
   const OP_COLOUR_MAP = [
     ['opBands', 'bands'], ['opPaperTint', 'paperTint'], ['opWood', 'wood'], ['opLeaf', 'leaf'],
     ['opField', 'field'], ['opDitch', 'ditch'], ['opCrops', 'crops'],
@@ -605,8 +655,8 @@
 
   // Keep the printed elevation bands distinct while lighting a smoother
   // version of the same terrain. Coordinates stay in map units at export.
-  function drawHills(ctx, doc, g, bands, high) {
-    const { gw, gh, step, ox, oy } = g, S = doc.hexSize;
+  function hillHeights(doc, g, high) {
+    const { gw, gh } = g, S = doc.hexSize;
     const heights = new Float32Array(gw * gh);
     for (let z = 1; z <= high; z++) {
       const field = rasterHexes(doc, g, h => h.e >= z);
@@ -617,7 +667,10 @@
       for (let i = 0; i < heights.length; i++)
         heights[i] += M.smooth(edge - 0.055, edge + 0.055, field[i]);
     }
-
+    return heights;
+  }
+  function drawHills(ctx, doc, g, bands, heights) {
+    const { gw, gh, step, ox, oy } = g, S = doc.hexSize;
     const contrast = doc.style.opRelief;
     const slopes = contrast ? M.blur(heights.slice(), gw, gh, S * 0.34 / step) : null;
     const shift = H.texShift(doc), texture = new M.Perlin(doc.seed + 623);
@@ -1209,7 +1262,7 @@
     M.drawOperationalLabel(ctx, doc, M.townLabel(town, doc), town);
   };
 
-  function renderOperational(doc, k) {
+  function renderOperational(doc, k, opt = {}) {
     const start = performance.now(),
       S = doc.hexSize,
       MS = M.Kinds.markScale(doc),
@@ -1222,10 +1275,8 @@
     const out = document.createElement('canvas');
     out.width = Math.round(doc.width * k);
     out.height = Math.round(doc.height * k);
-    const ctx = out.getContext('2d');
-    ctx.scale(k, k);
-    ctx.lineJoin = ctx.lineCap = 'round';
-    drawPaper(ctx, doc, paper, p.paperTint);
+    const once = !!opt.once, octx = out.getContext('2d');
+    let ctx = octx;
     const dense = M.densePaths(doc);
     const path = (pts) => {
       const a = new Path2D();
@@ -1251,6 +1302,21 @@
     };
     const cells = H.cover(doc, 1).map(([q, r]) => [...H.center(q, r, doc), doc.hexes[H.key(q, r)] || {}, q, r]);
     const g = makeGrid(doc, hidden ? Math.max(S * 0.14, Math.sqrt((doc.width * doc.height) / 900000)) : Math.max(S * 0.028, Math.sqrt((doc.width * doc.height) / 3000000)));
+    const geom = [gridKey(doc), hidden, g.step, g.gw, g.gh, MS].join('|');
+    const baseKey = once ? null : JSON.stringify([out.width, out.height, k, geom, hexKey(doc, (h) => (h.t || '') + '/' + (h.e ?? '')),
+      doc.parcels || [], p, OP_TERRAIN_STYLE.map((key) => s[key])]);
+    let base = once ? null : baseGet(baseKey), terrainMs = 0;
+    const hit = !!base;
+    if (base) blitBase(octx, base);
+    else {
+    const t0 = performance.now();
+    // the terrain goes on its own canvas, kept for the next render (an export draws it straight onto its own)
+    const tc = once ? out : document.createElement('canvas');
+    if (!once) { tc.width = out.width; tc.height = out.height; }
+    ctx = tc.getContext('2d');
+    ctx.scale(k, k);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    drawPaper(ctx, doc, paper, p.paperTint);
     function region(test, blur, rough, threshold) {
       const f = rasterHexes(doc, g, test);
       if (!f) return;
@@ -1267,22 +1333,33 @@
       12,
       cells.reduce((h, c) => Math.max(h, c[2].e || 0), 0),
     );
-    if (high) drawHills(ctx, doc, g, p.bands, high);
-    const fields = region((h) => h.t === 'field', 0.15, 0.12, 0.57);
+    if (high) drawHills(ctx, doc, g, p.bands, cachedField('hills', geom + '#' + high + '#' + hexKey(doc, (h) => h.e), once, () => hillHeights(doc, g, high)));
+    const fieldHexes = hexKey(doc, (h) => h.t === 'field');
+    const fields = cachedField('fields', geom + '#' + fieldHexes, once, () => region((h) => h.t === 'field', 0.15, 0.12, 0.57));
     if (fields) {
       fill(fields, p.field);
-      inside(fields, () => line(polderDitches(doc), p.ditch, MS * 0.026));
+      inside(fields, () => line(cachedField('ditches', geom + '#' + fieldHexes, once, () => polderDitches(doc)), p.ditch, MS * 0.026));
     }
     cultivatedFields(ctx, doc, p);
-    const marsh = region((h) => h.t === 'marsh', 0.18, 0.35, 0.63);
+    const marsh = cachedField('marsh', geom + '#' + hexKey(doc, (h) => h.t === 'marsh'), once, () => region((h) => h.t === 'marsh', 0.18, 0.35, 0.63));
     if (marsh) {
       fill(marsh, p.marsh);
       inside(marsh, () => drawMarsh(ctx, doc, cells, p.reed));
     }
-    const woods = rasterHexes(doc, g, (h) => h.t === 'forest');
-    if (woods) {
-      shapeField(doc, g, woods, S * 0.25, 0.34, doc.seed + 15);
-      drawCanopy(ctx, doc, g, woods, p);
+    const woods = cachedField('woods', geom + '#' + hexKey(doc, (h) => h.t === 'forest'), once, () => {
+      const f = rasterHexes(doc, g, (h) => h.t === 'forest');
+      if (f) shapeField(doc, g, f, S * 0.25, 0.34, doc.seed + 15);
+      return f;
+    });
+    // drawCanopy closes the field in place, which leaves an already closed field as it is
+    if (woods) drawCanopy(ctx, doc, g, woods, p);
+    if (!once) {
+      base = { key: baseKey, canvas: tc, state: snapState(ctx) };
+      basePut(base);
+      ctx = octx;
+      blitBase(octx, base);
+    }
+    terrainMs = performance.now() - t0;
     }
 
     const dots = [], cityHexes = new Set();
@@ -1379,7 +1456,7 @@
     }
     for (const t of doc.towns) M.drawOperationalLabel(ctx, doc, M.townLabel(t, doc), t);
     for (const l of doc.labels) M.drawOperationalLabel(ctx, doc, l);
-    out.stats = { mode: 'operational', terrain: performance.now() - start, total: performance.now() - start };
+    out.stats = { mode: 'operational', terrain: terrainMs, cached: hit, total: performance.now() - start };
     return out;
   }
 

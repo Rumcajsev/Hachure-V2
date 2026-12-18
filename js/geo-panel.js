@@ -52,10 +52,8 @@
     const g = located();
     extendStatusEl = null;
     if (extending) {
-      const p = el('div', { className: 'btnrow' });
       extendStatusEl = el('p', { className: 'help', textContent: extending.text });
-      p.append(el('button', { type: 'button', textContent: 'Stop' }, { click: () => extending && extending.ac.abort() }));
-      box.append(extendStatusEl, p);
+      box.append(extendStatusEl, MM.ui.buttons(MM.ui.button('Stop', () => extending && extending.ac.abort())));
     }
     card(box, 'where', 'Location', g ? whereSummary(doc) : 'not placed yet', null, whereRows, !g);
     if (g) {
@@ -102,9 +100,7 @@
     box.append(el('h3', { textContent: 'From the real world' }));
     if (!located()) {
       box.append(el('p', { className: 'help', textContent: `Pick the map's area on the world map first. Then ${{ elev: 'real heights', cover: 'real land cover', osm: 'real rivers' }[id]} can be read in here.` }));
-      const br = el('div', { className: 'btnrow' });
-      br.append(el('button', { type: 'button', className: 'primary', textContent: 'Pick the area…' }, { click: pickArea }));
-      box.append(br);
+      box.append(MM.ui.buttons(MM.ui.button('Pick the area…', pickArea, { tone: 'primary' })));
       return;
     }
     card(box, id, title, summary(doc), keys, (b) => dataLayerRows(b, id), true);
@@ -225,17 +221,11 @@
     } else {
       box.append(el('p', { className: 'help', textContent: 'Place the map on real ground: pick the area on a world map, or search for a place or paste coordinates. North is up.' }));
     }
-    const pick = el('div', { className: 'btnrow' });
-    pick.append(el('button', { type: 'button', textContent: 'Pick on world map…', className: g ? '' : 'primary', title: 'Move the map\'s frame over the world; zooming sets the metres per hex' }, {
-      click: pickArea,
-    }));
-    box.append(pick);
+    box.append(MM.ui.buttons(MM.ui.button('Pick on world map…', pickArea, { tone: g ? undefined : 'primary', title: 'Move the map\'s frame over the world; zooming sets the metres per hex' })));
 
     // place search: one request per click (Nominatim's usage policy)
-    const q = el('input', { type: 'text', placeholder: 'Town, village, battlefield…', value: build.q || '' }, {
-      input: (e) => { build.q = e.target.value; },
-      keydown: (e) => { if (e.key === 'Enter') find(); },
-    });
+    const q = MM.ui.text(build.q || '', { placeholder: 'Town, village, battlefield…', onInput: (v) => { build.q = v; } });
+    q.addEventListener('keydown', (e) => { if (e.key === 'Enter') find(); }); // Enter searches, even for the same text again
     const find = async () => {
       const text = q.value.trim();
       if (!text || searching) return;
@@ -243,7 +233,7 @@
       try { results = await MM.Sources.searchPlace(text); } catch (e) { searchErr = 'Search failed: ' + e.message; }
       searching = false; build();
     };
-    box.append(row('Place', [q, el('button', { type: 'button', textContent: searching ? '…' : 'Find', disabled: searching }, { click: find })]));
+    box.append(row('Place', [q, MM.ui.button(searching ? '…' : 'Find', find, { disabled: searching })]));
     if (searchErr) box.append(el('p', { className: 'help warn', textContent: searchErr }));
     if (results) {
       const list = el('div', { className: 'geoResults' });
@@ -255,21 +245,20 @@
     }
 
     // pasted coordinates
-    const c = el('input', { type: 'text', placeholder: '50.67375, 4.4126' }, { keydown: (e) => { if (e.key === 'Enter') setCoords(); } });
+    const c = MM.ui.text('', { placeholder: '50.67375, 4.4126' });
+    c.addEventListener('keydown', (e) => { if (e.key === 'Enter') setCoords(); });
     const cErr = el('p', { className: 'help warn', hidden: true, textContent: 'Could not read those coordinates. Try "50.67375, 4.4126" or a map link.' });
     const setCoords = () => {
       const ll = Geo.parseCoords(c.value);
       if (!ll) { cErr.hidden = false; return; }
       place(ll[0], ll[1]);
     };
-    box.append(row('Coordinates', [c, el('button', { type: 'button', textContent: 'Set' }, { click: setCoords })]), cErr);
+    box.append(row('Coordinates', [c, MM.ui.button('Set', setCoords)]), cErr);
 
     // scale: a campaign map's width in km and its terrain detail; a battle map's metres per hex
     if (isCamp() && g) { campScaleRows(box); return; }
-    const mph = el('input', { type: 'number', min: 1, step: 10, value: g ? +Geo.metresPerHex(doc).toFixed(1) : mphNew }, {
-      change: (e) => {
-        const v = +e.target.value;
-        if (!(v > 0)) { e.target.value = g ? +Geo.metresPerHex(doc).toFixed(1) : mphNew; return; }
+    const mph = MM.ui.stepper(g ? +Geo.metresPerHex(doc).toFixed(1) : mphNew, { min: 1, step: 10, decimals: 1, unit: 'm', unitName: 'metres',
+      onCommit: (v) => {
         if (!g) { mphNew = v; return; }
         api.snapshot();
         doc.geo = Geo.recentre(doc);
@@ -281,20 +270,14 @@
     box.lastChild.title = 'Ground distance across one hex, flat side to flat side. Changing it keeps the centre where it is.';
 
     if (!g) return;
-    const br = el('div', { className: 'btnrow' });
-    br.append(el('button', { type: 'button', textContent: 'Remove location', className: 'danger' }, {
-      click: () => { api.snapshot(); delete doc.geo; geoChanged(); },
-    }));
-    box.append(br);
+    box.append(MM.ui.buttons(MM.ui.button('Remove location', () => { api.snapshot(); delete doc.geo; geoChanged(); }, { tone: 'danger' })));
   }
 
   // a campaign map's scale: how much ground the sheet covers, and the terrain detail (the hidden hexes)
   function campScaleRows(box) {
     const { el, row } = api, doc = api.doc();
-    const km = el('input', { type: 'number', min: 5, max: 2000, step: 5, value: Math.round(Geo.groundSize(doc)[0] / 1000) }, {
-      change: (e) => {
-        const v = +e.target.value;
-        if (!(v > 0)) { build(); return; }
+    const km = MM.ui.stepper(Math.round(Geo.groundSize(doc)[0] / 1000), { min: 5, max: 2000, step: 5, unit: 'km', unitName: 'kilometres',
+      onCommit: (v) => {
         const terrain = C().terrainM(doc);
         api.snapshot();
         doc.geo = Geo.recentre(doc);
@@ -304,12 +287,10 @@
         geoChanged();
       },
     });
-    box.append(row('Ground across (km)', km));
+    box.append(row('Ground across', km));
     box.lastChild.title = 'How much ground the sheet covers from left to right. Changing it keeps the centre; the network is generated again on the new ground.';
-    const t = el('input', { type: 'number', min: 100, max: 5000, step: 100, value: Math.round(C().terrainM(doc)) }, {
-      change: (e) => {
-        const v = +e.target.value;
-        if (!(v >= 50)) { build(); return; }
+    const t = MM.ui.stepper(Math.round(C().terrainM(doc)), { min: 100, max: 5000, step: 100, unit: 'm', unitName: 'metres',
+      onCommit: (v) => {
         api.snapshot();
         C().setTerrain(doc, v);
         api.dropSnapshotIfUnchanged();
@@ -317,7 +298,7 @@
         build();
       },
     });
-    box.append(row('Terrain detail (m)', t));
+    box.append(row('Terrain detail', t));
     box.lastChild.title = 'The size of the hidden hexes that woods, water, marsh and hills are read into. Smaller is finer and slower. Land cover and heights are read again after a change.';
     box.append(el('p', { className: 'help', textContent: 'Point to Point (Campaign) maps use a hidden hex grid for terrain. This setting controls the width of each hex in metres.' }));
   }
@@ -326,8 +307,7 @@
   function refRows(box) {
     const { el, row } = api;
     layerRows(box, 'base', 'Base map');
-    const bm = el('select', {}, { change: (e) => { layers.base.style = e.target.value; saveLayers(); build(); api.drawView(); } });
-    for (const [k, b] of Object.entries(MM.Sources.baseMaps)) bm.append(el('option', { value: k, textContent: b.label, selected: k === layers.base.style }));
+    const bm = MM.ui.select(layers.base.style, Object.entries(MM.Sources.baseMaps).map(([k, b]) => [k, b.label]), (v) => { layers.base.style = v; saveLayers(); build(); api.drawView(); });
     box.append(row('Style', bm));
     dataLayerRows(box, 'places');
     box.append(el('p', { className: 'help', textContent: 'Drawn over the map to check it. Only shown while editing, never exported.' }));
@@ -346,9 +326,7 @@
       box.append(statusEl);
       updateStatus(name);
       if (st.err) {
-        const br = el('div', { className: 'btnrow' });
-        br.append(el('button', { type: 'button', textContent: 'Try again' }, { click: () => { st.key = null; ensure(name); build(); } }));
-        box.append(br);
+        box.append(MM.ui.buttons(MM.ui.button('Try again', () => { st.key = null; ensure(name); build(); })));
       }
       if (st.grid && D.legend && st.key === layerKey(name)) box.append(D.legend(st.grid));
     }
@@ -360,11 +338,10 @@
     const { el } = api, L = layers[key], r = el('div', { className: 'row layer' });
     r.append(eye(L.on, () => { L.on = !L.on; saveLayers(); if (toggled) toggled(); build(); api.drawView(); }, label.toLowerCase()), el('span', { textContent: label }));
     if (L.on) {
-      const op = el('input', { type: 'range', min: 0.05, max: 1, step: 0.01, value: L.opacity, title: `Opacity ${Math.round(L.opacity * 100)}%` }, {
-        input: (e) => { L.opacity = +e.target.value; e.target.title = `Opacity ${Math.round(L.opacity * 100)}%`; api.drawView(); },
-        change: saveLayers,
-      });
-      op.setAttribute('aria-label', label + ' opacity');
+      // a view-only layer: the map redraws as the thumb moves, and the browser remembers the value when it is let go
+      const op = MM.ui.slider(L.opacity, { min: 0.05, max: 1, step: 0.01, label: label + ' opacity', title: 'Opacity', format: (v) => `${Math.round(v * 100)}%`,
+        onInput: (v) => { if (v === L.opacity) return; L.opacity = v; api.drawView(); },
+        onCommit: (v) => { L.opacity = v; saveLayers(); } });
       r.append(op);
     }
     box.append(r);
@@ -559,25 +536,18 @@
   // what Auto fetches: on a campaign map only rivers and canals (the roads come from the network, never from OSM)
   const autoKinds = () => (isCamp() ? ['river', 'canal'] : null);
   function osmControls(box) {
-    const { el } = api, L = layers.osm, O = MM.Osm, doc = api.doc();
+    const { el, row } = api, L = layers.osm, O = MM.Osm, doc = api.doc();
     const refetch = () => { saveLayers(); ensure('osm'); build(); api.drawView(); };
     const pl = O.plan(doc, L.kinds), on = new Set(L.kinds || autoKinds() || O.autoKinds(Geo.metresPerHex(doc)));
-    const head = el('div', { className: 'row' });
-    head.append(el('span', { textContent: 'Kinds' }), el('button', { type: 'button', className: 'small', pressed: !L.kinds, textContent: 'Auto (by scale)', title: 'Fetch the kinds that suit this many metres per hex' }, {
-      click: () => { if (L.kinds) { L.kinds = null; refetch(); } },
-    }));
-    box.append(head);
+    box.append(row('Kinds', MM.ui.button('Auto (by scale)', () => { if (L.kinds) { L.kinds = null; refetch(); } }, { small: true, pressed: !L.kinds, title: 'Fetch the kinds that suit this many metres per hex' })));
+    const toggleKind = (k) => { const cur = new Set(L.kinds || autoKinds() || O.autoKinds(Geo.metresPerHex(doc))); cur.has(k) ? cur.delete(k) : cur.add(k); L.kinds = O.KINDS.filter((t) => cur.has(t)); refetch(); };
     for (const group of ['water', 'road']) {
-      const chips = el('div', { className: 'chips osmKinds' });
-      for (const k of O.KINDS.filter((t) => O.TYPES[t].kind === group)) {
-        const T = O.TYPES[k], tooBig = T.minZ > pl.zMax;
-        const b = el('button', { type: 'button', pressed: on.has(k) && !tooBig, disabled: tooBig,
-          title: tooBig ? `This map is too big for ${T.label.toLowerCase()}s: they need zoom ${T.minZ} tiles, and this map allows up to zoom ${pl.zMax}. Cover less ground (fewer metres per hex, or a smaller sheet) to get them.` : (O.HINT[k] || T.label) },
-          { click: () => { const cur = new Set(L.kinds || autoKinds() || O.autoKinds(Geo.metresPerHex(doc))); cur.has(k) ? cur.delete(k) : cur.add(k); L.kinds = O.KINDS.filter((t) => cur.has(t)); refetch(); } });
-        b.append(el('span', { className: 'sw line', style: `background:${T.color}` }), document.createTextNode(k === 'ditch' ? 'Ditch & drain' : T.label));
-        chips.append(b);
-      }
-      box.append(chips);
+      const kinds = O.KINDS.filter((t) => O.TYPES[t].kind === group), tooBig = (k) => O.TYPES[k].minZ > pl.zMax;
+      box.append(MM.ui.chips(kinds.filter((k) => on.has(k) && !tooBig(k)), kinds.map((k) => {
+        const T = O.TYPES[k];
+        return { value: k, disabled: tooBig(k), html: `<span class="sw line" style="background:${T.color}"></span>${k === 'ditch' ? 'Ditch &amp; drain' : T.label}`,
+          title: tooBig(k) ? `This map is too big for ${T.label.toLowerCase()}s: they need zoom ${T.minZ} tiles, and this map allows up to zoom ${pl.zMax}. Cover less ground (fewer metres per hex, or a smaller sheet) to get them.` : (O.HINT[k] || T.label) };
+      }), { multi: true, onPick: toggleKind, className: 'osmKinds', ariaLabel: group === 'water' ? 'Water kinds' : 'Road kinds' }));
     }
     if (pl.unavailable.length) box.append(el('p', { className: 'help warn', textContent: `Left out, as the map is too big for them: ${pl.unavailable.map((k) => O.TYPES[k].label.toLowerCase()).join(', ')}.` }));
   }
@@ -691,8 +661,7 @@
     if (!lc || why) return;
 
     layerRows(box, 'byHex', 'By hex');
-    const view = el('select', {}, { change: (e) => { L.view = e.target.value; saveLayers(); build(); api.drawView(); } });
-    for (const [k, t] of [['cover', 'Land cover'], ['terrain', 'Terrain it would give']]) view.append(el('option', { value: k, textContent: t, selected: L.view === k }));
+    const view = MM.ui.select(L.view, [['cover', 'Land cover'], ['terrain', 'Terrain it would give']], (v) => { L.view = v; saveLayers(); build(); api.drawView(); });
     box.append(row('Show as', view));
     if (L.view === 'terrain') box.append(terrainLegend(doc));
     else box.append(byHexLegend(lc));
@@ -700,13 +669,11 @@
     // the terrain rule
     box = step(card, 3, 'Make terrain from it');
     box.append(el('p', { className: 'help', textContent: isCamp() ? 'Woodland → forest, water → water, wetland → marsh, everything else (cropland too) → clear. Heights stay as they are.' : 'Woodland → forest, cropland → field, water → water, wetland → marsh, everything else → clear. Heights stay as they are.' }));
-    const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
-    for (const [k, t] of [['all', 'All hexes'], ['empty', 'Only hexes with no terrain']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
+    const only = MM.ui.select(L.only, [['all', 'All hexes'], ['empty', 'Only hexes with no terrain']], (v) => { L.only = v; saveLayers(); build(); api.drawView(); });
     box.append(row('Apply to', only));
-    const n = I().terrainPlan(doc, lc, L.only, terrainOpt()).changes.length, ab = el('div', { className: 'btnrow' });
-    ab.append(el('button', { type: 'button', className: 'primary', disabled: !n, textContent: n ? `Apply terrain (${n} hex${n === 1 ? '' : 'es'})` : 'Terrain already matches',
-      title: 'Paint the terrain onto the map: one undo step' }, { click: applyTerrain }));
-    box.append(ab);
+    const n = I().terrainPlan(doc, lc, L.only, terrainOpt()).changes.length;
+    box.append(MM.ui.buttons(MM.ui.button(n ? `Apply terrain (${n} hex${n === 1 ? '' : 'es'})` : 'Terrain already matches', applyTerrain,
+      { tone: 'primary', disabled: !n, title: 'Paint the terrain onto the map: one undo step' })));
   }
 
   /* Reading a raw layer into hexes (the saved middle layers): which raw layer, where it is saved, and the
@@ -724,10 +691,9 @@
     const grown = !!rec && !why && I().grown(api.doc(), rec);
     if (grown) box.append(el('p', { className: 'help warn', textContent: extending ? `The map grew: reading ${M.what} for the new ground…` : `The map grew since it was read: the new ground has no ${M.what} yet. Read it again.` }));
     if (ms.err) box.append(el('p', { className: 'help warn', textContent: `Could not read ${M.what} into hexes: ${ms.err}` }));
-    const br = el('div', { className: 'btnrow' }), can = ready(name);
-    br.append(el('button', { type: 'button', className: rec && !why && !grown ? '' : 'primary', disabled: !can || !!ms.reading, textContent: ms.reading ? 'Reading…' : rec ? 'Read again' : M.readLabel || 'Read into hexes',
-      title: can ? title : `Show ${M.label} in step 1 first: hexes are read from its data` }, { click: () => readMid(name) }));
-    box.append(br);
+    const can = ready(name);
+    box.append(MM.ui.buttons(MM.ui.button(ms.reading ? 'Reading…' : rec ? 'Read again' : M.readLabel || 'Read into hexes', () => readMid(name),
+      { tone: rec && !why && !grown ? undefined : 'primary', disabled: !can || !!ms.reading, title: can ? title : `Show ${M.label} in step 1 first: hexes are read from its data` })));
     if (!can && !ms.reading) box.append(el('p', { className: 'help', textContent: rec ? `To read it again, show ${M.label} in step 1.` : `Show ${M.label} in step 1 first.` }));
   }
   async function readMid(name) {
@@ -877,38 +843,29 @@
     let min = fine;
     while (!fits(min)) min += fine;
     const max = Math.max(auto * 4, Math.ceil(hi - lo) + 1, min + fine);
-    const out = el('span', { className: 'val', textContent: '' }), autoBtn = el('button', { type: 'button', className: 'small', pressed: !hd.step, textContent: `Auto (${fmtM(auto)} m)`,
-      title: `The smallest round step that keeps the map within levels 0–${autoTop()}: ${auto} m here` });
-    const show = () => { out.textContent = `${fmtM(hd.step || auto)} m`; autoBtn.classList.toggle('active', !hd.step); autoBtn.setAttribute('aria-pressed', String(!hd.step)); };
-    let dragging = false;
-    const slider = el('input', { type: 'range', min, max, step: fine, value: Math.min(max, Math.max(min, hd.step || auto)) }, {
-      input: (e) => {
-        if (!dragging) { api.snapshot(); dragging = true; }
-        hd.step = +e.target.value;
-        dataRev++; show(); refresh(); api.drawView();
-      },
-      change: () => { dragging = false; api.dropSnapshotIfUnchanged(); api.saveSoon(); build(); },
-    });
-    autoBtn.addEventListener('click', () => { if (!hd.step) return; api.snapshot(); hd.step = null; api.dropSnapshotIfUnchanged(); api.saveSoon(); dataRev++; build(); api.drawView(); });
-    box.append(row('Metres per level', [slider, out]));
+    const autoBtn = MM.ui.button(`Auto (${fmtM(auto)} m)`, () => { if (!hd.step) return; api.snapshot(); hd.step = null; api.dropSnapshotIfUnchanged(); api.saveSoon(); dataRev++; build(); api.drawView(); },
+      { small: true, pressed: !hd.step, title: `The smallest round step that keeps the map within levels 0–${autoTop()}: ${auto} m here` });
+    // while the thumb moves the step is tried on the heights (no undo step yet); letting go makes it one undo step
+    const step0 = hd.step, v0 = Math.min(max, Math.max(min, hd.step || auto));
+    let shown = v0;
+    const tryStep = (v) => { hd.step = v === v0 ? step0 : v; MM.ui.setPressed(autoBtn, !hd.step); dataRev++; refresh(); api.drawView(); };
+    const slider = MM.ui.slider(v0, { min, max, step: fine, format: (v) => `${fmtM(v)} m`,
+      onInput: (v) => { if (v === shown) return; shown = v; tryStep(v); },
+      onCommit: (v) => { hd.step = step0; api.snapshot(); hd.step = v; api.dropSnapshotIfUnchanged(); api.saveSoon(); build(); } });
+    box.append(row('Metres per level', slider));
     box.lastChild.title = 'How much higher each level is';
-    const ar = el('div', { className: 'btnrow' });
-    ar.append(autoBtn);
-    box.append(ar);
-    show();
+    box.append(MM.ui.buttons(autoBtn));
     let legend = levelLegend(doc);
     box.append(legend);
     // while dragging, only the legend and the Apply button follow (rebuilding the panel would drop the drag)
     const refresh = () => { const nl = levelLegend(doc); legend.replaceWith(nl); legend = nl; applyLabel(); };
-    const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
-    for (const [k, t] of [['all', 'All hexes'], ['empty', 'Only hexes with no elevation']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
+    const only = MM.ui.select(L.only, [['all', 'All hexes'], ['empty', 'Only hexes with no elevation']], (v) => { L.only = v; saveLayers(); build(); api.drawView(); });
     box.append(row('Apply to', only));
     box.lastChild.title = 'Level 0 counts as no elevation';
-    const ab = el('div', { className: 'btnrow' }), apply = el('button', { type: 'button', className: 'primary', title: 'Set the hexes\' elevation: one undo step' }, { click: applyLevels });
+    const apply = MM.ui.button('', applyLevels, { tone: 'primary', title: 'Set the hexes\' elevation: one undo step' });
     const applyLabel = () => { const n = levelPlan(doc).changes.length; apply.disabled = !n; apply.textContent = n ? `Apply levels (${hexes(n)})` : 'Levels already match'; };
     applyLabel();
-    ab.append(apply);
-    box.append(ab);
+    box.append(MM.ui.buttons(apply));
   }
   const fmtM = (v) => String(+v.toFixed(1));
   // each level's height range on this map and how many hexes it would get
@@ -1011,50 +968,41 @@
 
     box = step(card, 3, 'Make rivers from them');
     layerRows(box, 'rivers', 'Preview');
-    const mode = el('select', {}, { change: (e) => { L.mode = e.target.value; saveLayers(); build(); api.drawView(); } });
-    for (const [k, t] of [['edges', 'Along hex edges'], ['real', 'As they are']]) mode.append(el('option', { value: k, textContent: t, selected: L.mode === k }));
+    const mode = MM.ui.select(L.mode, [['edges', 'Along hex edges'], ['real', 'As they are']], (v) => { L.mode = v; saveLayers(); build(); api.drawView(); });
     box.append(row('Course', mode));
     box.lastChild.title = 'Along hex edges: each river follows the run of hex edges closest to it, so it is clear which hexes it runs between. As they are: the real course, lightly simplified.';
     /* Freedom: how freely a river along hex edges may leave them. Dragging previews live; the whole drag is one undo
        step, and the value is saved with the lines (like metres per level with the heights). */
     let refresh = () => {};
     if (L.mode === 'edges') {
-      const out = el('span', { className: 'val' }), show = () => { out.textContent = `${Math.round(riverFreedom(doc) * 100)}%`; };
-      let dragging = false;
-      const slider = el('input', { type: 'range', min: 0, max: 100, step: 5, value: Math.round(riverFreedom(doc) * 100) }, {
-        input: (e) => {
-          if (!dragging) { api.snapshot(); dragging = true; }
-          lr.freedom = +e.target.value / 100;
-          dataRev++; show(); refresh(); api.drawView();
-        },
-        change: () => { dragging = false; api.dropSnapshotIfUnchanged(); api.saveSoon(); build(); },
-      });
-      box.append(row('Freedom', [slider, out]));
+      // while the thumb moves the freedom is tried on the lines (no undo step yet); letting go makes it one undo step
+      const f0 = lr.freedom, v0 = Math.round(riverFreedom(doc) * 100) / 100;
+      let shown = v0;
+      const slider = MM.ui.slider(v0, { min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`,
+        onInput: (v) => { if (v === shown) return; shown = v; lr.freedom = v === v0 ? f0 : v; dataRev++; refresh(); api.drawView(); },
+        onCommit: (v) => { lr.freedom = f0; api.snapshot(); lr.freedom = v; api.dropSnapshotIfUnchanged(); api.saveSoon(); build(); } });
+      box.append(row('Freedom', slider));
       box.lastChild.title = '0%: exactly on the hex edges. Higher: the corners are cut and each river may touch its border edges anywhere in their middle half, leaning toward the real river, so a staircase of edges straightens out. It always stays on the same borders.';
-      show();
     }
     // a width per kind on this map
     const c = IL().countKinds(lr), sizes = riverSizes();
     for (const k of ['river', 'canal', 'stream', 'ditch']) {
       if (!c[k] && !(k === 'ditch' && c.drain)) continue;
       if (isCamp()) {
-        const mm = riverMM(), sel = el('select', {}, { change: (e) => { L.mm[k] = +e.target.value; saveLayers(); build(); api.drawView(); } });
-        for (const [v, t] of WIDTHS_MM) sel.append(el('option', { value: v, textContent: t, selected: v === mm[k] }));
+        const sel = MM.ui.select(riverMM()[k], WIDTHS_MM, (v) => { L.mm[k] = v; saveLayers(); build(); api.drawView(); }, { numeric: true });
         box.append(row(KIND_LABEL[k], sel));
         box.lastChild.title = `How wide to draw each ${KIND_LABEL[k].toLowerCase()} on paper`;
         continue;
       }
-      const sel = el('select', {}, { change: (e) => { L.sizes[k] = +e.target.value; saveLayers(); build(); api.drawView(); } });
-      for (const [v, t] of WIDTHS) sel.append(el('option', { value: v, textContent: t, selected: v === sizes[k] }));
+      const sel = MM.ui.select(sizes[k], WIDTHS, (v) => { L.sizes[k] = v; saveLayers(); build(); api.drawView(); }, { numeric: true });
       box.append(row(KIND_LABEL[k], sel));
       box.lastChild.title = `How wide to draw each ${KIND_LABEL[k].toLowerCase()}, in hexes across`;
     }
-    const only = el('select', {}, { change: (e) => { L.only = e.target.value; saveLayers(); build(); api.drawView(); } });
-    for (const [k, t] of [['all', 'Replace the map\'s rivers'], ['new', 'Only add rivers not drawn yet']]) only.append(el('option', { value: k, textContent: t, selected: L.only === k }));
+    const only = MM.ui.select(L.only, [['all', 'Replace the map\'s rivers'], ['new', 'Only add rivers not drawn yet']], (v) => { L.only = v; saveLayers(); build(); api.drawView(); });
     box.append(row('Apply to', only));
     // what it would do, and the Apply button; while the Freedom slider drags only these follow (rebuilding the panel would drop the drag)
-    const note = el('p', { className: 'help' }), ab = el('div', { className: 'btnrow' });
-    const apply = el('button', { type: 'button', className: 'primary', title: 'Draw the rivers on the map: one undo step' }, { click: applyRiversNow });
+    const note = el('p', { className: 'help' });
+    const apply = MM.ui.button('', applyRiversNow, { tone: 'primary', title: 'Draw the rivers on the map: one undo step' });
     refresh = () => {
       const p = riverPlan(doc), kinds = IL().WATER.filter((k) => p.counts[k]).map((k) => kindCount(k, p.counts[k])).join(', ');
       const notes = [p.same ? `The map already has these rivers (${kinds}).` : p.rivers.length ? `It would draw ${kinds}.` : 'It would draw no rivers.'];
@@ -1066,8 +1014,7 @@
       apply.textContent = p.rivers.length ? `Apply rivers (${p.rivers.length})` : p.replaced ? 'Remove rivers' : p.same ? 'Rivers already match' : 'No rivers to add';
     };
     refresh();
-    ab.append(apply);
-    box.append(note, ab);
+    box.append(note, MM.ui.buttons(apply));
   }
   function applyRiversNow() {
     const doc = api.doc();

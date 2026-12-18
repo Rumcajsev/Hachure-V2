@@ -112,7 +112,7 @@
   const TOOLS = TOOL_GROUPS.flat();
   // full explanation per tool, shown in the shortcuts popover
   const HINTS_FULL = {
-    select: 'Click to select; drag to move. Drag road/river points. Double-click a path to add a point. <b>Del</b> removes. Middle-drag or <b>Space</b>+drag pans, wheel zooms.',
+    select: 'Click to select; drag to move. Drag road/river points. Double-click a path to add a point. <b>Del</b> removes. Middle-drag or <b>Space</b>+drag pans, wheel zooms. A sea shore is edited in its own mode: <b>Edit shoreline</b> here or in the World tab\'s Shorelines card.',
     elev: 'Paint elevation level (keys <b>0–5</b>). Right-click paints level 0.',
     terrain: 'Paint terrain (keys <b>1–5</b>). Right-click clears terrain.',
     road: 'Click to add points, double-click / <b>Enter</b> / right-click to finish, <b>Backspace</b> undo point, <b>Esc</b> cancel. Snaps to other roads &amp; villages (hold <b>Alt</b> to disable). Railroads create railroad bridges across water by default.',
@@ -353,7 +353,9 @@
     if (!keepView) fitView();
     if (!traceOnly) { homeDraftRender = null; savedDraftPreview = null; }
     if (replacing) saveSoon(traceOnly);
-    if (traceOnly) drawView(); else requestRender();
+    cancelRefine();
+    // undo / redo (keepView) is answered like an edit; a newly opened map renders straight at full quality
+    if (traceOnly) drawView(); else if (keepView) requestRender(); else requestFullRender();
   }
   function updateHistory() {
     $('#btnUndo').disabled = !history.depth;
@@ -362,7 +364,10 @@
   const snapshot = () => { history.snapshot(doc); updateHistory(); };
   const dropSnapshotIfUnchanged = () => { history.discardUnchanged(doc); updateHistory(); };
   function restore(step) {
+    const coastMode = coastEditing();
     if (step) setDoc(step.doc, true, step.viewOnly);
+    // undo / redo while editing the shore stays in the Shoreline mode (the restored map has its own rings)
+    if (step && coastMode && doc.coast) { S.sel = { type: 'coast', obj: doc.coast, ri: -1, vi: -1, add: false }; buildSelection(); drawView(); }
     updateHistory();
   }
   const undo = () => restore(history.undo(doc));
@@ -383,7 +388,7 @@
     fontsReady: !!ready,
   });
   function syncDraftPreview() {
-    if (S.live) return;
+    if (S.live || refinePending) return; // a quick draft pass waiting for its full-quality refinement
     const sig = draftPreviewSig();
     if (!sig) return;
     let source = null, ready = false;
@@ -453,13 +458,23 @@
   }
 
   /* ---------- rendering ---------- */
-  let renderQueued = false, rendering = false;
-  function requestRender() {
+  // Above draft quality an edit is answered by a quick pass at DRAFT_K, then refined at S.previewK once
+  // edits rest for REFINE_MS. A quality change or a new map renders straight at S.previewK.
+  const DRAFT_K = 0.5, REFINE_MS = 300;
+  let renderQueued = false, rendering = false, wantFull = false, refineTimer = null, refinePending = false;
+  function cancelRefine() {
+    clearTimeout(refineTimer);
+    refineTimer = null;
+    refinePending = false;
+  }
+  function queueRender() {
     if (renderQueued) return;
     renderQueued = true;
     $('#busy').hidden = false;
     requestAnimationFrame(() => setTimeout(doRender, 0));
   }
+  function requestRender() { wantFull = false; queueRender(); }
+  function requestFullRender() { cancelRefine(); wantFull = true; queueRender(); }
   function doRender() {
     renderQueued = false;
     if (!home.hidden) {
@@ -474,8 +489,12 @@
       if (doc.network && doc.network.unshaped) { $('#busy').textContent = 'Drawing the roads…'; MM.NetworkPanel.finish(); return; }
     }
     rendering = true;
-    // painting stays at the chosen preview quality: hex edits only redraw the terrain around the touched hexes
-    const k = S.previewK, rev = docEditRev, fonts = fontsReady;
+    // hex edits only redraw the terrain around the touched hexes (each quality keeps its own terrain cache)
+    const draft = !wantFull && S.previewK > DRAFT_K;
+    wantFull = false;
+    clearTimeout(refineTimer);
+    refineTimer = null;
+    const k = draft ? DRAFT_K : S.previewK, rev = docEditRev, fonts = fontsReady;
     try {
       S.rendered = MM.renderMap(doc, k);
       renderRev++;
@@ -490,6 +509,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       $('#renderInfo').textContent = 'Render error: ' + e.message;
     }
     rendering = false;
+    refinePending = draft;
+    if (draft) refineTimer = setTimeout(() => { refineTimer = null; wantFull = true; queueRender(); }, REFINE_MS);
     $('#busy').hidden = !renderQueued;
     drawView();
     syncDraftPreview();
@@ -982,6 +1003,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if (l) { ctx.font = l.font; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = doc.style.labelColor; ctx.fillText(l.text, l.x, l.y); }
     }
     if (areaMap() && doc.areas) drawAreaGuides(ctx, px);
+    if (coastEditing()) drawCoastGuides(ctx, px);
     // selection outline
     if (S.sel && (S.sel.type === 'point' || S.sel.type === 'pointLabel' || S.sel.type === 'place')) {
       const n = S.sel.obj, R = ((S.sel.type === 'place' ? doc.style.netDot : n.key ? doc.style.netKeyDot * 1.6 : doc.style.netDot) * MM.PXMM) + 5 * px;
@@ -1521,6 +1543,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       return;
     }
     // select tool
+    if (coastEditing()) { coastMouseDown(e, mx, my); return; }
     if (graphView()) {
       // the graph: drag a town to move it, Shift-drag from a town to another to join them, double-click a settlement to add it
       const hit = MM.NetworkPanel.graphPick(doc, mx, my, S.view.z);
@@ -1685,6 +1708,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const p = snapPoint([mx, my], type, e.altKey || (obj.net && vi > 0 && vi < obj.pts.length - 1));
       others[vi] = p || save;
       liveChanged(obj);
+    } else if (drag.kind === 'coastVertex') {
+      if (doc.coast && MM.Coast.Edit.moveVertex(doc, doc.coast, drag.ri, drag.vi, mx, my)) { drag.moved = true; coastEdited(true); }
     } else if (drag.kind === 'fieldVertex') {
       const p = snapPoint([mx, my], drag.hit.type, e.altKey);
       for (const q of drag.group) { q[0] = p[0]; q[1] = p[1]; }
@@ -1750,6 +1775,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (kind === 'paint') endStroke();
     if (kind === 'exPaint' || kind === 'exRect') layoutEdited();
     if (kind === 'fieldVertex') S.dragGroup = null;
+    if (kind === 'coastVertex') { clearTimeout(liveTimer); if (dr.moved) coastEdited(); else drawView(); }
     if (S.live) liveDone();
     if (kind === 'move' || kind === 'vertex' || kind === 'fieldVertex' || kind === 'point' || kind === 'pointLabel') buildSelection();
     if (kind === 'vertex' && dr.hit.obj.net && campaign()) netVertexDone(dr);
@@ -1864,6 +1890,178 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     zoomAt(x, y, factor, actual);
   }
 
+  /* ---------- shoreline editing (doc.coast, MM.Coast.Edit) ----------
+     A mode of the select tool, entered from the Shorelines card (World tab) or the select tool's options (Edit tab),
+     so normal clicks never move the shore. While it lasts S.sel is { type: 'coast', obj: doc.coast, ri, vi, add }
+     (the ring and point picked, -1 for none; add: the next click adds a ring there). Drag a point to move it (one
+     undo step on release), double-click the shore to add a point, Del removes the point (or the ring) picked. Points
+     past the map's edge are locked. The hexes are never changed by an edit (Match water hexes does that). Esc, Done
+     or another tool ends it. */
+  const coastEditable = () => !!(doc && doc.coast && MM.Coast && MM.Coast.Edit && Array.isArray(doc.coast.rings) && MM.Kinds.of(doc) !== 'area');
+  function coastEditing() { return !!(S.sel && S.sel.type === 'coast'); }
+  function editCoast(on) {
+    if (on) {
+      if (!coastEditable()) return;
+      if (graphView()) { flash('Graph view: switch the Network card back to <b>Map</b> to edit the shore.'); return; }
+      if (S.tool !== 'select') setTool('select');
+      if (S.drawing) finishPath();
+      S.sel = { type: 'coast', obj: doc.coast, ri: -1, vi: -1, add: false };
+      setTab('edit');
+      flash('Shoreline: drag a point to move it, double-click the shore to add one, <b>Del</b> removes it. <b>Esc</b> or <b>Done</b> finishes.');
+    } else if (coastEditing()) S.sel = null;
+    buildSelection();
+    drawView();
+  }
+  // after an edit: the card keeps its settings; live (a drag) redraws the view now and the map once the mouse rests
+  function coastEdited(live) {
+    if (MM.CoastPanel) MM.CoastPanel.edited(doc);
+    if (coastEditing()) S.sel.obj = doc.coast;
+    if (live) { drawView(); saveSoon(); clearTimeout(liveTimer); liveTimer = setTimeout(requestRender, 180); return; }
+    changed();
+    buildSelection();
+    MM.GeoPanel.build();
+  }
+  function coastMouseDown(e, mx, my) {
+    const Ed = MM.Coast.Edit, c = doc.coast, s = S.sel, tol = 9 / S.view.z;
+    if (!c) { editCoast(false); return; }
+    if (e.button !== 0) return;
+    if (s.add) {
+      snapshot();
+      const res = Ed.addRing(doc, c, mx, my, S.coastRing || 1);
+      dropSnapshotIfUnchanged();
+      s.add = false;
+      if (res) { s.ri = res.ri; s.vi = -1; flash(res.island ? 'Island added: drag its points into shape.' : 'Sea added (a bay, lagoon or pool): drag its points into shape.'); }
+      coastEdited();
+      return;
+    }
+    const v = Ed.vertexAt(doc, c, mx, my, tol);
+    if (v && !v.locked) {
+      s.ri = v.ri; s.vi = v.vi;
+      snapshot();
+      drag = { kind: 'coastVertex', ri: v.ri, vi: v.vi, moved: false };
+      buildSelection(); drawView();
+      return;
+    }
+    const seg = Ed.segmentAt(doc, c, mx, my, tol);
+    if (e.detail >= 2 && seg) {
+      snapshot();
+      const vi = Ed.insertVertex(doc, c, seg.ri, seg.i, seg.p);
+      if (vi < 0) { dropSnapshotIfUnchanged(); return; }
+      s.ri = seg.ri; s.vi = vi;
+      drag = { kind: 'coastVertex', ri: seg.ri, vi, moved: true }; // the new point can be dragged at once; one undo step
+      coastEdited(true);
+      buildSelection();
+      return;
+    }
+    if (v && v.locked) flash('Points past the map\u2019s edge are locked: they close the sea along the cut, which is not shore.');
+    s.ri = seg ? seg.ri : v ? v.ri : Ed.ringAt(c, mx, my); s.vi = -1;
+    buildSelection(); drawView();
+  }
+  function coastDelete() {
+    const s = S.sel, c = doc.coast, Ed = MM.Coast.Edit;
+    if (!c) { editCoast(false); return; }
+    if (s.ri >= 0 && s.vi >= 0) {
+      snapshot();
+      const why = Ed.deleteVertex(doc, c, s.ri, s.vi);
+      dropSnapshotIfUnchanged();
+      if (why) { flash(why); return; }
+      s.vi = -1;
+      coastEdited();
+    } else if (s.ri >= 0) coastRemoveRing();
+  }
+  function coastRemoveRing() {
+    const s = S.sel, c = doc.coast;
+    if (!c || s.ri < 0) return;
+    snapshot();
+    const left = MM.Coast.Edit.removeRing(c, s.ri);
+    if (!left) MM.Coast.remove(doc);
+    dropSnapshotIfUnchanged();
+    s.ri = -1; s.vi = -1;
+    if (!left) {
+      S.sel = null;
+      flash('That was the last ring: the map has no sea now. Undo brings it back.');
+      changed(); buildSelection(); MM.GeoPanel.build();
+      return;
+    }
+    coastEdited();
+  }
+  function coastPanel(box, s) {
+    const c = doc.coast, Ed = MM.Coast.Edit;
+    if (!c) { S.sel = null; box.hidden = true; updateEditEmpty(); return; }
+    s.obj = c;
+    if (!(s.ri >= 0 && c.rings[s.ri])) { s.ri = -1; s.vi = -1; }
+    if (s.vi >= 0 && !c.rings[s.ri][s.vi]) s.vi = -1;
+    const R = s.ri >= 0 ? c.rings[s.ri] : null, n = c.rings.reduce((a, r) => a + r.length, 0);
+    box.append(el('h3', { textContent: 'Shoreline' }));
+    box.append(el('p', { className: 'help', textContent: `${c.rings.length} ${c.rings.length === 1 ? 'ring' : 'rings'} of sea, ${n} points${c.edited ? ', edited by hand' : ''}.` +
+      (R ? ` Picked: ${Ed.ringKind(c, s.ri) === 'island' ? 'an island' : 'a ring of sea'} of ${R.length} points${s.vi >= 0 ? `, point ${s.vi + 1}` : ''}.` : ' Click the shore to pick its ring.') }));
+    const one = (text, title, fn, cls) => el('button', { type: 'button', textContent: text, title, className: cls || '' }, { click: fn });
+    const act = (fn) => () => { snapshot(); const r = fn(); dropSnapshotIfUnchanged(); coastEdited(); return r; };
+    let br = el('div', { className: 'btnrow' });
+    br.append(el('button', { type: 'button', textContent: 'Add island or sea', pressed: !!s.add,
+      title: 'Click the map: at sea it adds an island, on land a bit of sea (a lagoon or pool). Then drag its points into shape.' },
+      { click: () => { s.add = !s.add; buildSelection(); drawView(); if (s.add) flash('Click at sea for an island, on land for a bit of sea. <b>Esc</b> cancels.'); } }));
+    box.append(br);
+    if (S.coastRing == null) S.coastRing = 1;
+    if (s.add) box.append(row('Size (hexes)', control(S, 'coastRing', { type: 'range', min: 0.5, max: 4, step: 0.1 }, drawView)));
+    if (R) {
+      br = el('div', { className: 'btnrow' });
+      br.append(
+        one('Simplify', 'Fewer points on this ring (to a tenth of a hex); points past the map\u2019s edge stay', act(() => { const g = Ed.simplifyRing(doc, c, s.ri, 0.1); s.vi = -1; flash(g ? `${g} ${g === 1 ? 'point' : 'points'} fewer.` : 'Nothing to simplify.'); })),
+        one('Smooth', 'Round off this ring\u2019s corners (one pass; it doubles the points)', act(() => { Ed.smoothRing(doc, c, s.ri); s.vi = -1; })),
+      );
+      if (s.vi >= 0) br.append(one('Delete point', 'Take the picked point off (Del)', () => coastDelete(), 'danger'));
+      br.append(one('Delete ring', 'Take this whole ring away (an island goes back to sea, a bit of sea to land)', () => coastRemoveRing(), 'danger'));
+      box.append(br);
+    }
+    br = el('div', { className: 'btnrow' });
+    if (!campaign() && MM.CoastPanel) br.append(one('Match water hexes', 'Paint the game\u2019s water hexes to follow this shore (hand-painted terrain is kept unless the Shorelines card\u2019s Hexes setting says every hex). One undo step.', () => MM.CoastPanel.resync()));
+    br.append(one('Done', 'Leave shoreline editing (Esc)', () => editCoast(false), 'primary'));
+    box.append(br);
+    box.append(el('p', { className: 'help', innerHTML: 'Drag a point to move it · double-click the shore to add one · <kbd>Del</kbd> removes the picked point (or ring). Grey points past the map\u2019s edge are locked. Editing never repaints hexes: <b>Match water hexes</b> does, when you want it.' }));
+  }
+  // the rings, their points (the picked ring's bigger) and the locked points past the edge; only what is in view
+  function drawCoastGuides(ctx, px) {
+    const c = doc.coast;
+    if (!c) return;
+    const s = S.sel, dpr = window.devicePixelRatio || 1, vw = canvas.width / dpr / S.view.z, vh = canvas.height / dpr / S.view.z;
+    const x0 = S.view.x - 10 * px, y0 = S.view.y - 10 * px, x1 = S.view.x + vw + 10 * px, y1 = S.view.y + vh + 10 * px;
+    const seen = (p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1, Ed = MM.Coast.Edit;
+    ctx.save();
+    ctx.lineJoin = ctx.lineCap = 'round';
+    c.rings.forEach((R, ri) => {
+      const pick = ri === s.ri;
+      ctx.beginPath(); R.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath();
+      ctx.strokeStyle = pick ? '#ffd36a' : 'rgba(160,215,255,.95)'; ctx.lineWidth = (pick ? 2 : 1.4) * px;
+      ctx.setLineDash(pick ? [] : [5 * px, 3 * px]);
+      guideStroke(ctx, px, pick ? 0.6 : 0.4);
+    });
+    ctx.setLineDash([]);
+    // the points: every ring's when they are not too crowded on screen, the picked ring's always
+    let shown = 0;
+    for (const R of c.rings) for (const p of R) if (seen(p)) shown++;
+    const crowded = shown > 2500;
+    c.rings.forEach((R, ri) => {
+      const pick = ri === s.ri;
+      if (crowded && !pick) return;
+      for (let vi = 0; vi < R.length; vi++) {
+        const p = R[vi];
+        if (!seen(p)) continue;
+        if (Ed.locked(doc, p)) { ctx.fillStyle = 'rgba(120,120,120,.8)'; ctx.fillRect(p[0] - 2.5 * px, p[1] - 2.5 * px, 5 * px, 5 * px); continue; }
+        ctx.beginPath(); ctx.arc(p[0], p[1], (pick ? 4.5 : 3) * px, 0, Math.PI * 2);
+        ctx.fillStyle = pick && vi === s.vi ? '#ffd36a' : pick ? '#fff' : 'rgba(225,240,255,.95)';
+        ctx.fill(); ctx.strokeStyle = '#123f8c'; ctx.lineWidth = 1 * px; ctx.stroke();
+      }
+    });
+    // a ring to be added: its outline under the cursor
+    if (s.add && S.hover) {
+      ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 1.5 * px; ctx.setLineDash([4 * px, 3 * px]);
+      ctx.beginPath(); ctx.arc(S.hover[0], S.hover[1], ((S.coastRing || 1) * doc.hexSize * Math.sqrt(3)) / 2, 0, Math.PI * 2); guideStroke(ctx, px);
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
   /* ---------- keyboard ---------- */
   window.addEventListener('keydown', (e) => {
     const tag = (e.target.tagName || '').toLowerCase();
@@ -1911,6 +2109,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     if (k === 'Delete' || k === 'Backspace') { deleteSelection(); return; }
     if(k==='Escape' && S.tool==='marker') { drag=null; setTool('select'); return; }
+    if (k === 'Escape' && coastEditing() && (S.sel.add || S.sel.ri >= 0)) { S.sel.add = false; S.sel.ri = -1; S.sel.vi = -1; buildSelection(); drawView(); return; }
     if (k === 'Escape') { S.sel = null; buildSelection(); drawView(); return; }
     const map = { v: 'select', e: 'elev', t: 'terrain', r: 'road', i: 'river', n: 'bigriver', h: 'town', u: 'house', x: 'crossing', l: 'label', m: 'marker', a: 'trace', w: 'works', b: 'fort', g: 'field', k: 'key', c: 'exclude' };
     if (k.toLowerCase() === 'p') { setProduction(!S.production); return; }
@@ -1929,6 +2128,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function deleteSelection() {
     const s = S.sel;
     if (!s) return;
+    if (s.type === 'coast') { coastDelete(); return; }
     if (graphView() || s.type === 'gnode' || s.type === 'gedge' || s.type === 'gplace') {
       if (s.type === 'gnode') { snapshot(); C.graphRemoveTown(doc, s.obj.id); S.sel = null; graphEdited(); }
       else if (s.type === 'gedge') { snapshot(); C.graphDisconnect(doc, s.obj.id); S.sel = null; graphEdited(); }
@@ -2002,30 +2202,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     box.replaceChildren();
   }
-  let fieldId = 0;
-  function row(label, ctl, val) {
-    const d = document.createElement('div');
-    d.className = 'row';
-    const c = document.createElement('div');
-    c.className = 'ctl';
-    const parts = [].concat(ctl);
-    c.append(...parts);
-    if (val) c.append(val);
-    const fields = c.querySelectorAll('input, select, textarea');
-    const s = document.createElement(fields.length === 1 ? 'label' : 'span');
-    s.textContent = label;
-    if (fields.length === 1) {
-      fields[0].id ||= 'field-' + ++fieldId;
-      s.htmlFor = fields[0].id;
-    } else {
-      c.setAttribute('role', 'group');
-      c.setAttribute('aria-label', label);
-    }
-    // sliders with a default: double-clicking the label resets them too
-    if (parts[0] && parts[0]._reset) { s.addEventListener('dblclick', parts[0]._reset); s.title = 'Double-click to reset to the default'; s.classList.add('resettable'); }
-    d.append(s, c);
-    return d;
-  }
+  // every setting row and control comes from js/ui.js (docs/settings-components.md)
+  const row = MM.ui.row;
   function setPressed(button, pressed) {
     button.classList.toggle('active', !!pressed);
     button.setAttribute('aria-pressed', String(!!pressed));
@@ -2037,101 +2215,62 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const k in on) e.addEventListener(k, on[k]);
     return e;
   }
-  // a control bound to obj[key]; commit() after change
+  /* A control bound to obj[key], built from js/ui.js. spec.type: color, range, select, check, number, text.
+     A range is a slider unless spec.ui is 'stepper' (exact numbers: counts, angles, sizes; see
+     docs/settings-components.md). spec.units is a stepper's unit text, spec.unit(v) a slider's readout text.
+     Every change is one undo step; a run of stepper clicks on the same setting merges into one. */
+  let lastStep = null;
   function control(obj, key, spec, onChange) {
     const v = MM.getPath(obj, key);
     const done = (nv) => { MM.setPath(obj, key, nv); onChange && onChange(); };
-    let snapTaken = false;
-    const begin = () => { if (!snapTaken) { snapshot(); snapTaken = true; } };
-    const end = () => { snapTaken = false; dropSnapshotIfUnchanged(); };
-    // colours and sliders apply once, when the picker closes or the slider is let go: re-rendering on every
-    // step of a drag makes them lag. While dragging only the slider's number follows along.
     const commit = (nv) => { snapshot(); done(nv); dropSnapshotIfUnchanged(); };
+    const label = spec.label;
     if (spec.type === 'color') {
       const property = key === 'color' ? 'labelColor' : key;
-      return MM.colourStrip(property, v || '#000000', commit, {
+      return MM.ui.colour(property, v || '#000000', commit, {
         style: doc.style, base: MM.getPath(MM.Kinds.STYLE[MM.Kinds.of(doc)], property),
         memory: obj === doc.style ? key : 'label.' + key,
       });
     }
-    if (spec.type === 'range' && spec.def != null) return defaultSlider(v ?? spec.def, spec, commit);
+    if ((spec.type === 'range' && spec.ui === 'stepper') || spec.type === 'number') {
+      const step = spec.ui === 'stepper' ? (spec.nudge || spec.step) : (spec.step || 1);
+      return MM.ui.stepper(v ?? spec.def ?? 0, { min: spec.min ?? -Infinity, max: spec.max ?? Infinity, step, unit: spec.units, unitName: spec.unitName, label, decimals: spec.decimals,
+        onCommit: (nv) => { mergedSnapshot(obj, key); done(nv); dropSnapshotIfUnchanged(); } });
+    }
     if (spec.type === 'range') {
-      const out = el('span', { className: 'val', textContent: fmt(v, spec.step) });
-      const inp = el('input', { type: 'range', min: spec.min, max: spec.max, step: spec.step, value: v }, {
-        input: (e) => { out.textContent = fmt(+e.target.value, spec.step); },
-        change: (e) => commit(+e.target.value),
-      });
-      return [inp, out];
+      return MM.ui.slider(v ?? spec.def ?? spec.min, { min: spec.min, max: spec.max, step: spec.step, def: spec.def, log: spec.log, label, title: spec.hint,
+        format: spec.unit || (spec.def ? undefined : (x) => fmt(x, spec.step)), onCommit: commit });
     }
     if (spec.type === 'select') {
-      const s = el('select', {}, { change: (e) => { snapshot(); const nv = spec.numeric ? +e.target.value : e.target.value; done(nv); dropSnapshotIfUnchanged(); } });
-      for (const o of spec.options) {
-        const [val, lab] = Array.isArray(o) ? o : [o, o];
-        s.append(el('option', { value: val, textContent: lab, selected: String(val) === String(v) }));
+      // two or three short choices are segments (all visible at once); longer lists a select
+      const opts = spec.options.map((o) => (Array.isArray(o) ? o : [o, o]));
+      if (spec.ui !== 'select' && opts.length <= 3 && opts.reduce((n, o) => n + String(o[1]).length, 0) <= 26) {
+        const nv = (x) => (spec.numeric ? +x : x);
+        return MM.ui.segments(String(v), opts.map(([value, text]) => ({ value: String(value), label: text })), { onPick: (x) => commit(nv(x)) });
       }
-      return s;
+      return MM.ui.select(v, spec.options, commit, { numeric: spec.numeric, ariaLabel: spec.label });
     }
-    if (spec.type === 'check') {
-      return el('input', { type: 'checkbox', checked: !!v }, { change: (e) => { snapshot(); done(e.target.checked); } });
-    }
-    if (spec.type === 'number') {
-      return el('input', { type: 'number', value: v, step: spec.step || 1 }, { change: (e) => { snapshot(); done(+e.target.value); dropSnapshotIfUnchanged(); } });
-    }
-    return el('input', { type: 'text', value: v ?? '' }, { focus: begin, input: (e) => done(e.target.value), blur: end });
+    if (spec.type === 'check') return MM.ui.toggle(!!v, (on) => { snapshot(); done(on); dropSnapshotIfUnchanged(); }, { title: spec.hint });
+    // text: the map follows each keystroke; the whole edit is one undo step
+    let snapTaken = false;
+    const f = MM.ui.text(v ?? '', {
+      multiline: spec.multiline, placeholder: spec.placeholder, ariaLabel: spec.label,
+      onInput: (nv) => { if (!snapTaken) { snapshot(); snapTaken = true; } done(nv); },
+      onCancel: () => { done(v ?? ''); },
+    });
+    f.addEventListener('blur', () => { if (snapTaken) { snapTaken = false; dropSnapshotIfUnchanged(); } });
+    return f;
+  }
+  // angles are exact numbers: a stepper in 15° steps, any whole degree typed
+  const ROTATION = { type: 'range', ui: 'stepper', min: -180, max: 180, step: 15, decimals: 0, units: '°', unitName: 'degrees' };
+  // one undo step for a run of changes to the same setting in quick succession (stepper clicks, arrow keys)
+  function mergedSnapshot(obj, key) {
+    const now = Date.now(), l = lastStep;
+    if (l && l.obj === obj && l.key === key && now - l.t < 1500 && l.depth === history.depth && !history.canRedo) { l.t = now; return; }
+    snapshot();
+    lastStep = { obj, key, t: now, depth: history.depth };
   }
   const fmt = (v, step) => (step >= 1 ? String(Math.round(v)) : (+v).toFixed(step >= 0.1 ? 1 : 2));
-
-  /* A slider with its default in the middle of the track. The left half runs from min to the default, the right
-     half from the default to max (each half logarithmic when spec.log, so ½× and 2× sit equally far out). The number
-     shows the value as a multiple of the default (1.00×), or in real units when spec.unit formats it. A default at
-     either end of the range keeps a plain linear track. Double-click (slider, number or label) resets to the default.
-     The stored value is unchanged: only the track and the number are remapped. */
-  const SLIDER_N = 1000;
-  function sliderMap(spec) {
-    const { min, max, def, step } = spec;
-    const centred = def > min && def < max, log = spec.log && min > 0;
-    const half = (a, b) => (log ? [(v) => Math.log(v / a) / Math.log(b / a), (t) => a * Math.pow(b / a, t)] : [(v) => (v - a) / (b - a), (t) => a + (b - a) * t]);
-    const [lo, loInv] = half(min, def), [hi, hiInv] = half(def, max), [all, allInv] = half(min, max);
-    const dec = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
-    const snap = (v) => +Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step)).toFixed(dec);
-    const toPos = (v) => {
-      v = Math.min(max, Math.max(min, v));
-      return centred ? (v <= def ? lo(v) * 0.5 : 0.5 + hi(v) * 0.5) : all(v);
-    };
-    const fromPos = (p) => {
-      if (!centred) return snap(allInv(p));
-      if (Math.abs(p - 0.5) < 0.012) return def; // a small detent at the default
-      return snap(p < 0.5 ? loInv(p * 2) : hiInv((p - 0.5) * 2));
-    };
-    return { toPos, fromPos };
-  }
-  const isDefault = (v, spec) => Math.abs(v - spec.def) < spec.step / 2;
-  const sliderText = (v, spec) => (spec.unit ? spec.unit(v) : spec.def ? `${(v / spec.def).toFixed(2)}×` : fmt(v, spec.step));
-  function defaultSlider(v, spec, commit) {
-    const m = sliderMap(spec);
-    const out = el('span', { className: 'val' });
-    const inp = el('input', { type: 'range', min: 0, max: SLIDER_N, step: 1 });
-    const show = (val) => {
-      out.textContent = sliderText(val, spec);
-      inp.setAttribute('aria-valuetext', out.textContent);
-      out.classList.toggle('changed', !isDefault(val, spec));
-      inp.title = out.title = spec.hint ? spec.hint + ' · double-click to reset' : `${isDefault(val, spec) ? 'Default' : 'Changed'} · stored value ${val} (default ${spec.def}) · double-click to reset`;
-    };
-    let cur = v;
-    const set = (val) => { cur = val; inp.value = Math.round(m.toPos(val) * SLIDER_N); show(val); };
-    set(v);
-    inp.addEventListener('input', () => show(m.fromPos(inp.value / SLIDER_N)));
-    inp.addEventListener('change', () => {
-      const val = m.fromPos(inp.value / SLIDER_N), was = cur;
-      set(val);
-      if (val !== was) commit(val);
-    });
-    const reset = () => { const was = cur; set(spec.def); if (was !== spec.def) commit(spec.def); };
-    inp.addEventListener('dblclick', reset);
-    out.addEventListener('dblclick', reset);
-    inp._reset = reset;
-    return [inp, out];
-  }
 
   // brush radii in hexes: a map with hidden hexes has small ones, so its brushes reach further
   const brushRadii = () => (MM.Kinds.hiddenGrid(doc) ? [0, 2, 4, 7, 11] : [0, 1, 2, 3]);
@@ -2146,18 +2285,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (f !== 1) { const src = o; o = { get size() { return (src.size ?? 0) / f; }, set size(v) { src.size = v * f; }, get canal() { return src.canal; }, set canal(v) { src.canal = v; }, get taperStart() { return src.taperStart; }, set taperStart(v) { src.taperStart = v; }, get taperEnd() { return src.taperEnd; }, set taperEnd(v) { src.taperEnd = v; } }; }
     const rebuild = () => (onChange ? buildSelection() : buildToolOptions());
     const commit = () => { onChange && onChange(); rebuild(); };
-    const chips = el('div', { className: 'chips' });
-    for (const [v, name] of MM.RIVER_SIZES)
-      chips.append(el('button', { textContent: name, pressed: Math.abs((o.size ?? 0) - v) < 0.005 }, { click: () => { if (onChange) snapshot(); o.size = v; commit(); } }));
-    box.append(row('Canal', control(o, 'canal', { type: 'check' }, onChange)));
-    box.lastChild.title = 'Draw straight runs between points with dark banks';
-    box.append(row('Size', chips));
+    const size = MM.RIVER_SIZES.find(([v]) => Math.abs((o.size ?? 0) - v) < 0.005);
+    const chips = MM.ui.chips(size ? size[0] : null, MM.RIVER_SIZES, { onPick: (v) => { if (onChange) snapshot(); o.size = v; commit(); } });
+    box.append(row('Canal', control(o, 'canal', { type: 'check' }, onChange), { title: 'Draw straight runs between points with dark banks' }));
+    box.append(row('Size', chips, { stack: true }));
     // logarithmic track, 0.01–1 hex with 0.1 in the middle, so the thin end gets as much travel as the wide end
     const widthText = (v) => `${v < 0.1 ? v.toFixed(3) : v.toFixed(2)} hex`;
     box.append(row('Width (hexes)', control(o, 'size', { type: 'range', min: 0.01, max: 1, step: 0.005, def: 0.1, log: true, unit: widthText }, () => onChange && onChange())));
     box.append(row('Narrows at start', control(o, 'taperStart', { type: 'check' }, () => onChange && onChange())));
-    box.append(row('Narrows at end', control(o, 'taperEnd', { type: 'check' }, () => onChange && onChange())));
-    box.lastChild.title = 'A dead-end backwater, or a river flowing out of view';
+    box.append(row('Narrows at end', control(o, 'taperEnd', { type: 'check' }, () => onChange && onChange()), { title: 'A dead-end backwater, or a river flowing out of view' }));
   }
 
   /* ---------- field controls (Field tool options and a selected field) ---------- */
@@ -2177,14 +2313,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function fieldControls(box, o, onChange) {
     const rebuild = () => (onChange ? buildSelection() : buildToolOptions());
     const chipRow = (label, key, opts, swatch) => {
-      const chips = el('div', { className: 'chips' });
-      for (const [v, name] of opts) {
-        const sw = swatch ? `<span class="sw" style="background:${swatch(v)}"></span>` : '';
-        chips.append(el('button', { innerHTML: sw + name, pressed: o[key] === v }, {
-          click: () => { if (onChange) snapshot(); o[key] = v; if (onChange) { onChange(); dropSnapshotIfUnchanged(); } rebuild(); },
-        }));
-      }
-      box.append(row(label, []), chips);
+      const chips = MM.ui.chips(o[key], opts.map(([value, name]) => ({ value, label: name, swatch: swatch && swatch(value) })), {
+        onPick: (v) => { if (onChange) snapshot(); o[key] = v; if (onChange) { onChange(); dropSnapshotIfUnchanged(); } rebuild(); },
+      });
+      box.append(row(label, chips, { stack: true }));
     };
     const tints = MM.Kinds.lookFor(doc).swatches(doc.style).parcels;
     chipRow('Tint', 'tint', FIELD_TINTS, (v) => { const i = MM.PARCEL_TINTS.indexOf(v); return i >= 0 ? tints[i] : 'transparent'; });
@@ -2193,7 +2325,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     chipRow('Texture', 'texture', FIELD_TEXTURES);
     // an orchard reuses the same three settings: row angle, tree size, strength
     const orchard = o.texture === 'orchard';
-    box.append(row(orchard ? 'Row angle' : 'Angle', control(o, 'angle', { type: 'range', min: -90, max: 90, step: 5 }, onChange)));
+    box.append(row(orchard ? 'Row angle' : 'Angle', control(o, 'angle', { type: 'range', ui: 'stepper', units: '°', unitName: 'degrees', min: -90, max: 90, step: 15 }, onChange)));
     box.append(row(orchard ? 'Tree size' : 'Thickness', control(o, 'thickness', { type: 'range', min: 0.3, max: 4, step: 0.1 }, onChange)));
     box.append(row(orchard ? 'Strength' : 'Line strength', control(o, 'strength', { type: 'range', min: 0, max: 1, step: 0.05 }, onChange)));
   }
@@ -2228,22 +2360,19 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if(obj) changed();
       if(rebuild) refresh(); else {repaint(); drawView();}
     };
-    const btn=(title,label,click,pressed)=>el('button',{title,textContent:label,pressed,ariaLabel:title},{click});
-    function strip(target,items,active,choose) {
-      const group=el('div',{className:'ann-strip'});
-      for(const [key,label] of Object.entries(items)) group.append(btn((items===A.shapes?'Shape: ':items===A.contents?'Inside: ':'')+key,label,()=>choose(key),active===key));
-      target.append(group);
-    }
-    if(!obj) strip(panel,{symbol:'Symbols',line:'Lines',area:'Areas'},mode,key=>{brush=brushes[key]; refresh();});
+    const btn=(title,label,click,opt={})=>MM.ui.button(label,click,{title,...opt});
+    const NAMES={hex:'Hex',circle:'Circle',square:'Square',triangle:'Triangle',diamond:'Diamond',rectangle:'Rectangle',star:'Star',none:'None',
+      text:'Text',cross:'Cross',flag:'Flag',arrow:'Arrow',anchor:'Anchor',image:'Picture',empty:'Empty'};
+    // glyph choices (shape, inside): one segment each, named for screen readers
+    const glyphs=(items,active,choose)=>MM.ui.segments(active,Object.entries(items).map(([value,g])=>({value,label:NAMES[value]||value,
+      icon:`<span class="glyph" aria-hidden="true">${g}</span>`})),{iconOnly:true,onPick:choose,className:'glyphs'});
+    const words=(items,active,choose)=>MM.ui.segments(active,Object.entries(items).map(([value,label])=>({value,label})),{onPick:choose});
+    if(!obj) panel.append(row('Draw',words({symbol:'Symbols',line:'Lines',area:'Areas'},mode,key=>{brush=brushes[key]; refresh();})));
     const details=el('details',{open:!!S.moreSymbol}); details.append(el('summary',{textContent:'More options'}));
     details.ontoggle=()=>{if(details.isConnected) S.moreSymbol=details.open;};
-    function range(target,label,key,value,min,max,step=1) {
-      const out=el('span',{className:'val',textContent:value});
-      const field=el('input',{type:'range',min,max,step,value});
-      field.oninput=()=>out.textContent=field.value;
-      field.onchange=()=>edit({[key]:+field.value},false);
-      target.append(row(label,[field,out]));
-    }
+    // exact sizes and angles get steppers, the line weight a slider (judged by eye)
+    const stepRow=(target,label,key,value,min,max,step,units,unitName)=>target.append(row(label,MM.ui.stepper(value,{min,max,step,units,unit:units,unitName,
+      onCommit:v=>edit({[key]:v},false)})));
     async function upload() {
       const file=el('input',{type:'file',accept:'image/png,image/svg+xml'});
       file.onchange=async()=>{
@@ -2257,50 +2386,44 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     if(symbol) {
       panel.append(preview); repaint();
-      panel.append(el('small',{textContent:'Shape'}));
-      strip(panel,A.shapes,m.shape||'hex',shape=>edit({shape}));
-      panel.append(el('small',{textContent:'Inside'}));
-      strip(panel,A.contents,m.inside||'text',inside=>inside==='image'?upload():edit({inside}));
+      panel.append(row('Shape',glyphs(A.shapes,m.shape||'hex',shape=>edit({shape})),{stack:true}));
+      panel.append(row('Inside',glyphs(A.contents,m.inside||'text',inside=>inside==='image'?upload():edit({inside})),{stack:true}));
       if(!m.inside || m.inside==='text') {
-        const input=el('input',{type:'text',value:m.text||'',placeholder:'A, HQ, 116 Pz…',ariaLabel:'Symbol text'});
         let started=false;
-        input.oninput=()=>{
-          if(obj && !started) snapshot();
-          started=true; m.text=input.value; repaint();
-          if(obj) changed(); else drawView();
-        };
-        input.onblur=()=>{started=false;};
-        panel.append(input);
+        const input=MM.ui.text(m.text||'',{placeholder:'A, HQ, 116 Pz…',
+          onInput:v=>{ if(obj && !started) snapshot(); started=true; m.text=v; repaint(); if(obj) changed(); else drawView(); }});
+        input.addEventListener('blur',()=>{started=false;});
+        panel.append(row('Text',input));
       }
     }
     const ink = m.customInk || A.palette(doc)[m.ink ?? 0];
-    const inks = MM.colourStrip('annotation', ink, (colour, i) =>
+    const inks = MM.ui.colour('annotation', ink, (colour, i) =>
       edit(i < 0 ? { customInk: colour } : { ink: i, customInk: null }),
       { style: doc.style, choices: A.palette(doc), index: m.customInk ? -1 : m.ink ?? 0 });
     panel.append(row('Ink', inks));
     function color(key, value) {
-      return MM.colourStrip(key === 'background' ? 'markerFill' : 'ink', m[key] || value,
+      return MM.ui.colour(key === 'background' ? 'markerFill' : 'ink', m[key] || value,
         colour => edit({ [key]: colour }), { style: doc.style, memory: 'annotation.' + key });
     }
     if(mode!=='line' && m.shape!=='none') {
-      strip(panel,{paper:'Paper',wash:'Tint',solid:'Solid',clear:'Clear',hatch:'Hatch'},m.fill||(symbol?'paper':'wash'),fill=>edit({fill,background:null}));
+      panel.append(row('Fill',words({paper:'Paper',wash:'Tint',solid:'Solid',clear:'Clear',hatch:'Hatch'},m.fill||(symbol?'paper':'wash'),fill=>edit({fill,background:null})),{stack:true}));
       details.append(row('Fill colour',color('background',doc.style.markerFill)));
     }
     if(symbol) {
-      if(m.shape!=='none') strip(panel,{none:'No edge',single:'Single',double:'Double'},m.border||(doc.style.look==='imperial'?'double':'single'),border=>edit({border}));
-      range(panel,'Hex %','size',m.size??Math.round(24*(m.scale??1)),10,160);
-      panel.append(btn('Match the grid','Fit hex',()=>{snapSymbols=true; const [x,y]=obj?markerAt(m.x,m.y):[];
-        edit({size:100,shape:'hex',turn:0,...(obj?{x,y}:{})});}));
-      panel.append(btn('Hold Alt for free placement','Snap to hexes',()=>{snapSymbols=!snapSymbols;refresh();},snapSymbols));
-      range(details,'Inside %','factor',m.factor??100,25,160);
-      range(details,'Turn','turn',m.turn||0,-180,180);
+      if(m.shape!=='none') panel.append(row('Edge',words({none:'None',single:'Single',double:'Double'},m.border||(doc.style.look==='imperial'?'double':'single'),border=>edit({border}))));
+      stepRow(panel,'Size','size',m.size??Math.round(24*(m.scale??1)),10,160,5,'%','per cent of a hex');
+      panel.append(row('Snap to hexes',MM.ui.toggle(snapSymbols,on=>{snapSymbols=on;refresh();}),{title:'Hold Alt for free placement'}));
+      panel.append(MM.ui.buttons(btn('Match the grid','Fit hex',()=>{snapSymbols=true; const [x,y]=obj?markerAt(m.x,m.y):[];
+        edit({size:100,shape:'hex',turn:0,...(obj?{x,y}:{})});})));
+      stepRow(details,'Inside size','factor',m.factor??100,25,160,5,'%','per cent');
+      stepRow(details,'Turn','turn',m.turn||0,-180,180,15,'°','degrees');
     } else {
-      panel.append(btn('Dashed stroke','Dashed',()=>edit({dash:!m.dash}),!!m.dash));
-      if(mode==='line') panel.append(btn('End arrow','Arrow',()=>edit({arrow:!m.arrow}),!!m.arrow));
+      panel.append(row('Dashed',MM.ui.toggle(!!m.dash,on=>edit({dash:on}))));
+      if(mode==='line') panel.append(row('End arrow',MM.ui.toggle(!!m.arrow,on=>edit({arrow:on}))));
     }
     details.append(row('Edge colour',color('edge',ink)));
-    range(details,'Weight','weight',m.weight??(doc.style.look==='imperial'?1:1.55),.5,8,.05);
-    details.append(btn('Use map colours and rules','Match look',()=>edit({customInk:null,edge:null,background:null,weight:null,border:null})));
+    details.append(row('Weight',MM.ui.slider(m.weight??(doc.style.look==='imperial'?1:1.55),{min:.5,max:8,step:.05,format:v=>v.toFixed(2),onCommit:v=>edit({weight:v},false)})));
+    details.append(MM.ui.buttons(btn('Use map colours and rules','Match look',()=>edit({customInk:null,edge:null,background:null,weight:null,border:null}))));
     panel.append(details);
     const style=()=>{
       const {x,y,id,points,...rest}=m;
@@ -2311,7 +2434,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     let saved=[];
     try { saved=JSON.parse(localStorage.getItem(key)||'[]'); } catch {}
     const store=()=>{try{localStorage.setItem(key,JSON.stringify(saved));refresh();}catch{alert('Browser storage is full. Preset changes could not be saved.');}};
-    const presets=el('div',{className:'btnrow'});
+    const presets=MM.ui.buttons(); presets.classList.add('compact');
     for(const entry of saved.filter(p=>p.style.mode===mode)) {
       presets.append(btn('Apply '+entry.name,entry.name,()=>{
         if(obj) snapshot();
@@ -2319,17 +2442,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         for(const k of Object.keys(m)) delete m[k];
         Object.assign(m,entry.style,obj?{id,x,y,points}:{});
         A.stamps.delete(m); if(obj) changed(); refresh();
-      }),btn('Remove '+entry.name,'×',()=>{saved=saved.filter(p=>p!==entry);store();}));
+      },{small:true}),btn('Remove '+entry.name,'×',()=>{saved=saved.filter(p=>p!==entry);store();},{small:true,ariaLabel:'Remove '+entry.name}));
     }
     presets.append(btn('Save current style','+ Save preset',()=>{
       const name=prompt('Preset name')?.trim(); if(!name)return;
       saved.push({name,style:style()});store();
-    }));
-    panel.append(presets);
-    if(obj) panel.append(btn('Use this style again','Place copies',()=>{brush=brushes[mode]=style();setTool('marker');}));
+    },{small:true}));
+    panel.append(row('Presets',presets,{stack:true}));
+    if(obj) panel.append(MM.ui.buttons(btn('Use this style again','Place copies',()=>{brush=brushes[mode]=style();setTool('marker');})));
     else {
-      panel.append(el('p',{className:'help',textContent:(symbol?'Click to stamp. Alt for free placement.':'Drag to draw.')+' Esc to finish.'}));
-      panel.append(btn('Switch to Select','Done',()=>setTool('select')));
+      panel.append(MM.ui.hint((symbol?'Click to stamp. Alt for free placement.':'Drag to draw.')+' Esc to finish.'));
+      panel.append(MM.ui.buttons(btn('Switch to Select','Done',()=>setTool('select'))));
     }
   }
 
@@ -2339,61 +2462,47 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const title = TOOLS.find((t) => t[0] === S.tool)[1].replace(/ \(.\)/, '');
     box.append(el('h3', { textContent: title }));
     const brushRow = () => {
-      const chips = el('div', { className: 'chips seg' });
       // on a map with hidden hexes the brush is as wide as it paints, in mm; on a battle map, how many hexes
       const hidden = MM.Kinds.hiddenGrid(doc), across = (r) => Math.round(((2 * r + 1) * doc.hexSize * Math.sqrt(3)) / MM.PXMM);
       if (S.brush >= brushRadii().length) S.brush = brushRadii().length - 1;
-      brushRadii().forEach((r, i) => { const n = 3 * r * (r + 1) + 1; chips.append(el('button', { textContent: hidden ? across(r) : n, title: hidden ? `About ${across(r)} mm across  ( [ / ] )` : `${n} ${n === 1 ? 'hex' : 'hexes'}  ( [ / ] )`, pressed: S.brush === i }, { click: () => { S.brush = i; buildToolOptions(); } })); });
-      box.append(row(hidden ? 'Brush (mm)' : 'Brush (hexes)', chips));
-      box.lastChild.title = 'Brush size: [ and ] change it';
+      const sizes = brushRadii().map((r, i) => { const n = 3 * r * (r + 1) + 1; return { value: i, label: String(hidden ? across(r) : n), title: hidden ? `About ${across(r)} mm across  ( [ / ] )` : `${n} ${n === 1 ? 'hex' : 'hexes'}  ( [ / ] )` }; });
+      box.append(row(hidden ? 'Brush (mm)' : 'Brush (hexes)', MM.ui.segments(S.brush, sizes, { onPick: (i) => { S.brush = i; buildToolOptions(); } }), { title: 'Brush size: [ and ] change it' }));
     };
     if (S.tool === 'elev') {
-      const chips = el('div', { className: 'chips' });
       const bands = MM.Kinds.lookFor(doc).swatches(doc.style).levels;
-      bands.slice(0, doc.style.levels.length).forEach((c, i) => chips.append(el('button', { innerHTML: `<span class="sw" style="background:${c}"></span>${i}`, title: `Level ${i} (${i})`, pressed: S.level === i }, { click: () => { S.level = i; buildToolOptions(); } })));
-      box.append(chips);
+      const levels = bands.slice(0, doc.style.levels.length).map((c, i) => ({ value: i, label: String(i), swatch: c, title: `Level ${i} (${i})` }));
+      box.append(row('Level', MM.ui.chips(S.level, levels, { onPick: (i) => { S.level = i; buildToolOptions(); } }), { stack: true }));
       brushRow();
     } else if (S.tool === 'terrain') {
-      const chips = el('div', { className: 'chips' });
       const sw = MM.Kinds.lookFor(doc).swatches(doc.style).terrain;
-      ['clear', 'forest', 'field', 'water', 'marsh'].forEach((t, i) => {
+      const kinds = ['clear', 'forest', 'field', 'water', 'marsh'].map((t, i) => {
         const name = t[0].toUpperCase() + t.slice(1);
-        chips.append(el('button', { innerHTML: `<span class="sw" style="background:${sw[t]}"></span>${name}`, title: `${name} (${i + 1})`, pressed: S.terrain === t }, { click: () => { S.terrain = t; buildToolOptions(); } }));
+        return { value: t, label: name, swatch: sw[t], title: `${name} (${i + 1})` };
       });
-      box.append(chips);
+      box.append(row('Terrain', MM.ui.chips(S.terrain, kinds, { onPick: (t) => { S.terrain = t; buildToolOptions(); } }), { stack: true }));
       brushRow();
     } else if (S.tool === 'road') {
-      const chips = el('div', { className: 'chips' });
-      for (const [id, name] of roadOptions()) chips.append(el('button', { textContent: name, pressed: (S.roadCls || 'road') === id }, { click: () => { S.roadCls = id; buildToolOptions(); } }));
-      box.append(row('Class', chips));
-      box.append(row('Snap to hex centres', el('input', { type: 'checkbox', checked: S.snapRoad }, { change: (e) => (S.snapRoad = e.target.checked) })));
+      box.append(row('Class', MM.ui.chips(S.roadCls || 'road', roadOptions(), { onPick: (id) => { S.roadCls = id; buildToolOptions(); } }), { stack: true }));
+      box.append(row('Snap to hex centres', MM.ui.toggle(S.snapRoad, (on) => (S.snapRoad = on))));
     } else if (S.tool === 'fort') {
       box.append(row('Shape', control(S.fortNew, 'shape', { type: 'select', options: [['bastion', 'Bastioned'], ['star', 'Star redoubt']] })));
-      box.append(row('Sides', control(S.fortNew, 'sides', { type: 'range', min: 3, max: 8, step: 1 })));
-      box.append(row('Ravelins', el('input', { type: 'checkbox', checked: S.fortNew.ravelins }, { change: (e) => (S.fortNew.ravelins = e.target.checked) })));
+      box.append(row('Sides', control(S.fortNew, 'sides', { type: 'range', ui: 'stepper', min: 3, max: 8, step: 1 })));
+      box.append(row('Ravelins', MM.ui.toggle(S.fortNew.ravelins, (on) => (S.fortNew.ravelins = on))));
     } else if (S.tool === 'works') {
-      box.append(row('Follow hex edges', el('input', { type: 'checkbox', checked: S.snapWorks }, { change: (e) => (S.snapWorks = e.target.checked) })));
-      box.append(row('Smooth curves', el('input', { type: 'checkbox', checked: S.worksSmooth }, { change: (e) => (S.worksSmooth = e.target.checked) })));
+      box.append(row('Follow hex edges', MM.ui.toggle(S.snapWorks, (on) => (S.snapWorks = on))));
+      box.append(row('Smooth curves', MM.ui.toggle(S.worksSmooth, (on) => (S.worksSmooth = on))));
     } else if (S.tool === 'field') {
       fieldControls(box, S.fieldNew, null);
     } else if (S.tool === 'river') {
-      box.append(row('Snap to hex corners', el('input', { type: 'checkbox', checked: S.snapRiver }, { change: (e) => (S.snapRiver = e.target.checked) })));
+      box.append(row('Snap to hex corners', MM.ui.toggle(S.snapRiver, (on) => (S.snapRiver = on))));
       riverControls(box, S.riverNew, null);
     } else if (S.tool === 'bigriver') {
-      const chips = el('div', { className: 'chips' });
-      for (const [v, name] of [['path', 'Path'], ['outline', 'Outline'], ['island', 'Island']]) chips.append(el('button', { textContent: name, pressed: S.bigNew.mode === v }, { click: () => { S.bigNew.mode = v; S.drawing = null; buildToolOptions(); drawView(); } }));
-      box.append(row('Draw', chips));
+      box.append(row('Draw', MM.ui.segments(S.bigNew.mode, [['path', 'Path'], ['outline', 'Outline'], ['island', 'Island']], { onPick: (v) => { S.bigNew.mode = v; S.drawing = null; buildToolOptions(); drawView(); } })));
       if (S.bigNew.mode === 'path') box.append(row('Width (hexes)', control(S.bigNew, 'width', { type: 'range', min: 0.8, max: 5, step: 0.1 }, drawView)));
       box.append(el('p', { className: 'help', textContent: { path: 'Click along the middle of the river and press Enter: it becomes water this wide, with corners on both banks to drag into shape. The path stays as the main current for the flow streaks.', outline: 'Click round both banks and close on the first corner.', island: 'Outline an island inside a big river; paint woods on it with the Terrain brush.' }[S.bigNew.mode] }));
     } else if (S.tool === 'town') {
       S.settlementTier = S.settlementTier || 'village';
-      const chips = el('div', { className: 'chips' });
-      for (const [v, name] of SETTLEMENT_TIERS_UI) {
-        chips.append(el('button', { textContent: name, pressed: S.settlementTier === v }, {
-          click: () => { S.settlementTier = v; buildToolOptions(); },
-        }));
-      }
-      box.append(row('Tier', chips));
+      box.append(row('Tier', MM.ui.segments(S.settlementTier, SETTLEMENT_TIERS_UI, { onPick: (v) => { S.settlementTier = v; buildToolOptions(); } })));
       box.append(el('p', { className: 'help', textContent: 'Village, Town or City. Click anywhere to place; options work across every map style.' }));
     } else if (S.tool === 'crossing') {
       if (!S.crossingKind) S.crossingKind = 'bridge';
@@ -2402,11 +2511,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       S.houseNew = S.houseNew || { shape: 'block', size: 1, rot: 0 };
       houseControls(box, S.houseNew, () => {}, buildToolOptions);
     } else if (S.tool === 'exclude') {
-      const seg = (label, key, opts) => {
-        const chips = el('div', { className: 'chips seg' });
-        for (const [v, name, tip] of opts) chips.append(el('button', { type: 'button', textContent: name, title: tip, pressed: S.exclude[key] === v }, { click: () => { S.exclude[key] = v; buildToolOptions(); drawView(); } }));
-        box.append(row(label, chips));
-      };
+      const seg = (label, key, opts) => box.append(row(label, MM.ui.segments(S.exclude[key], opts.map(([value, label, title]) => ({ value, label, title })), { onPick: (v) => { S.exclude[key] = v; buildToolOptions(); drawView(); } })));
       seg('Action', 'mode', [['exclude', 'Exclude', 'Leave hexes off the board'], ['restore', 'Restore', 'Bring excluded hexes back (right-drag does this too)']]);
       seg('Select', 'shape', [['brush', 'Brush', 'Paint over hexes'], ['rect', 'Rectangle', 'Drag a box: every hex whose centre is inside it']]);
       if (S.exclude.shape === 'brush') brushRow();
@@ -2415,6 +2520,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       excludedControls(box);
     } else if (S.tool === 'marker') {
       annotationPanel(box);
+    } else if (S.tool === 'select' && coastEditable()) {
+      box.append(el('p', { className: 'help', textContent: 'The map has a sea shore (World tab, Shorelines). Edit it to reshape bays, harbours and headlands, or add and delete islands.' }));
+      box.append(el('div', { className: 'btnrow' }));
+      box.lastChild.append(el('button', { type: 'button', textContent: 'Edit shoreline', title: 'Drag the shore\u2019s points on the map; Esc or Done finishes' }, { click: () => editCoast(true) }));
     }
     box.dataset.has = box.childElementCount > 1 ? '1' : ''; // only the title: nothing to show
     // the brushes and the river tool also show the World tab's card for the real-world data they match
@@ -2497,12 +2606,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     box.append(row('Lock in place', control(t, 'locked', { type: 'check' }, () => { upd(); buildToolOptions(); })));
     // placement, shown in mm on the sheet
     const mm = (v) => +(v / MM.PXMM).toFixed(1);
-    const num = (val, step, set, ariaLabel) => el('input', { type: 'number', step, value: val, ariaLabel: ariaLabel || null, disabled: t.locked }, {
-      change: (e) => { const v = +e.target.value; if (!isFinite(v)) return; snapshot(); set(v); dropSnapshotIfUnchanged(); upd(); buildTraceForm(); },
-    });
-    box.append(row('Centre (mm)', [num(mm(t.x), 0.5, (v) => (t.x = v * MM.PXMM), 'Centre X (mm)'), num(mm(t.y), 0.5, (v) => (t.y = v * MM.PXMM), 'Centre Y (mm)')]));
-    box.append(row('Width (mm)', num(mm(t.w * t.scale), 0.5, (v) => { if (v > 0) t.scale = (v * MM.PXMM) / t.w; })));
-    box.append(row('Rotation (°)', num(+(t.rot || 0).toFixed(2), 0.1, (v) => (t.rot = ((v + 540) % 360) - 180))));
+    const num = (val, opt, set) => MM.ui.stepper(val, { disabled: t.locked, ...opt,
+      onCommit: (v) => { mergedSnapshot(t, opt.key); set(v); dropSnapshotIfUnchanged(); upd(); buildTraceForm(); } });
+    const mmOpt = { step: 0.5, decimals: 1, unit: 'mm', unitName: 'millimetres' };
+    box.append(row('Centre across', num(mm(t.x), { ...mmOpt, key: 'x' }, (v) => (t.x = v * MM.PXMM))));
+    box.append(row('Centre down', num(mm(t.y), { ...mmOpt, key: 'y' }, (v) => (t.y = v * MM.PXMM))));
+    box.append(row('Width', num(mm(t.w * t.scale), { ...mmOpt, min: 1, key: 'w' }, (v) => { if (v > 0) t.scale = (v * MM.PXMM) / t.w; })));
+    box.append(row('Rotation', num(+(t.rot || 0).toFixed(2), { step: 15, decimals: 2, unit: '°', unitName: 'degrees', min: -180, max: 180, key: 'rot' }, (v) => (t.rot = ((v + 540) % 360) - 180))));
     const br = el('div', { className: 'btnrow' });
     br.append(
       el('button', { textContent: 'Align by two points', disabled: !(S.traceImg && S.traceImg.bmp) }, { click: startAlign }),
@@ -2519,7 +2629,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (o.rot == null) o.rot = 0;
     box.append(row('Shape', control(o, 'shape', { type: 'select', options: [['block', 'Block'], ['pair', 'Pair'], ['L', 'L-shape'], ['U', 'U courtyard']] }, upd)));
     box.append(row('Size', control(o, 'size', { type: 'range', min: 0.5, max: 2, step: 0.05 }, upd)));
-    box.append(row('Rotation', control(o, 'rot', { type: 'range', min: -180, max: 180, step: 1 }, upd)));
+    box.append(row('Rotation', control(o, 'rot', ROTATION, upd)));
     box.append(el('div', { className: 'btnrow' }));
     box.lastChild.append(el('button', { textContent: 'Rotate 90°' }, { click: () => { snapshot(); o.rot = ((o.rot + 90 + 180) % 360) - 180; upd(); rebuild(); } }));
     return box.lastChild;
@@ -2566,8 +2676,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         mouseleave: () => { S.hoverArea = null; drawView(); },
         click: () => { snapshot(); Ar.merge(doc, o.id, a.id); S.hoverArea = null; S.sel = { type: 'area', obj: o }; buildSelection(); buildMapForm(); changed(); },
       }));
-      box.append(row('Merge with', chips));
-      box.lastChild.title = 'The neighbour becomes part of this area, which keeps its number';
+      box.append(row('Merge with', chips, { stack: true, title: 'The neighbour becomes part of this area, which keeps its number' }));
     }
     areaTerrainPanel(box, [o]);
   }
@@ -2588,13 +2697,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       buildSelection();
     };
     box.append(el('h4', { textContent: 'Terrain' }));
-    const chips = el('div', { className: 'chips' });
-    chips.append(el('button', { textContent: 'None', title: 'No preset: terrain painted here by a preset is taken away; hand painting stays', pressed: same === 'none' }, { click: () => paint(() => AT.assign(doc, ids, null)) }));
-    for (const [k, P] of Object.entries(AT.PRESETS)) {
-      chips.append(el('button', { innerHTML: `<span class="sw" style="background:${sw[k === 'farmland' ? 'field' : k === 'open' ? 'clear' : P.main]}"></span>${P.label}`, pressed: same === k,
-        title: k === 'open' ? 'Open ground with a few copses' : `Mostly ${P.label.toLowerCase()}, in natural patches that carry on across borders into neighbours with the same preset` }, { click: () => paint(() => AT.assign(doc, ids, k)) }));
-    }
-    box.append(chips);
+    const presets = [{ value: 'none', label: 'None', title: 'No preset: terrain painted here by a preset is taken away; hand painting stays' },
+      ...Object.entries(AT.PRESETS).map(([k, P]) => ({ value: k, label: P.label, swatch: sw[k === 'farmland' ? 'field' : k === 'open' ? 'clear' : P.main],
+        title: k === 'open' ? 'Open ground with a few copses' : `Mostly ${P.label.toLowerCase()}, in natural patches that carry on across borders into neighbours with the same preset` }))];
+    box.append(row('Preset', MM.ui.chips(same, presets, { onPick: (k) => paint(() => AT.assign(doc, ids, k === 'none' ? null : k)) }), { stack: true }));
     const set = entries.filter(Boolean);
     if (!set.length) {
       box.append(el('p', { className: 'help', textContent: 'Pick a preset to paint these areas. Shift-click more areas to paint them together.' }));
@@ -2602,13 +2708,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     const max = Math.min(...set.map((e) => AT.PRESETS[e.p].max)), mean = set.reduce((v, e) => v + e.c, 0) / set.length;
     const S0 = AT.sheet(doc), now = AT.coverage(doc, ids, S0), hand = AT.handCount(doc, ids, S0);
-    const out = el('span', { className: 'val', textContent: `${Math.round(mean * 100)}%` });
-    const slider = el('input', { type: 'range', min: 0, max: Math.round(max * 100), step: 1, value: Math.round(mean * 100) }, {
-      input: (e) => { out.textContent = `${e.target.value}%`; },
-      change: (e) => paint(() => AT.setCover(doc, ids, +e.target.value / 100)),
-    });
-    box.append(row(same === 'open' ? 'Copses' : 'Cover', [slider, out]));
-    box.lastChild.title = 'How much of the area its preset\'s terrain covers (for Open, the copses). The patches come out close to it.';
+    const slider = MM.ui.slider(Math.round(mean * 100), { min: 0, max: Math.round(max * 100), step: 1, format: (v) => `${v}%`,
+      onCommit: (v) => paint(() => AT.setCover(doc, ids, v / 100)) });
+    box.append(row(same === 'open' ? 'Copses' : 'Cover', slider, { title: 'How much of the area its preset\'s terrain covers (for Open, the copses). The patches come out close to it.' }));
     const parts = AT.ORDER.filter((t) => now[t] >= 0.005).map((t) => `${t} ${Math.round(now[t] * 100)}%`);
     box.append(el('p', { className: 'help', textContent: `Now: ${parts.length ? parts.join(', ') : 'open'}.` + (hand ? ` ${hand} hex${hand > 1 ? 'es' : ''} painted by hand ${hand > 1 ? 'are' : 'is'} kept.` : '') }));
     const br = el('div', { className: 'btnrow' });
@@ -2621,16 +2723,16 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   function pointPanel(box, n) {
     const ed = doc.network.edits, sel = { type: 'point', id: n.id };
     box.append(el('h3', { textContent: n.key ? 'Key town' : 'Town' }));
-    const name = el('input', { type: 'text', value: n.name }, { change: (e) => {
-      const v = e.target.value.trim();
-      if (!v || v === n.name) { e.target.value = n.name; return; }
+    const name = MM.ui.text(n.name, { onCommit: (raw) => {
+      const v = raw.trim();
+      if (!v || v === n.name) { name.value = n.name; return; }
       snapshot(); C.rename(doc, n.id, v); dropSnapshotIfUnchanged(); changed(); buildSelection();
     } });
     box.append(row('Name', name));
-    box.append(row('Key town', el('input', { type: 'checkbox', checked: !!n.key }, { change: (e) => { snapshot(); C.setKey(doc, n.id, e.target.checked); campaignRegen(sel); } })));
-    box.lastChild.title = 'A key town is always a point and gets chaussées to its neighbouring key towns';
-    box.append(row('Always a point', el('input', { type: 'checkbox', checked: ed.pinned.includes(n.id) }, { change: (e) => { snapshot(); C.pin(doc, n.id, e.target.checked); campaignRegen(sel); } })));
-    box.lastChild.title = 'Kept as a point whatever the spacing and the towns round it';
+    box.append(row('Key town', MM.ui.toggle(!!n.key, (on) => { snapshot(); C.setKey(doc, n.id, on); campaignRegen(sel); }),
+      { title: 'A key town is always a point and gets chaussées to its neighbouring key towns' }));
+    box.append(row('Always a point', MM.ui.toggle(ed.pinned.includes(n.id), (on) => { snapshot(); C.pin(doc, n.id, on); campaignRegen(sel); }),
+      { title: 'Kept as a point whatever the spacing and the towns round it' }));
     const kind = (MM.Places.CODES[n.code] || n.code || '').replace(/^./, (c) => c.toUpperCase());
     box.append(el('p', { className: 'help', textContent: `${fmtPop(n.pop)} · ${kind} · ${MM.Geo.fmtLatLon(n.lat, n.lon)}${ed.moved[n.id] ? ' · moved by hand' : ''}` }));
     const byId = new Map(doc.network.nodes.map((q) => [q.id, q])), roads = C.edgesAt(doc, n.id);
@@ -2654,8 +2756,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const bd = C.band(doc, doc.network.params), out = C.bandOf(doc, e);
     box.append(el('p', { className: 'help', textContent: `${A ? A.name : '?'} – ${B ? B.name : '?'}: ${C.roadDist(doc, e).toFixed(1)} km town to town, ${e.km.toFixed(1)} km along the road.`
       + (out ? ` ${out === 'long' ? 'Longer' : 'Shorter'} than the band (${+bd.loKm.toFixed(1)}–${+bd.hiKm.toFixed(1)} km): ${out === 'long' ? 'no town to put between' : 'a town kept close by hand'}.` : '') }));
-    const cls = el('select', {}, { change: (ev) => { snapshot(); C.setClass(doc, r.id, ev.target.value); dropSnapshotIfUnchanged(); changed(); buildSelection(); MM.GeoPanel.build(); } });
-    for (const [v, t] of [['main', 'Chaussée'], ['road', 'Road'], ['track', 'Track'], ['railroad', 'Railroad']]) cls.append(el('option', { value: v, textContent: t, selected: r.cls === v }));
+    const cls = MM.ui.select(r.cls, [['main', 'Chaussée'], ['road', 'Road'], ['track', 'Track'], ['railroad', 'Railroad']],
+      (v) => { snapshot(); C.setClass(doc, r.id, v); dropSnapshotIfUnchanged(); changed(); buildSelection(); MM.GeoPanel.build(); });
     box.append(row('Class', cls));
     box.append(row('Width', control(r, 'w', { type: 'range', min: 0.3, max: 2.5, step: 0.05 }, () => changed())));
     const br = el('div', { className: 'btnrow' });
@@ -2708,11 +2810,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const s = S.sel;
     box.hidden = !s;
     updateEditEmpty();
+    // the Shorelines card's Edit / Done button follows the mode
+    if (coastEditing() !== !!buildSelection.coast) { buildSelection.coast = coastEditing(); MM.GeoPanel.build(); }
     if (!s) { buildSelection.last = null; return; }
     if (s.obj !== buildSelection.last) { buildSelection.last = s.obj; setTab('edit'); }
     const o = s.obj, upd = () => changed();
     let focusEl = null;
     if (s.type === 'gnode' || s.type === 'gedge' || s.type === 'gplace') { graphPanel(box, s); return; }
+    if (s.type === 'coast') { coastPanel(box, s); return; }
     if (s.type === 'key' || s.type === 'area' || s.type === 'acorner') { areaPanel(box, s, focusName); return; }
     if (campaign() && (s.type === 'point' || s.type === 'pointLabel' || s.type === 'place' || (s.type === 'road' && o.net))) {
       if (s.type === 'road') netRoadPanel(box, o);
@@ -2728,10 +2833,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(row('Name', name));
       const tier = MM.settlementTier(o);
       o.tier = tier;
-      const tierChips = el('div', { className: 'chips' });
-      for (const [v, lab] of SETTLEMENT_TIERS_UI) {
-        tierChips.append(el('button', { textContent: lab, pressed: tier === v }, {
-          click: () => {
+      const tierChips = MM.ui.segments(tier, SETTLEMENT_TIERS_UI, {
+          onPick: (v) => {
             if (o.tier === v) return;
             snapshot();
             const prevDef = MM.SETTLEMENT_TIERS[o.tier];
@@ -2746,8 +2849,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
             S.settlementTier = v;
             upd(); buildSelection();
           },
-        }));
-      }
+      });
       box.append(row('Tier', tierChips));
       if (!o.layout) o.layout = MM.SETTLEMENT_TIERS[tier].layout;
       const fill = o.layout === 'fill';
@@ -2773,7 +2875,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if (o.labelSize == null) o.labelSize = doc.style.labelSize;
       box.append(row('Label size', control(o, 'labelSize', { type: 'range', min: 0.08, max: 0.6, step: 0.01 }, upd)));
       if (o.labelRot == null) o.labelRot = doc.style.labelRot;
-      box.append(row('Label rotation', control(o, 'labelRot', { type: 'range', min: -180, max: 180, step: 1 }, upd)));
+      box.append(row('Label rotation', control(o, 'labelRot', ROTATION, upd)));
       box.append(el('div', { className: 'btnrow' }, {}));
       box.lastChild.append(
         el('button', { textContent: 'Reshuffle buildings' }, { click: () => { snapshot(); o.seed = Math.floor(Math.random() * 1e9); upd(); } }),
@@ -2800,13 +2902,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(row('Font', control(o, 'font', { type: 'select', options: MM.FONTS }, upd)));
       box.append(row('Weight', control(o, 'weight', { type: 'select', options: [400, 500, 600, 700], numeric: true }, upd)));
       box.append(row('Size', control(o, 'size', { type: 'range', min: 6, max: doc.hexSize * 1.5, step: 1 }, upd)));
-      box.append(row('Rotation', control(o, 'rot', { type: 'range', min: -180, max: 180, step: 1 }, upd)));
+      box.append(row('Rotation', control(o, 'rot', ROTATION, upd)));
       if (o.spacing == null) o.spacing = doc.style.labelSpacing;
       box.append(row('Letter spacing', control(o, 'spacing', { type: 'range', min: -0.5, max: 3, step: 0.05 }, upd)));
       if (!o.color) o.color = doc.style.labelColor;
       box.append(row('Colour', control(o, 'color', { type: 'color' }, upd)));
       box.append(row('Italic', control(o, 'italic', { type: 'check' }, upd)));
-      box.append(row('Align', control(o, 'align', { type: 'select', options: ['center', 'left', 'right'] }, upd)));
+      box.append(row('Align', control(o, 'align', { type: 'select', options: [['left', 'Left'], ['center', 'Centre'], ['right', 'Right']] }, upd)));
       box.append(el('div', { className: 'btnrow' }));
       box.lastChild.append(el('button', { textContent: 'Delete', className: 'danger' }, { click: deleteSelection }));
     } else if (s.type === 'marker') {
@@ -2822,7 +2924,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(row('Class', control(o, 'cls', { type: 'select', options: roadOptions() }, () => { o.w = MM.ROAD_CLASSES.find((c) => c[0] === o.cls)[2]; S.roadCls = o.cls; upd(); buildSelection(); })));
       box.append(row('Width', control(o, 'w', { type: 'range', min: 0.3, max: 2.5, step: 0.05 }, upd)));
       // same setting as the road tool: dragged points snap to hex centres (Alt still places freely)
-      box.append(row('Snap to hex centres', el('input', { type: 'checkbox', checked: S.snapRoad }, { change: (e) => (S.snapRoad = e.target.checked) })));
+      box.append(row('Snap to hex centres', MM.ui.toggle(S.snapRoad, (on) => (S.snapRoad = on))));
       box.append(el('p', { className: 'help', innerHTML: `${o.pts.length} points · double-click adds one · <kbd>Del</kbd> removes one` }));
       box.append(el('div', { className: 'btnrow' }));
       box.lastChild.append(el('button', { textContent: isRail ? 'Delete railroad' : 'Delete road', className: 'danger' }, { click: () => { S.sel = { type: 'road', obj: o }; deleteSelection(); } }));
@@ -2832,7 +2934,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(row('Shape', control(o, 'shape', { type: 'select', options: [['bastion', 'Bastioned'], ['star', 'Star redoubt']] }, updShape)));
       box.append(row('Sides', control(o, 'sides', { type: 'range', min: 3, max: 8, step: 1 }, upd)));
       box.append(row('Size', control(o, 'size', { type: 'range', min: 0.4, max: 3, step: 0.05 }, upd)));
-      box.append(row('Rotation', control(o, 'rot', { type: 'range', min: -180, max: 180, step: 1 }, upd)));
+      box.append(row('Rotation', control(o, 'rot', ROTATION, upd)));
       if (o.shape !== 'star') {
         box.append(row('Bastion size', control(o, 'bastion', { type: 'range', min: 0.3, max: 1.8, step: 0.05 }, upd)));
         box.append(row('Ravelins', control(o, 'ravelins', { type: 'check' }, upd)));
@@ -2863,7 +2965,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       MM.migrateRiver(o, doc.style);
       riverControls(box, o, () => { upd(); Object.assign(S.riverNew, { size: o.size / riverUnit(), canal: !!o.canal, taperStart: o.taperStart, taperEnd: o.taperEnd }); }, riverUnit());
       // same setting as the river tool: dragged points snap to hex corners (Alt still places freely)
-      box.append(row('Snap to hex corners', el('input', { type: 'checkbox', checked: S.snapRiver }, { change: (e) => (S.snapRiver = e.target.checked) })));
+      box.append(row('Snap to hex corners', MM.ui.toggle(S.snapRiver, (on) => (S.snapRiver = on))));
       box.append(el('p', { className: 'help', innerHTML: `${o.pts.length} points · double-click adds one` }));
       box.append(el('div', { className: 'btnrow' }));
       box.lastChild.append(
@@ -2906,24 +3008,20 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
     if (areaMap()) {
       box.append(el('p', { className: 'help', textContent: 'Area maps use a hidden hex grid for painting terrain.' }));
-      box.append(row('Terrain detail (mm)', el('input', { type: 'number', step: 0.5, min: 1.5, max: 20, value: MM.Areas.terrainMM(doc) }, {
-        change: (e) => { const v = +e.target.value; if (!(v >= 1.5)) return; snapshot(); MM.Areas.setTerrain(doc, v); dropSnapshotIfUnchanged(); upd(); },
-      })));
-      box.lastChild.title = 'The size of the hidden hexes woods, water, marsh and hills are painted in: smaller is finer and slower. Painted ground keeps its hexes, so it grows or shrinks with them: set this before painting.';
+      box.append(row('Terrain detail', mmStepper(MM.Areas.terrainMM(doc), { min: 1.5, max: 20, step: 0.5 }, (v) => { snapshot(); MM.Areas.setTerrain(doc, v); dropSnapshotIfUnchanged(); upd(); }),
+        { title: 'The size of the hidden hexes woods, water, marsh and hills are painted in: smaller is finer and slower. Painted ground keeps its hexes, so it grows or shrinks with them: set this before painting.' }));
       box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
       areasCard(box);
       MM.GeoPanel.build();
       return;
     }
-    const hexMM = el('input', { type: 'number', step: 0.5, min: 3, value: hexFlatsMM(doc.hexSize) }, {
-      change: (e) => { const v = +e.target.value; if (!(v > 0)) return; snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); MM.GeoPanel.build(); },
-    });
-    box.append(row('Hex size (mm across flats)', hexMM));
+    const hexMM = mmStepper(hexFlatsMM(doc.hexSize), { min: 3, max: 200, step: 0.5 }, (v) => { snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); MM.GeoPanel.build(); });
+    box.append(row('Hex size', hexMM, { title: 'Across the flats, in mm' }));
     box.append(row('Orientation', control(doc, 'orient', { type: 'select', options: [['pointy', 'Pointy top'], ['flat', 'Flat top']] }, upd)));
     box.append(row('Top-left hex touches borders', control(doc, 'gridAnchor', { type: 'check' }, upd)));
     box.lastChild.title = 'Starts the grid with a whole hex in the top-left corner, touching both the left and the top border. Turning it on or off moves painted terrain relative to roads, rivers and labels.';
-    box.append(row('Grid offset X', control(doc, 'gridOffset.x', { type: 'number', step: 1 }, upd)));
-    box.append(row('Grid offset Y', control(doc, 'gridOffset.y', { type: 'number', step: 1 }, upd)));
+    box.append(row('Grid offset across', control(doc, 'gridOffset.x', { type: 'number', step: 1, units: 'px', unitName: 'pixels' }, upd)));
+    box.append(row('Grid offset down', control(doc, 'gridOffset.y', { type: 'number', step: 1, units: 'px', unitName: 'pixels' }, upd)));
     box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
     box.lastChild.title = 'Drives the watercolour washes, grain and speckles. Change it for a different "sheet of paper".';
     layoutCard(box);
@@ -2939,9 +3037,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     layoutEdited();
     if (refit && fitted) fitView();
   }
-  const mmInput = (value, label, min, apply, extra = {}) => el('input', Object.assign({ type: 'number', step: 0.1, min, value: +(+value).toFixed(2), ariaLabel: label, className: 'mm' }, extra), {
-    change: (e) => { const v = +e.target.value; if (!(Number.isFinite(v) && v >= min)) { e.target.value = value; return; } apply(v); },
-  });
+  // a size in mm on the sheet: a stepper (exact numbers); apply(v) gets a valid value only
+  function mmStepper(value, { min = 0, max = 1e4, step = 0.1, decimals = 2, disabled = false, label, onInput } = {}, apply) {
+    return MM.ui.stepper(+(+value).toFixed(decimals), { min, max, step, decimals, disabled, label, unit: 'mm', unitName: 'millimetres', onInput, onCommit: apply });
+  }
   // Previews share the saved artwork. Only the sheet and layout pass use the temporary settings.
   function previewLayout(owner, apply) {
     const L = MM.Layout.get(doc);
@@ -2955,43 +3054,23 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     layoutPreview = null;
     drawView();
   }
-  // Choices are [value, accessible name, SVG path, optional tool action].
-  function segmentRow(label, selected, choices, { preview, cancel, beforeCommit, commit }) {
-    const group = el('div', { className: 'settingSegments', role: 'group', ariaLabel: label });
-    for (const [value, name, path, action] of choices) {
-      const button = el('button', { type: 'button', value, title: name, ariaLabel: name, pressed: selected === value,
-        innerHTML: '<svg aria-hidden="true" viewBox="0 0 36 22"><path d="' + path + '"/></svg>' });
-      if (preview) {
-        button.onpointerenter = e => {
-          if (e.pointerType === 'mouse' && value !== selected) preview(button, value);
-        };
-        button.onpointerleave = () => cancel(button);
-        button.onpointercancel = button.onpointerleave;
-      }
-      button.onclick = () => {
-        beforeCommit?.();
-        if (action) return action();
-        if (selected === value) return;
-        commit(value);
-      };
-      group.append(button);
-    }
-    const line = row(label, group);
-    line.querySelector('.ctl').removeAttribute('aria-label');
-    line.querySelector('.ctl').removeAttribute('role');
-    return line;
+  // Choices are [value, accessible name, SVG path in a 36 × 22 box, optional tool action].
+  function segmentRow(label, selected, choices, { preview, cancel, commit, className }) {
+    return row(label, MM.ui.segments(selected, choices.map(([value, name, icon, action]) => ({ value, label: name, icon, action })), {
+      iconOnly: true, iconBox: '0 0 36 22', ariaLabel: label, className, onPick: commit, onPreview: preview && ((value, b) => preview(b, value)), onCancel: cancel,
+    }));
   }
-  function layoutSegments(box, label, selected, choices, apply, refit = false) {
+  function layoutSegments(box, label, selected, choices, apply, refit = false, className) {
     box.append(segmentRow(label, selected, choices, {
       preview: apply && ((owner, value) => previewLayout(owner, l => apply(l, value))),
       cancel: stopPreview,
-      beforeCommit: () => { layoutPreview = null; },
-      commit: value => layoutEdit(l => apply(l, value), refit),
+      commit: value => { layoutPreview = null; layoutEdit(l => apply(l, value), refit); },
+      className,
     }));
   }
   function syncLayoutTools() {
     const active = S.reserve ? 'space' : S.tool === 'exclude' ? 'hide' : null;
-    for (const button of document.querySelectorAll('.layoutPanel .settingSegments[aria-label="Label space"] button')) {
+    for (const button of document.querySelectorAll('.layoutPanel .layoutTools button')) {
       setPressed(button, button.value === active);
     }
     canvas.classList.toggle('placingSpace', !!S.reserve);
@@ -3001,7 +3080,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const box = el('div', { className: 'layoutPanel' });
     parent.append(el('h3', { textContent: 'Layout' }), box);
     const colour = (label, name, value, commit) => {
-      box.append(row(label, MM.colourStrip(label === 'Background' ? 'paper' : 'ink', value, commit, { memory: name })));
+      box.append(row(label, MM.ui.colour(label === 'Background' ? 'paper' : 'ink', value, commit, { memory: name })));
     };
     colour('Background', 'Background colour', MM.Layout.background(doc), value => {
       snapshot(); doc.paper.marginColor = value; dropSnapshotIfUnchanged(); layoutEdited();
@@ -3011,9 +3090,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['half', 'Half hexes', 'M2 4H34V18H2Z M2 4L10 9L18 4L26 9L34 4 M10 9V18M26 9V18'],
       ['whole', 'Whole hexes only', 'M2 6L10 1.5L18 6L26 1.5L34 6V16L26 20.5L18 16L10 20.5L2 16Z M18 6V16'],
     ], (l, v) => { l.edge = v; }, true);
-    if (L.edge !== 'clip') box.append(row('Centre on sheet', el('input', { type: 'checkbox', checked: L.centre }, {
-      change: e => layoutEdit(l => { l.centre = e.target.checked; }, true),
-    })));
+    if (L.edge !== 'clip') box.append(row('Centre on sheet', MM.ui.toggle(L.centre, on => layoutEdit(l => { l.centre = on; }, true))));
     box.append(el('hr'));
     layoutSegments(box, 'Border', b.style, [
       ['none', 'No border', 'M26 11a8 8 0 1 1-16 0a8 8 0 1 1 16 0 M12.4 16.6L23.6 5.4'],
@@ -3025,18 +3102,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         ['rect', 'Rectangular border', 'M5 3H31V19H5Z'],
         ['hex', 'Follow hex edges', 'M4 7L11 3L18 7L25 3L32 7V15L25 19L18 15L11 19L4 15Z'],
       ], (l, v) => { l.border.shape = v; });
-      const setWidth = v => layoutEdit(l => { l.border.width = v; });
-      const number = mmInput(b.width, 'Border line width (mm)', 0.05, setWidth, { step: 0.05 });
-      const slider = el('input', { type: 'range', min: 0.05, max: Math.max(2, b.width), step: 0.05, value: b.width, ariaLabel: 'Border width slider' }, {
-        input: () => {
-          number.value = slider.value;
-          previewLayout(slider, l => { l.border.width = +slider.value; });
-        },
-        change: () => { layoutPreview = null; setWidth(+slider.value); },
-        blur: () => stopPreview(slider),
-        pointercancel: () => { number.value = slider.value = b.width; stopPreview(slider); },
-      });
-      box.append(row('Width (mm)', [slider, number]));
+      // the sheet follows each step at once (a preview); the width is saved when the stepping settles
+      const width = mmStepper(b.width, { min: 0.05, max: 10, step: 0.1, onInput: v => (v === b.width ? stopPreview(width) : previewLayout(width, l => { l.border.width = v; })) },
+        v => { layoutPreview = null; layoutEdit(l => { l.border.width = v; }); });
+      width.input.addEventListener('blur', () => stopPreview(width));
+      box.append(row('Width', width));
       colour('Colour', 'Border colour', b.color, value => layoutEdit(l => { l.border.color = value; }));
     }
     box.append(el('hr'));
@@ -3052,7 +3122,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         S.reserve = on; buildMapForm();
         if (on) flash('Drag a blank rectangle on the sheet. Esc cancels.');
       }],
-    ]);
+    ], null, false, 'layoutTools');
     syncLayoutTools();
     if (L.excluded.length) excludedControls(box);
     L.spaces.forEach((sp, i) => spaceControls(box, sp, i));
@@ -3063,34 +3133,23 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       ['blank', 'Blank background', 'M10 4H26V18H10Z M12 16L24 6'],
       ['outline', 'Empty hex with grid outline', 'M18 1L27 6V16L18 21L9 16V6Z'],
     ], (l, v) => { l.excludedLook = v; });
-    box.append(el('button', { type: 'button', textContent: 'Restore all', disabled: !L.excluded.length }, {
-      click: () => layoutEdit(l => { l.excluded = []; }),
-    }));
+    box.append(MM.ui.buttons(MM.ui.button('Restore all', () => layoutEdit(l => { l.excluded = []; }), { disabled: !L.excluded.length })));
   }
   function spaceControls(box, sp, i) {
     const edit = (fn) => layoutEdit((l) => { const o = l.spaces.find((q) => q.id === sp.id); if (o) fn(o); });
     const focus = () => { if (S.space !== sp.id) { S.space = sp.id; drawView(); } };
     const card = el('div', { className: 'spaceCard' }, { focusin: focus, pointerdown: focus });
     card.append(el('h4', { textContent: 'Space ' + (i + 1) }));
-    const num = (key, label, min) => mmInput(sp[key], label, min, (v) => edit((o) => { o[key] = v; }));
-    card.append(row('Position (mm)', [num('x', 'Space ' + (i + 1) + ' left (mm)', -1e4), el('span', { textContent: '×' }), num('y', 'Space ' + (i + 1) + ' top (mm)', -1e4)]));
-    card.append(row('Size (mm)', [num('w', 'Space ' + (i + 1) + ' width (mm)', 1), el('span', { textContent: '×' }), num('h', 'Space ' + (i + 1) + ' height (mm)', 1)]));
-    card.append(row('Fill', [
-      el('input', { type: 'checkbox', checked: !!sp.fill, ariaLabel: 'Own fill colour', title: 'Off: the background colour' }, { change: (e) => edit((o) => { o.fill = e.target.checked ? o.fill || '#ffffff' : null; }) }),
-      MM.colourStrip('paper', sp.fill || MM.Layout.background(doc), value => edit(o => { o.fill = value; }),
-        { disabled: !sp.fill, memory: 'space.fill' }),
-    ]));
-    card.append(row('Outline', [
-      el('input', { type: 'checkbox', checked: sp.outline, ariaLabel: 'Outline' }, { change: (e) => edit((o) => { o.outline = e.target.checked; }) }),
-      MM.colourStrip('ink', sp.outlineColor, value => edit(o => { o.outlineColor = value; }),
-        { disabled: !sp.outline, memory: 'space.outline' }),
-    ]));
-    card.append(row('Width (mm)', [
-      mmInput(sp.outlineWidth, 'Outline width (mm)', 0.05, (v) => edit((o) => { o.outlineWidth = v; }), { step: 0.05, disabled: !sp.outline }),
-    ]));
-    const br = el('div', { className: 'btnrow' });
-    br.append(el('button', { type: 'button', textContent: 'Remove space' }, { click: () => { if (S.space === sp.id) S.space = null; layoutEdit((l) => { l.spaces = l.spaces.filter((q) => q.id !== sp.id); }); } }));
-    card.append(br);
+    const num = (key, label, min) => card.append(row(label, mmStepper(sp[key], { min, step: 1, decimals: 1 }, (v) => edit((o) => { o[key] = v; }))));
+    num('x', 'Left', -1e4); num('y', 'Top', -1e4); num('w', 'Width', 1); num('h', 'Height', 1);
+    card.append(row('Own fill', MM.ui.toggle(!!sp.fill, (on) => edit((o) => { o.fill = on ? o.fill || '#ffffff' : null; }), { title: 'Off: the background colour' })));
+    if (sp.fill) card.append(row('Fill colour', MM.ui.colour('paper', sp.fill, value => edit(o => { o.fill = value; }), { memory: 'space.fill' })));
+    card.append(row('Outline', MM.ui.toggle(!!sp.outline, (on) => edit((o) => { o.outline = on; }))));
+    if (sp.outline) {
+      card.append(row('Outline colour', MM.ui.colour('ink', sp.outlineColor, value => edit(o => { o.outlineColor = value; }), { memory: 'space.outline' })));
+      card.append(row('Outline width', mmStepper(sp.outlineWidth, { min: 0.05, max: 10, step: 0.1 }, (v) => edit((o) => { o.outlineWidth = v; }))));
+    }
+    card.append(MM.ui.buttons(MM.ui.button('Remove space', () => { if (S.space === sp.id) S.space = null; layoutEdit((l) => { l.spaces = l.spaces.filter((q) => q.id !== sp.id); }); })));
     box.append(card);
   }
 
@@ -3106,20 +3165,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const Ar = MM.Areas, A = doc.areas, p = A.params;
     box.append(el('h3', { textContent: 'Areas' }));
     const num = (key, label, min, max, tip) => {
-      box.append(row(label, el('input', { type: 'number', step: 1, min, max, value: p[key] }, {
-        change: (e) => { const v = +e.target.value; if (!(v >= min && v <= max)) { e.target.value = p[key]; return; } snapshot(); p[key] = v; saveSoon(); buildMapForm(); },
-      })));
-      box.lastChild.title = tip;
+      box.append(row(label, mmStepper(p[key], { min, max, step: 1, decimals: 0 }, (v) => { mergedSnapshot(p, key); p[key] = v; saveSoon(); buildMapForm(); }), { title: tip }));
     };
-    num('min', 'Smallest (mm)', 10, 200, 'The clear space every area must hold: the largest circle that fits inside it, clear of its borders. A 16 mm counter needs about 23 mm; a 2×2 block of them about 45 mm.');
-    num('max', 'Largest (mm)', 20, 400, 'The most an area may measure across. Where woods, hills or rivers squeeze the ground an area can come out wider: those are listed below.');
+    num('min', 'Smallest', 10, 200, 'The clear space every area must hold: the largest circle that fits inside it, clear of its borders. A 16 mm counter needs about 23 mm; a 2×2 block of them about 45 mm.');
+    num('max', 'Largest', 20, 400, 'The most an area may measure across. Where woods, hills or rivers squeeze the ground an area can come out wider: those are listed below.');
     box.append(row('Follow features', control(p, 'follow', { type: 'range', min: 0, max: 1.5, step: 0.05 }, () => { saveSoon(); })));
     box.lastChild.title = 'How strongly borders keep to the edges of woods, fields, marsh and hills. Rivers and lakes are always borders.';
     const d = Ar.spacingMM(p), est = Math.round((doc.width / MM.PXMM) * (doc.height / MM.PXMM) / (0.87 * d * d));
     box.append(el('p', { className: 'help', textContent: `About ${est} areas on this sheet. ${A.keys.length ? A.keys.length + ' key place' + (A.keys.length > 1 ? 's' : '') + ' get areas of their own.' : 'Mark places that must have an area of their own with the Key place tool (K).'}` + (p.max < p.min * 1.6 ? ' Largest is close to Smallest, so many areas will come out wider than Largest.' : '') }));
-    const br = el('div', { className: 'btnrow' });
-    br.append(el('button', { type: 'button', className: 'primary', textContent: A.list.length ? 'Make areas again' : 'Make areas' }, { click: makeAreas }));
-    box.append(br);
+    box.append(MM.ui.buttons(MM.ui.button(A.list.length ? 'Make areas again' : 'Make areas', makeAreas, { tone: 'primary' })));
     if (!A.list.length) return;
     if (Ar.stale(doc)) box.append(el('p', { className: 'help', textContent: 'The sheet has changed size since the areas were made: make them again to cover it.' }));
     if (A.edited) box.append(el('p', { className: 'help', textContent: 'Changed by hand. Making them again replaces those changes.' }));
@@ -3172,30 +3226,21 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   // controls editing paper object p in place; onChange() after every edit (p is already normalised)
   function paperControls(p, onChange, opt = {}) {
     const commit = () => { Object.assign(p, MM.applyPaper({}, p).paper); onChange(); };
-    const sel = el('select', {}, { change: (e) => {
-      if (e.target.value === 'custom') { p.size = 'custom'; } else { p.size = e.target.value; }
-      commit();
+    const sel = MM.ui.select(p.size, PAPER_OPTS, (v) => { p.size = v; commit(); });
+    const orient = MM.ui.segments(!!p.landscape, [[false, 'Portrait'], [true, 'Landscape']], { onPick: (land) => {
+      if (p.size === 'custom') [p.w, p.h] = [p.h, p.w];
+      p.landscape = land; commit();
     } });
-    for (const [v, lab] of PAPER_OPTS) sel.append(el('option', { value: v, textContent: lab, selected: v === p.size }));
-    const orient = el('div', { className: 'chips seg' });
-    [['Portrait', false], ['Landscape', true]].forEach(([lab, land]) => orient.append(el('button', { type: 'button', textContent: lab, pressed: !!p.landscape === land }, {
-      click: () => {
-        if (!!p.landscape === land) return;
-        if (p.size === 'custom') [p.w, p.h] = [p.h, p.w];
-        p.landscape = land; commit();
-      },
-    })));
     const custom = p.size === 'custom';
-    const num = (key, step, min) => el('input', { type: 'number', step, min, value: p[key], ariaLabel: { w: 'Sheet width (mm)', h: 'Sheet height (mm)', margin: 'Margin (mm)' }[key], disabled: key !== 'margin' && !custom }, {
-      change: (e) => { const v = +e.target.value; if (!(v >= min)) { e.target.value = p[key]; return; } p[key] = v; commit(); },
-    });
+    const num = (key, min) => mmStepper(p[key], { min, step: 1, decimals: 1, disabled: key !== 'margin' && !custom }, (v) => { p[key] = v; commit(); });
     const mapW = p.w - 2 * p.margin, mapH = p.h - 2 * p.margin;
     return [
       row('Paper', sel),
       row('Orientation', orient),
-      row('Sheet (mm)', [num('w', 1, 20), el('span', { textContent: '×' }), num('h', 1, 20)]),
-      row('Margin (mm)', num('margin', 1, 0)),
-      ...(opt.background === false ? [] : [row('Margin colour', MM.colourStrip('paper', p.marginColor || '#ffffff', value => {
+      row('Sheet width', num('w', 20), { title: custom ? '' : 'Pick Custom… to set the sheet size' }),
+      row('Sheet height', num('h', 20), { title: custom ? '' : 'Pick Custom… to set the sheet size' }),
+      row('Margin', num('margin', 0)),
+      ...(opt.background === false ? [] : [row('Margin colour', MM.ui.colour('paper', p.marginColor || '#ffffff', value => {
         p.marginColor = value; commit();
       }))]),
       el('p', { className: 'help', textContent: `Map area ${+mapW.toFixed(1)} × ${+mapH.toFixed(1)} mm (${Math.round(mapW * MM.PXMM)} × ${Math.round(mapH * MM.PXMM)} px at 1×).` }),
@@ -3500,29 +3545,26 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     netDot: (v) => `${v.toFixed(2)} mm`, netKeyDot: (v) => `${v.toFixed(2)} mm`, netLabel: (v) => `${v.toFixed(1)} mm`, netKeyLabel: (v) => `${v.toFixed(1)} mm`,
   };
 
+  const swatches = (list) => `<span class="sws" aria-hidden="true">${list.map((c) => `<span class="sw" style="background:${c}"></span>`).join('')}</span>`;
   /* Operational look: seasonal colour presets (MM.operationalPresets), populating editable op* colour pickers. */
   function opPaletteSection() {
-    const sec = el('section'), chips = el('div', { className: 'chips' }), presets = MM.operationalPresets;
+    const sec = el('section'), presets = MM.operationalPresets;
     const active = MM.operationalPresetName(doc.style.opPreset);
+    const chips = MM.ui.chips(active, Object.entries(presets).map(([key, p]) => ({ value: key, title: p.note,
+      html: swatches([p.bands[0], p.bands[3], p.wood, p.road, p.water]) + p.name })), {
+      onPick: (key) => { snapshot(); MM.applyOperationalPalette(doc.style, key); buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
+    });
     sec.append(el('h3', { textContent: 'Season', title: 'Seasons change colours only; strengths, sizes, fonts and geometry stay.' }), chips);
-    for (const [key, p] of Object.entries(presets)) {
-      const sw = [p.bands[0], p.bands[3], p.wood, p.road, p.water].map((c) => `<span class="sw" style="background:${c};margin-right:1px"></span>`).join('');
-      chips.append(el('button', { innerHTML: `${sw}&nbsp;${p.name}`, pressed: active === key, title: p.note }, {
-        click: () => { snapshot(); MM.applyOperationalPalette(doc.style, key); buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
-      }));
-    }
     sec.append(el('p', { className: 'help', textContent: (presets[active] || presets.summer).note }));
     return sec;
   }
   /* Imperial Survey: the printing method. Each keeps its own colours, so switching loses nothing. */
   function impPresetSection() {
-    const sec = el('section'), chips = el('div', { className: 'chips' }), st = doc.style;
+    const sec = el('section'), st = doc.style;
+    const chips = MM.ui.chips(st.impPreset || 'bw', MM.imperialPresets.map(([value, label, title]) => ({ value, label, title })), {
+      onPick: (key) => { snapshot(); st.impPreset = key; buildStyleForm(); buildToolOptions(); changed(); },
+    });
     sec.append(el('h3', { textContent: 'Printing', title: 'How the engraved plate is printed. Every colour stays editable.' }), chips);
-    for (const [key, label, note] of MM.imperialPresets) {
-      chips.append(el('button', { textContent: label, pressed: (st.impPreset || 'bw') === key, title: note }, {
-        click: () => { if (st.impPreset === key) return; snapshot(); st.impPreset = key; buildStyleForm(); buildToolOptions(); changed(); },
-      }));
-    }
     sec.append(el('p', { className: 'help', textContent: MM.imperialPresets.find((p) => p[0] === (st.impPreset || 'bw'))[2] }));
     return sec;
   }
@@ -3533,11 +3575,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const tint = () => ['B', 'D'].includes(st.staffMode), shade = () => ['C', 'D'].includes(st.staffMode);
     const setMode = (t, h) => { st.staffMode = t ? (h ? 'D' : 'B') : (h ? 'C' : 'A'); };
     const toggle = (label, read, write, tip, strength) => {
-      const box = el('input', { type: 'checkbox', checked: read(), title: tip });
-      const r = row(label, box);
-      r.title = tip;
-      sec.append(r);
       let level = null;
+      const box = MM.ui.toggle(read(), (on) => { snapshot(); write(on); if (level) level.hidden = !read(); changed(); }, { title: tip });
+      sec.append(row(label, box, { title: tip }));
       if (strength) {
         const [key, max, min] = strength;
         level = row('Strength', centredSlider(st, key, MM.DEFAULT_STYLE[key], [min, max], 'Lighter to stronger'));
@@ -3545,7 +3585,6 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         level.hidden = !read();
         sec.append(level);
       }
-      box.addEventListener('change', () => { snapshot(); write(box.checked); if (level) level.hidden = !read(); changed(); });
     };
     sec.append(el('h3', { textContent: 'Roads & relief' }));
     toggle('Straight roads', () => st.staffGeometry === 'straight', (v) => { st.staffGeometry = v ? 'straight' : 'smooth'; }, 'Straight runs with rounded bends; off for smooth curves');
@@ -3564,16 +3603,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
      min and max (MM.centredScale). It writes the original style key, so saved maps keep their custom values. */
   function centredSlider(style, key, def, [min, max], hint) {
     const sc = MM.centredScale(def, min, max);
-    const spec = { min: -100, max: 100, step: 1, def: 0, hint, unit: (n) => (n > 0 ? '+' + n : String(n)) };
-    const slider = defaultSlider(sc.toSlider(style[key]), spec, (n) => {
-      snapshot();
-      style[key] = sc.fromSlider(n);
-      changed();
-      buildToolOptions();
-      dropSnapshotIfUnchanged();
+    return MM.ui.slider(sc.toSlider(style[key]), {
+      min: -100, max: 100, step: 1, def: 0, title: hint, format: (n) => (n > 0 ? '+' + n : String(n)),
+      onCommit: (n) => { snapshot(); style[key] = sc.fromSlider(n); changed(); buildToolOptions(); dropSnapshotIfUnchanged(); },
     });
-    slider[0].classList.add('centred-slider');
-    return slider;
   }
 
   function buildStyleForm() {
@@ -3581,25 +3614,21 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     clearControls(box);
     const L = MM.Kinds.lookFor(doc), look = L.name;
     // Look: which renderer draws the map. Each keeps its own settings, so switching back and forth loses nothing.
-    const looks = el('div', { className: 'chips' });
-    for (const { name, label, tip } of Object.values(MM.LOOKS).filter((l) => MM.Kinds.hasLook(doc, l))) {
-      looks.append(el('button', { textContent: label, pressed: look === name, title: tip }, {
-        click: () => { if (look === name) return; snapshot(); doc.style.look = name; buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
-      }));
-    }
+    const looks = MM.ui.chips(look, Object.values(MM.LOOKS).filter((l) => MM.Kinds.hasLook(doc, l)).map(({ name, label, tip }) => ({ value: name, label, title: tip })), {
+      onPick: (name) => { snapshot(); doc.style.look = name; buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
+    });
     const lookSec = el('section');
     lookSec.append(el('h3', { textContent: 'Look', title: 'Which art style draws the map. Each keeps its own settings.' }), looks);
     box.append(lookSec);
     if (look === 'operational') box.append(opPaletteSection());
     if (look === 'staff') box.append(staffSection());
     if (look === 'imperial') box.append(impPresetSection());
-    const seasons = el('div', { className: 'chips' });
+    // a season can be applied again (it resets its colours), so the chip that is on still applies
+    const seasons = el('div', { className: 'chips ui-chips' });
     for (const name in MM.PALETTES) {
       const p = MM.PALETTES[name];
-      const sw = [p.levels[0], p.levels[3], p.forestColors[0], p.riverFill].map((c) => `<span class="sw" style="background:${c};margin-right:1px"></span>`).join('');
-      seasons.append(el('button', { innerHTML: `${sw}&nbsp;${p.label}`, pressed: doc.style.palette === name, title: `Apply ${p.label.toLowerCase()} colours` }, {
-        click: () => { snapshot(); MM.applyPalette(doc.style, name); buildStyleForm(); buildToolOptions(); changed(); },
-      }));
+      seasons.append(MM.ui.button('', () => { snapshot(); MM.applyPalette(doc.style, name); buildStyleForm(); buildToolOptions(); changed(); },
+        { pressed: doc.style.palette === name, title: `Apply ${p.label.toLowerCase()} colours`, icon: swatches([p.levels[0], p.levels[3], p.forestColors[0], p.riverFill]) + p.label }));
     }
     const more = el('button', { className: 'icon', ariaLabel: 'Style file options', title: 'Style file: reset, export, import', innerHTML: '⋯' });
     menuButton(more, [
@@ -3907,6 +3936,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     }
   }
   function showHome() {
+    cancelRefine();
     $('#app').inert = true;
     home.hidden = false;
     home.inert = false;
@@ -3927,7 +3957,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     clearHomeArt();
     previewMap = null;
     $('#btnMenu').focus({ preventScroll: true });
-    requestRender();
+    requestFullRender();
   }
   $('#homeContinue').onclick = enterEditor;
   $('#homeNew').onclick = newMapDialog;
@@ -3966,7 +3996,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   $('#btnUndo').onclick = undo;
   $('#btnRedo').onclick = redo;
   document.addEventListener('mousedown', (e) => { if (!$('#helpPop').hidden && !e.target.closest('#helpPop, .menu')) toggleHelp(false); });
-  $('#previewQ').onchange = (e) => { S.previewK = +e.target.value; requestRender(); };
+  $('#previewQ').onchange = (e) => { S.previewK = +e.target.value; requestFullRender(); };
   const { updateExportOptions } = MM.createExport({
     getDoc: () => doc, el, download, baseName, drawTrace,
     traceReady: () => doc.trace?.visible && S.traceImg?.ready,
@@ -3988,7 +4018,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
   // centre the view on a map point (the Network card's list of roads outside the band)
   const centre = (x, y) => { fitted = false; const r = canvas.getBoundingClientRect(); S.view.x = x - r.width / 2 / S.view.z; S.view.y = y - r.height / 2 / S.view.z; drawView(); };
   const clearSel = () => { S.sel = null; if (S.tool !== 'select') setTool('select'); buildSelection(); drawView(); };
-  MM.GeoPanel.init({ doc: () => doc, el, row, clearControls, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView, changed, centre, clearSel, flash });
+  MM.GeoPanel.init({ doc: () => doc, el, row, clearControls, snapshot, dropSnapshotIfUnchanged, saveSoon, drawView, changed: (...a) => { changed(...a); if (S.tool === 'select' && !S.sel) buildToolOptions(); }, centre, clearSel, flash, editCoast, coastEditing });
   // the hex under the pointer, in the canvas corner (battle maps only: other kinds' hexes are hidden terrain detail)
   canvas.addEventListener('pointermove', (ev) => {
     const b = canvas.getBoundingClientRect(), [x, y] = toMap(ev.clientX - b.left, ev.clientY - b.top);

@@ -75,32 +75,26 @@
   }
 
   /* ---------- the settings, shared with New map ----------
-     fields(L, onChange, opt) -> [{ key, label, title, input, out? }] in order: Alignment, Detail, Water hexes, Hexes.
+     fields(L, onChange, opt) -> [{ key, label, title, input }] in order: Alignment, Detail, Water hexes, Hexes.
      The inputs write into L ({ detail, align, share, hexRule }); onChange(key, final) runs on every change (final
      false while a slider is dragged). opt.campaign: hidden hexes, so only the detail (the shore is natural there). */
   const toV = (d) => Math.round((Math.log(d / Co.MIN) / Math.log(Co.MAX / Co.MIN)) * 100), fromV = (v) => +(Co.MIN * Math.pow(Co.MAX / Co.MIN, v / 100)).toPrecision(2);
   function fields(L, onChange, opt = {}) {
-    const mk = (tag, props) => Object.assign(document.createElement(tag), props);
-    const select = (key, list, cast = String) => {
-      const s = mk('select', {});
-      for (const [v, t, title] of list) { const o = mk('option', { value: String(v), textContent: t, title: title || '' }); o.selected = String(L[key]) === String(v); s.append(o); }
-      s.addEventListener('change', () => { L[key] = cast(s.value); onChange(key, true); });
-      return s;
-    };
+    const select = (key, list, numeric = false) => MM.ui.select(L[key], list.map(([v, t, title]) => [v, t, { title: title || '' }]),
+      (v) => { L[key] = v; onChange(key, true); }, { numeric });
     const out = [];
     if (!opt.campaign) out.push({ key: 'align', label: 'Alignment', input: select('align', Co.ALIGNS),
       title: 'How the drawn shore sits on the hex grid. Natural: where it truly runs, across the hexes. Guided: drawn gently towards nearby hex edges, keeping bays, spits and islands. Hex-aligned: only along hex edges. The game\'s water hexes do not depend on it.' });
-    const val = mk('span', { className: 'val' });
-    const slider = mk('input', { type: 'range', min: 0, max: 100, step: 1, value: toV(L.detail) });
-    const show = () => { val.textContent = Co.detailName(L.detail); };
-    slider.setAttribute('aria-label', 'Shoreline detail');
-    slider.addEventListener('input', () => { L.detail = fromV(+slider.value); show(); onChange('detail', false); });
-    slider.addEventListener('change', () => onChange('detail', true));
-    show();
-    out.push({ key: 'detail', label: 'Detail', input: slider, out: val,
+    // the slider runs over a log scale of detail (0..100); its first input is the starting value, which changes nothing
+    const d0 = L.detail, v0 = toV(d0);
+    let pos = v0;
+    const slider = MM.ui.slider(v0, { min: 0, max: 100, step: 1, label: 'Shoreline detail', format: (v) => Co.detailName(v === v0 ? d0 : fromV(v)),
+      onInput: (v) => { if (v === pos) return; pos = v; L.detail = v === v0 ? d0 : fromV(v); onChange('detail', false); },
+      onCommit: (v) => { pos = v; L.detail = v === v0 ? d0 : fromV(v); onChange('detail', true); } });
+    out.push({ key: 'detail', label: 'Detail', input: slider,
       title: 'How closely the shore follows the real coast, as a share of a hex: High keeps small bays and headlands, Very low only the main shape. Narrow spits, straits and islands are kept either way. Each look then draws the line in its own hand.' });
     if (!opt.campaign) {
-      out.push({ key: 'share', label: 'Water hexes', input: select('share', Co.SHARES, Number),
+      out.push({ key: 'share', label: 'Water hexes', input: select('share', Co.SHARES, true),
         title: 'How much of a hex must be sea for the game to count it water, worked on the true shore. A water hex at the shore is still drawn with the terrain of its land up to the coast.' });
       out.push({ key: 'hexRule', label: 'Hexes', input: select('hexRule', Co.RULES),
         title: 'Whether the game\'s hexes follow the sea. Keep hand-painted terrain: hexes painted by hand keep it (terrain from land cover does not count). Leave unchanged: the shore is drawn, no hex changes. Inland water stays water.' });
@@ -168,7 +162,7 @@
       else redraw();
     };
     for (const f of fields(L, onChange, { campaign: camp })) {
-      box.append(row(f.label, f.input, f.out));
+      box.append(row(f.label, f.input));
       box.lastChild.title = f.title;
     }
     box.append(hint);
@@ -176,15 +170,14 @@
     statusEls.push(st);
     box.append(st);
     status();
-    const br = el('div', { className: 'btnrow' });
-    if (job) br.append(el('button', { type: 'button', textContent: 'Stop' }, { click: () => { if (job) { job.ac.abort(); job = null; redraw(); } } }));
-    else br.append(el('button', { type: 'button', className: usable(doc) ? '' : 'primary', textContent: usable(doc) ? 'Read again' : c ? 'Read the shore again' : 'Read the shore',
-      title: 'Fetch the sea polygons over the map from OpenFreeMap (OpenStreetMap data)' }, { click: readNow }));
-    box.append(br);
+    box.append(MM.ui.buttons(job
+      ? MM.ui.button('Stop', () => { if (job) { job.ac.abort(); job = null; redraw(); } })
+      : MM.ui.button(usable(doc) ? 'Read again' : c ? 'Read the shore again' : 'Read the shore', readNow,
+        { tone: usable(doc) ? undefined : 'primary', title: 'Fetch the sea polygons over the map from OpenFreeMap (OpenStreetMap data)' })));
     if (err) box.append(el('p', { className: 'help warn', textContent: err }));
 
     // 2. preview and apply
-    const note = el('p', { className: 'help' }), ab = el('div', { className: 'btnrow' });
+    const note = el('p', { className: 'help' }), ab = MM.ui.buttons();
     let apply = null;
     function refresh() {
       const m = current(doc);
@@ -202,14 +195,12 @@
     if (usable(doc)) {
       box = step(body, 2, 'Preview and apply');
       layerRows(box, 'coast', 'Preview');
-      apply = el('button', { type: 'button', className: 'primary', title: 'Save the shores with the map: one undo step' }, { click: applyNow });
+      apply = MM.ui.button('', applyNow, { tone: 'primary', title: 'Save the shores with the map: one undo step' });
       ab.append(apply);
       box.append(note, ab);
     }
     if (c) {
-      const rb = el('div', { className: 'btnrow' });
-      rb.append(el('button', { type: 'button', textContent: 'Remove the shores', title: 'Take the imported sea off the map (one undo step). Hexes painted water stay water.' }, { click: removeNow }));
-      body.append(rb);
+      body.append(MM.ui.buttons(MM.ui.button('Remove the shores', removeNow, { title: 'Take the imported sea off the map (one undo step). Hexes painted water stay water.' })));
     }
     refresh();
   }
@@ -218,12 +209,11 @@
   function editRows(body, doc, c, camp) {
     const { api } = kit(), { el } = api, editing = !!(api.coastEditing && api.coastEditing());
     if (c.edited) body.append(el('p', { className: 'help', textContent: 'Edited by hand on the map. The edits are kept until you apply a shore read again (it asks first); undo takes back each edit.' }));
-    const br = el('div', { className: 'btnrow' });
-    if (api.editCoast) br.append(el('button', { type: 'button', className: editing ? '' : 'primary', textContent: editing ? 'Done editing' : 'Edit the shore on the map', pressed: editing,
-      title: 'Drag the shore\u2019s points, double-click a segment to add one, Del removes one; add or delete islands from the Edit tab' }, { click: () => api.editCoast(!editing) }));
-    if (!camp) br.append(el('button', { type: 'button', textContent: 'Match water hexes to the shore',
-      title: 'Paint the game\u2019s water hexes to follow the saved shore, by its Water hexes share (hand-painted terrain is kept unless the Hexes setting says every hex). One undo step.' }, { click: () => resyncNow() }));
-    body.append(br);
+    body.append(MM.ui.buttons(
+      api.editCoast && MM.ui.button(editing ? 'Done editing' : 'Edit the shore on the map', () => api.editCoast(!editing), { tone: editing ? undefined : 'primary', pressed: editing,
+        title: 'Drag the shore\u2019s points, double-click a segment to add one, Del removes one; add or delete islands from the Edit tab' }),
+      !camp && MM.ui.button('Match water hexes to the shore', () => resyncNow(),
+        { title: 'Paint the game\u2019s water hexes to follow the saved shore, by its Water hexes share (hand-painted terrain is kept unless the Hexes setting says every hex). One undo step.' })));
   }
   // the water hexes painted to the saved shore (one undo step)
   function resyncNow() {

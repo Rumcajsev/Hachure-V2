@@ -98,13 +98,17 @@
   }
 
   // paper grain: unit-variance-ish noise (fine tooth + medium mottling)
-  function getGrain(W, H, k, seed, ts) {
+  // keep = false (an export): the grain is not put in the cache, only held in onceGrain until the export is done
+  let onceGrain = null;
+  function getGrain(W, H, k, seed, ts, keep = true) {
     const tx = -ts.x * k, ty = -ts.y * k, key = W + 'x' + H + ':' + seed + ':' + tx + ',' + ty;
     if (grainCache.has(key)) return grainCache.get(key);
+    if (onceGrain && onceGrain.key === key) return onceGrain.g;
     const N = W * H, g = toothField(W, H, k, seed * 7 + 99, new Float32Array(N));
     const P = new MM.Perlin(seed + 5), f = 1 / (16 * k), P2 = new MM.Perlin(seed + 6), f2 = 1 / (55 * k);
     const mott = upsample(lowField(W, H, Math.max(2, Math.round(4 * k)), (x, y) => P.fbm(x * f, y * f, 3) * 1.6 + P2.fbm(x * f2, y * f2, 2) * 1.2, tx, ty), W, H);
     for (let i = 0; i < N; i++) g[i] = g[i] * 0.6 + mott[i] * 1.1;
+    if (!keep) { onceGrain = { key, g }; return g; }
     if (grainCache.size > 4) grainCache.clear();
     grainCache.set(key, g);
     return g;
@@ -113,7 +117,7 @@
   // stipple texture: jittered dots, each with a random threshold & tone
   // Each dot carries the ink of its true area (πr²), however few pixels it covers, so a small preview shows the same
   // tone as a large export. Dots closer than 1.3 px are spaced out to 1.3 px and grown to keep the ink per area.
-  function getDots(W, H, spacing, radius, seed, woods = false) {
+  function getDots(W, H, spacing, radius, seed, woods = false, keep = true) {
     const sp = Math.max(1.3, spacing);
     radius = Math.max(0.2, (radius * sp) / spacing);
     spacing = sp;
@@ -146,6 +150,7 @@
           }
       }
     const d = { thr, cov, tone, cx: dcx, cy: dcy };
+    if (!keep) return d;
     if (dotCache.size > 6) dotCache.clear();
     dotCache.set(key, d);
     return d;
@@ -772,7 +777,8 @@
 
   /* ---------- stage 1: terrain pixels ---------- */
   // Which fields exist. A field that appears or disappears only changes pixels near the edited hexes, so a patch
-  // stays valid; marsh is the exception (its full-size field feeds the stage-2 marsh ink), so it forces a full render.
+  // stays valid; the full-size marsh and water fields (stage 2's marsh ink and flow streaks read them) start out
+  // empty round the patch when their layer first appears (see renderTerrain).
   function terrainSig(doc) {
     let maxE = 0, f = 0, w = 0, m = 0;
     for (const key in doc.hexes) {
@@ -787,66 +793,195 @@
 
   // How far (px) a hex edit can reach: `spread` = how far blur + warp move the mask edge,
   // `reach` = the distance beyond which every use of a distance field has flattened out.
-  function terrainReach(st, S, k) {
-    const rough = st.edgeRough * Math.max(0.5, k);
+  // layers: the terrain layers an edit touched (a Set of 'elev', 'forest', 'marsh', 'water', 'road'), or none for all
+  function terrainReach(st, S, k, layers) {
+    const rough = st.edgeRough * Math.max(0.5, k), has = (l) => !layers || layers.has(l);
     // hills, forests & marsh (organicField): blur, macro wobble, simplified runs, vertex jitter, corners and inset
-    const G = hillGeom(st), FG = forestGeom(st), MG = marshGeom(st), WG = waterGeom(st);
-    const hill = 3 * Math.round(G.blur * S) + (G.macroWobble * 1.8 + G.eps * 3 + G.vertexJitter * 1.4 + G.edgeWobble + G.cornerR + G.inset) * S + 10;
-    const forest = 3 * Math.round(FG.blur * S) + (FG.macroWobble * 1.8 + FG.eps * 2.2 + FG.vertexJitter * 1.4 + FG.edgeWobble + FG.inset) * S + 10;
-    const marsh = 3 * Math.round(MG.blur * S) + (MG.macroWobble * 1.8 + MG.eps * 2.2 + MG.vertexJitter * 1.4 + MG.edgeWobble + MG.inset + MG.edgeLo) * S + 10;
-    const lake = 3 * Math.round(WG.blur * S) + (WG.macroWobble * 1.8 + WG.eps * 2.2 + WG.vertexJitter * 1.4 + WG.edgeWobble + WG.inset) * S + 10;
-    const bank = 3 * Math.round(S * 0.05) + WG.bankWarp * S * 1.4 + 4; // big rivers & islands: their small blur and the warp
-    const spread = Math.max(lake, bank, hill, forest, marsh);
+    let spread = 0;
+    if (has('elev')) {
+      const G = hillGeom(st);
+      spread = Math.max(spread, 3 * Math.round(G.blur * S) + (G.macroWobble * 1.8 + G.eps * 3 + G.vertexJitter * 1.4 + G.edgeWobble + G.cornerR + G.inset) * S + 10);
+    }
+    if (has('forest')) {
+      const FG = forestGeom(st);
+      spread = Math.max(spread, 3 * Math.round(FG.blur * S) + (FG.macroWobble * 1.8 + FG.eps * 2.2 + FG.vertexJitter * 1.4 + FG.edgeWobble + FG.inset) * S + 10);
+    }
+    if (has('marsh')) {
+      const MG = marshGeom(st);
+      spread = Math.max(spread, 3 * Math.round(MG.blur * S) + (MG.macroWobble * 1.8 + MG.eps * 2.2 + MG.vertexJitter * 1.4 + MG.edgeWobble + MG.inset + MG.edgeLo) * S + 10);
+    }
+    if (has('water')) {
+      const WG = waterGeom(st);
+      const lake = 3 * Math.round(WG.blur * S) + (WG.macroWobble * 1.8 + WG.eps * 2.2 + WG.vertexJitter * 1.4 + WG.edgeWobble + WG.inset) * S + 10;
+      const bank = 3 * Math.round(S * 0.05) + WG.bankWarp * S * 1.4 + 4; // big rivers & islands: their small blur and the warp
+      spread = Math.max(spread, lake, bank);
+    }
+    // roads: the road distance field is neither blurred nor warped (its dirty box already holds the road's verge)
     const reach = Math.max((st.hillSlope ?? 0.33) * S * 1.4, S * 0.75, 4 * k + 3) + rough * 6 + 4;
     return spread + reach;
+  }
+
+  /* The rect a patch writes (dx0..dx1, dy0..dy1: as far as the changed layers reach) and its work window
+     (ox, oy, w, h): a margin round it so every field rebuilt inside the rect comes out exactly as in a full render.
+     all: every field is rebuilt in the window (no cached full-size fields), so the margin is the widest reach;
+     otherwise only the changed layers' fields are rebuilt and the rest are cut out of the cached ones. */
+  function patchWindow(doc, k, dirty, changed, all) {
+    const st = doc.style, W = Math.max(1, Math.round(doc.width * k)), H = Math.max(1, Math.round(doc.height * k));
+    const S = doc.hexSize * k, step = Math.max(2, Math.round(5 * k)), pstep = Math.max(2, Math.round(2 * k)), al = step * pstep;
+    const Md = terrainReach(st, S, k, changed), Mw = all ? terrainReach(st, S, k) : Md, hexR = S * 1.2 + 2;
+    const dx0 = Math.max(0, Math.floor(dirty.x0 * k - hexR - Md)), dx1 = Math.min(W, Math.ceil(dirty.x1 * k + hexR + Md));
+    const dy0 = Math.max(0, Math.floor(dirty.y0 * k - hexR - Md)), dy1 = Math.min(H, Math.ceil(dirty.y1 * k + hexR + Md));
+    const ox = Math.max(0, Math.floor((dx0 - Mw) / al) * al), oy = Math.max(0, Math.floor((dy0 - Mw) / al) * al);
+    return { dx0, dy0, dx1, dy1, ox, oy, w: Math.min(W, Math.ceil(dx1 + Mw)) - ox, h: Math.min(H, Math.ceil(dy1 + Mw)) - oy };
+  }
+
+  // whether a terrain's full-size fields are small enough to keep (the large preview sizes are not)
+  function fieldsFit(W, H, f) {
+    const arrays = 2 + f.lev.filter(Boolean).length + [f.forest, f.water, f.marsh, f.pool, f.roadD, f.hillVary].filter(Boolean).length;
+    return W * H * 4 * arrays <= FIELD_BUDGET;
+  }
+  let terrainVer = 0; // bumped whenever terrain pixels are drawn: layers composed from the terrain (verges) follow it
+
+  /* Full-size noise of the preview sizes, kept across terrain renders: the washes depend only on the size, seed,
+     texShift and washScale, the warp on the hex size too, never on the hexes or paths. */
+  const noiseCache = new Map();
+  function getNoise(W, H, k, seed, st, S, ts) {
+    if (W * H * 4 * 5 > FIELD_BUDGET) return null;
+    const key = [W, H, k, seed, st.washScale, S, ts.x, ts.y].join(':');
+    let e = noiseCache.get(key);
+    if (e) { noiseCache.delete(key); noiseCache.set(key, e); return e; } // most recent last
+    const P = [0, 1, 2, 3].map((i) => new MM.Perlin(seed * 31 + i * 977 + 11)), step = Math.max(2, Math.round(5 * k));
+    const nx = -ts.x * k, ny = -ts.y * k, wf = 1 / (st.washScale * k), ff = 1 / (S * 1.25);
+    e = {
+      washA: upsample(lowField(W, H, step, (x, y) => P[0].fbm(x * wf, y * wf, 5), nx, ny), W, H),
+      washB: upsample(lowField(W, H, step, (x, y) => P[1].fbm(x * wf * 1.9 + 5.2, y * wf * 1.9 + 1.3, 4), nx, ny), W, H),
+      dilution: upsample(lowField(W, H, step, (x, y) => P[2].fbm(x * wf * 0.85 + 13.7, y * wf * 1.15 - 8.4, 5), nx, ny), W, H),
+      wx: upsample(lowField(W, H, step, (x, y) => P[2].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), W, H),
+      wy: upsample(lowField(W, H, step, (x, y) => P[3].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), W, H),
+    };
+    e.bytes = W * H * 4 * 5;
+    noiseCache.set(key, e);
+    // two sizes at most, and no more than half the field budget unless it is the one in use
+    let total = 0;
+    for (const v of noiseCache.values()) total += v.bytes;
+    while (noiseCache.size > 1 && (noiseCache.size > 2 || total > FIELD_BUDGET / 2)) {
+      const old = noiseCache.keys().next().value;
+      total -= noiseCache.get(old).bytes; noiseCache.delete(old);
+    }
+    return e;
   }
 
   // base + dirty: re-render only the dirty box (map units) into the cached terrain canvas `base`.
   // reuse: the full-size fields of an earlier full render with the same geometry (see terrainKeys); only the
   // pixels are painted again, which is all a colour or strength change needs.
-  function renderTerrain(doc, k, base, dirty, reuse) {
+  // opt.changed: the layers that changed since `base` (or opt.prev) was drawn (a Set, see terrainReach; none: all);
+  // opt.prev: for a full render, the full-size fields of the last one with the same geometry: the fields of the
+  // layers that did not change are taken from it. opt.once: an export, nothing of it goes into a cache.
+  function renderTerrain(doc, k, base, dirty, reuse, opt = {}) {
     const st = doc.style, W = Math.max(1, Math.round(doc.width * k)), H = Math.max(1, Math.round(doc.height * k));
-    const S = doc.hexSize * k, seed = doc.seed | 0;
-    const P = [0, 1, 2, 3].map((i) => new MM.Perlin(seed * 31 + i * 977 + 11));
-    const step = Math.max(2, Math.round(5 * k)), pstep = Math.max(2, Math.round(2 * k)), al = step * pstep;
-    // dirty rect (dx0..dx1, dy0..dy1) is what gets written; the work window (ox, oy, w, h) adds a margin so the
-    // blurred / warped / distance fields inside the dirty rect come out exactly as in a full render
-    let ox = 0, oy = 0, w = W, h = H, dx0 = 0, dy0 = 0, dx1 = W, dy1 = H;
+    const S = doc.hexSize * k, seed = doc.seed | 0, keep = !opt.once;
+    const step = Math.max(2, Math.round(5 * k)), pstep = Math.max(2, Math.round(2 * k));
     const part = !!(base && dirty);
-    if (part) {
-      const M = terrainReach(st, S, k), hexR = S * 1.2 + 2;
-      dx0 = Math.max(0, Math.floor(dirty.x0 * k - hexR - M)); dx1 = Math.min(W, Math.ceil(dirty.x1 * k + hexR + M));
-      dy0 = Math.max(0, Math.floor(dirty.y0 * k - hexR - M)); dy1 = Math.min(H, Math.ceil(dirty.y1 * k + hexR + M));
-      ox = Math.max(0, Math.floor((dx0 - M) / al) * al); oy = Math.max(0, Math.floor((dy0 - M) / al) * al);
-      w = Math.min(W, Math.ceil(dx1 + M)) - ox; h = Math.min(H, Math.ceil(dy1 + M)) - oy;
-    }
+    const changed = opt.changed || null;
+    // full-size fields to take the unchanged layers from
+    const noise = keep && !(!part && reuse) ? getNoise(W, H, k, seed, st, S, MM.Hex.texShift(doc)) : null;
+    const prev = changed && noise ? (part ? base.fields : opt.prev) || null : null;
+    /* Two kinds of patch. With cached full-size fields (exact): the changed layers' fields are drawn again over the
+       whole map and the rest are taken from the cache, then only the box where a field moved is painted. Outlines
+       are not local (one hex more on a hill can move its whole contour a little, far from the hex), so this is the
+       only patch that always matches a full render. Without them: every field is drawn in a work window round the
+       dirty box; the dirty rect (dx0..dx1, dy0..dy1) is what gets written, and the window (ox, oy, w, h) adds a margin
+       so the blurred / warped / distance fields inside the rect come out as in a full render. */
+    const exact = part && !!prev;
+    let ox = 0, oy = 0, w = W, h = H, dx0 = 0, dy0 = 0, dx1 = W, dy1 = H;
+    if (part && !exact) ({ dx0, dy0, dx1, dy1, ox, oy, w, h } = patchWindow(doc, k, dirty, changed, true));
     const N = w * h, win = { ox, oy };
     // noise is read at (position - texShift), so a map that grew left or up keeps its washes and outlines
     const ts = MM.Hex.texShift(doc), nx = ox - ts.x * k, ny = oy - ts.y * k;
-    const grain = crop(getGrain(W, H, k, seed, ts), W, ox, oy, w, h);
-    const fields = (!part && reuse) || buildFields();
+    const built = new Set(); // the layers whose fields were drawn here (the rest: cut out of prev)
+    let fields = (!part && reuse) || buildFields();
+    if (exact) {
+      // the box where a field changed, as far as painting can tell: a distance beyond the widest reach paints the same
+      const R = terrainReach(st, S, k);
+      let bx0 = W, by0 = H, bx1 = -1, by1 = -1;
+      // lo..hi: the values painting tells apart (a field is read through edges that flatten out within R)
+      const cmp = (a, b, none, lo = -R, hi = R) => {
+        if (a === b) return;
+        for (let y = 0, i = 0; y < H; y++) {
+          let r0 = -1, r1 = -1;
+          for (let x = 0; x < W; x++, i++) {
+            const u = a ? a[i] : none, v = b ? b[i] : none;
+            if (u !== v && (u < hi && u > lo || v < hi && v > lo)) { if (r0 < 0) r0 = x; r1 = x; }
+          }
+          if (r0 >= 0) { if (r0 < bx0) bx0 = r0; if (r1 > bx1) bx1 = r1; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+        }
+      };
+      const D = (f) => f && f.D;
+      for (let i = 0; i < Math.max(prev.lev.length, fields.lev.length); i++) cmp(D(prev.lev[i]), D(fields.lev[i]), -1e6);
+      cmp(D(prev.forest), D(fields.forest), -1e6); cmp(D(prev.water), D(fields.water), -1e6); cmp(D(prev.marsh), D(fields.marsh), -1e6);
+      // pools (clamped to ±S) show only past −(4k + 3) less the grain's roughness: anything lower paints as dry marsh
+      cmp(prev.pool, fields.pool, -S, -(4 * k + 3 + Math.abs(st.edgeRough * Math.max(0.5, k)) * 10 + 2), Infinity);
+      if (fields.forest || fields.marsh) cmp(prev.roadD, fields.roadD, 1e6);
+      // the cache takes the new full-size fields (the stage-2 marsh ink and the flow streaks read two of them)
+      const full = fields;
+      base.marsh = full.marsh ? { D: full.marsh.D, pool: full.pool, W, H, k } : null;
+      base.water = full.water ? { D: full.water.D, W, H, k } : null;
+      base.fields = fieldsFit(W, H, full) ? full : null;
+      if (bx1 < 0) return base; // nothing that shows moved
+      // the water's bank shading reads the field a little to either side
+      const g = Math.max(1, Math.round(S * 0.12)) + 2;
+      dx0 = ox = Math.max(0, bx0 - g); dy0 = oy = Math.max(0, by0 - g); dx1 = Math.min(W, bx1 + 1 + g); dy1 = Math.min(H, by1 + 1 + g);
+      w = dx1 - dx0; h = dy1 - dy0;
+      const c = (a) => a && crop(a, W, ox, oy, w, h), cf = (f) => f && { D: c(f.D) };
+      fields = { washA: c(full.washA), washB: c(full.washB), dilution: c(full.dilution), lev: full.lev.map(cf), forest: cf(full.forest),
+        water: cf(full.water), marsh: cf(full.marsh), pool: c(full.pool), roadD: c(full.roadD), hillVary: c(full.hillVary) };
+    }
+    const grain = crop(getGrain(W, H, k, seed, ts, keep), W, ox, oy, w, h);
     const { washA, washB, dilution, lev, forest, water, marsh, pool, roadD, hillVary } = fields;
 
     // everything here depends only on the hexes, paths, seed and the TERRAIN_GEOM style keys
     function buildFields() {
-      const wf = 1 / (st.washScale * k), ff = 1 / (S * 1.25);
-      const washA = upsample(lowField(w, h, step, (x, y) => P[0].fbm(x * wf, y * wf, 5), nx, ny), w, h);
-      const washB = upsample(lowField(w, h, step, (x, y) => P[1].fbm(x * wf * 1.9 + 5.2, y * wf * 1.9 + 1.3, 4), nx, ny), w, h);
-      const dilution = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * wf * 0.85 + 13.7, y * wf * 1.15 - 8.4, 5), nx, ny), w, h);
-      const wx = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
-      const wy = upsample(lowField(w, h, step, (x, y) => P[3].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
+      let washA, washB, dilution, wx, wy;
+      if (noise) {
+        washA = crop(noise.washA, W, ox, oy, w, h); washB = crop(noise.washB, W, ox, oy, w, h); dilution = crop(noise.dilution, W, ox, oy, w, h);
+        wx = crop(noise.wx, W, ox, oy, w, h); wy = crop(noise.wy, W, ox, oy, w, h);
+      } else {
+        const P = [0, 1, 2, 3].map((i) => new MM.Perlin(seed * 31 + i * 977 + 11));
+        const wf = 1 / (st.washScale * k), ff = 1 / (S * 1.25);
+        washA = upsample(lowField(w, h, step, (x, y) => P[0].fbm(x * wf, y * wf, 5), nx, ny), w, h);
+        washB = upsample(lowField(w, h, step, (x, y) => P[1].fbm(x * wf * 1.9 + 5.2, y * wf * 1.9 + 1.3, 4), nx, ny), w, h);
+        dilution = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * wf * 0.85 + 13.7, y * wf * 1.15 - 8.4, 5), nx, ny), w, h);
+        wx = upsample(lowField(w, h, step, (x, y) => P[2].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
+        wy = upsample(lowField(w, h, step, (x, y) => P[3].fbm(x * ff, y * ff, 3) * 1.4, nx, ny), w, h);
+      }
 
       const sig = terrainSig(doc);
-      const lev = buildHillLevels(doc, k, w, h, win, sig.maxE);
-      const forest = sig.forest ? buildForestField(doc, k, w, h, win) : null;
+      // a layer's field is cut out of prev when the layer did not change and prev has it
+      const cut = (f) => (f ? { D: crop(f.D, W, ox, oy, w, h) } : null);
+      const same = (layer) => !!prev && !changed.has(layer);
+      let lev;
+      if (same('elev') && prev.lev.length === sig.maxE) lev = prev.lev.map(cut);
+      else { lev = buildHillLevels(doc, k, w, h, win, sig.maxE); built.add('elev'); }
+      let forest = null;
+      if (sig.forest) {
+        if (same('forest') && prev.forest) forest = cut(prev.forest);
+        else { forest = buildForestField(doc, k, w, h, win); built.add('forest'); }
+      }
       // lakes: organic outlines; big-river outlines, islands and river lines: the vector field (buildWaterField)
-      const water = sig.water ? buildWaterField(doc, k, w, h, win, wx, wy) : null;
-      const marsh = sig.marsh ? buildMarshField(doc, k, w, h, win) : null;
+      let water = null;
+      if (sig.water) {
+        if (same('water') && prev.water) water = cut(prev.water);
+        else { water = buildWaterField(doc, k, w, h, win, wx, wy); built.add('water'); }
+      }
+      let marsh = null, pool = null;
+      const mPools = sig.marsh ? marshWetParams(st).pools : 0;
+      if (sig.marsh && same('marsh') && prev.marsh && (prev.pool || !(mPools > 0))) {
+        marsh = cut(prev.marsh);
+        pool = mPools > 0 ? crop(prev.pool, W, ox, oy, w, h) : null;
+      } else if (sig.marsh) { marsh = buildMarshField(doc, k, w, h, win); built.add('marsh'); }
       // marsh pools: a few wide, flat noise blobs kept away from the marsh edge. Stored as a signed distance (px)
       // to the pool bank, > 0 = water, so they can be shaded exactly like lakes.
-      let pool = null;
-      const mPools = marsh ? marshWetParams(st).pools : 0;
-      if (marsh && mPools > 0) {
+      if (built.has('marsh') && mPools > 0) {
         const PP = new MM.Perlin(seed * 53 + 4421), pf = 1 / (S * 1.25), thr = 0.33 - mPools * 0.3;
         const pn = upsample(lowField(w, h, pstep, (x, y) => PP.fbm(x * pf, y * pf * 1.7, 3), nx, ny), w, h);
         const pv = new Float32Array(N);
@@ -861,7 +996,15 @@
       }
 
       // road verges: distance (px) from the nearest road edge, so woods and marsh keep clear of roads
-      const roadD = (forest || marsh) ? roadEdgeDist(doc, k, w, h, win) : null;
+      let roadD = null;
+      if (forest || marsh) {
+        if (same('road') && prev.roadD) roadD = crop(prev.roadD, W, ox, oy, w, h);
+        else if (prev && !prev.roadD) {
+          // the cached fields have no verge field yet (the first wood or marsh): it spans the whole map, so draw it whole
+          prev.roadD = roadEdgeDist(doc, k, W, H, { ox: 0, oy: 0 });
+          roadD = prev.roadD && crop(prev.roadD, W, ox, oy, w, h);
+        } else { roadD = roadEdgeDist(doc, k, w, h, win); built.add('road'); }
+      }
       // hills: the slope band's width wanders along the outline with this noise
       const hillVary = lev.some(Boolean) ? wx : null;
       return { washA, washB, dilution, lev, forest, water, marsh, pool, roadD, hillVary };
@@ -879,8 +1022,8 @@
     };
     const dots = (d, c) => ({ thr: crop(d.thr, W, ox, oy, w, h), cov: crop(d.cov, W, ox, oy, w, h), tone: crop(d.tone, W, ox, oy, w, h),
       cx: c ? crop(d.cx, W, ox, oy, w, h) : null, cy: c ? crop(d.cy, W, ox, oy, w, h) : null });
-    const sDots = lev.length ? dots(getDots(W, H, st.slopeDotSpacing * S * 0.58, st.slopeDotSize * S * 0.56, 1)) : null;
-    const fDots = forest ? dots(getDots(W, H, st.forestDotSpacing * S, st.forestDotSize * S, 2, true), true) : null;
+    const sDots = lev.length ? dots(getDots(W, H, st.slopeDotSpacing * S * 0.58, st.slopeDotSize * S * 0.56, 1, false, keep)) : null;
+    const fDots = forest ? dots(getDots(W, H, st.forestDotSpacing * S, st.forestDotSize * S, 2, true, keep), true) : null;
 
     const levC = st.levels.map(hexToRgb), pw1 = hexToRgb(st.wash[0]), pw2 = hexToRgb(st.wash[1]);
     const slopeC = hexToRgb(st.slopeColor), localInk = [0, 0, 0], paper = hexToRgb('#faf8ef');
@@ -1042,34 +1185,38 @@
         const wc = base.woods.getContext('2d', { willReadFrequently: true });
         if (ovImg) wc.putImageData(ovImg, dx0, dy0); else wc.clearRect(dx0, dy0, dw, dy1 - dy0);
       }
-      // keep the full-size marsh field (used by the marsh ink in stage 2) in step
-      if (marsh && base.marsh) {
-        const bm = base.marsh;
-        for (let y = dy0; y < dy1; y++) {
-          const s = (y - oy) * w + (dx0 - ox), t = y * W + dx0;
-          bm.D.set(marsh.D.subarray(s, s + dw), t);
-          if (pool && bm.pool) bm.pool.set(pool.subarray(s, s + dw), t);
-        }
-      }
-      // and the water field (flow streaks follow it)
-      if (water && base.water) {
-        for (let y = dy0; y < dy1; y++) { const s = (y - oy) * w + (dx0 - ox); base.water.D.set(water.D.subarray(s, s + dw), y * W + dx0); }
-      }
-      // and the cached full-size fields, so a later repaint (colour change) sees this edit. A field that
-      // came or went with the edit can't be patched in: drop the cache and let the next repaint rebuild it.
+      /* Keep the full-size fields in step: the marsh field (the marsh ink in stage 2 reads it), the water field (flow
+         streaks follow it) and the cached fields (later patches and repaints cut their unchanged layers out of them).
+         Only the fields drawn here changed; their dirty rect goes in. A field that came with this edit starts out
+         empty (far from anything) round the rect: nothing outside it had that layer before. One that went is dropped. */
+      const into = (full, f, fill) => {
+        const a = full || new Float32Array(W * H).fill(fill);
+        if (a !== f) for (let y = dy0; y < dy1; y++) { const s = (y - oy) * w + (dx0 - ox); a.set(f.subarray(s, s + dw), y * W + dx0); }
+        return a;
+      };
+      if (exact) { base.ver = ++terrainVer; return base; } // its fields went into the cache above
+      const re = (l) => !prev || built.has(l); // drawn here (with no fields to cut from, every layer was)
+      if (re('marsh') || !marsh)
+        base.marsh = marsh ? { D: into(base.marsh && base.marsh.D, marsh.D, -1e6), pool: pool ? into(base.marsh && base.marsh.pool, pool, -S) : null, W, H, k } : null;
+      if (re('water') || !water)
+        base.water = water ? { D: into(base.water && base.water.D, water.D, -1e6), W, H, k } : null;
       const bf = base.fields;
       if (bf) {
-        const pairs = [[bf.forest, forest], [bf.water, water], [bf.marsh, marsh], [bf.pool, pool], [bf.roadD, roadD]]
-          .map(([a, b]) => [a && (a.D || a), b && (b.D || b)]);
-        if (bf.lev.length !== lev.length) base.fields = null;
-        else lev.forEach((f, i) => pairs.push([bf.lev[i] && bf.lev[i].D, f && f.D]));
-        if (base.fields && pairs.some(([a, b]) => !a !== !b)) base.fields = null;
-        if (base.fields)
-          for (const [a, b] of pairs) {
-            if (!a || a === b) continue;
-            for (let y = dy0; y < dy1; y++) a.set(b.subarray((y - oy) * w + (dx0 - ox), (y - oy) * w + (dx0 - ox) + dw), y * W + dx0);
-          }
+        const hills = lev.some(Boolean);
+        // the road field and the hills' noise span the whole map: one that is missing can't be patched in
+        if ((re('road') && roadD && !bf.roadD) || (hills && !bf.hillVary && !noise)) base.fields = null;
+        else {
+          if (re('elev')) bf.lev = lev.map((f, i) => (f ? { D: into(bf.lev[i] && bf.lev[i].D, f.D, -1e6) } : null));
+          if (re('forest') || !forest) bf.forest = forest ? { D: into(bf.forest && bf.forest.D, forest.D, -1e6) } : null;
+          if (re('water') || !water) bf.water = base.water ? { D: base.water.D } : null;
+          if (re('marsh') || !marsh) { bf.marsh = base.marsh ? { D: base.marsh.D } : null; bf.pool = base.marsh ? base.marsh.pool : null; }
+          if (re('road')) bf.roadD = roadD ? into(bf.roadD, roadD, 1e6) : null;
+          else if (!roadD) bf.roadD = null;
+          bf.hillVary = hills ? bf.hillVary || noise.wx : null;
+          if (!fieldsFit(W, H, bf)) base.fields = null;
+        }
       }
+      base.ver = ++terrainVer;
       return base;
     }
     // the cached terrain lives in memory, not on the graphics card: under memory pressure (a large export) the browser
@@ -1088,8 +1235,8 @@
     if (marsh) c.marsh = { D: marsh.D, pool, W, H, k };
     if (water) c.water = { D: water.D, W, H, k };
     // keep the fields for repaints, unless they would take too much memory (the large preview sizes)
-    const arrays = 2 + lev.filter(Boolean).length + [forest, water, marsh, pool, roadD, hillVary].filter(Boolean).length;
-    if (W * H * 4 * arrays <= FIELD_BUDGET) c.fields = fields;
+    if (keep && fieldsFit(W, H, fields)) c.fields = fields;
+    c.ver = ++terrainVer;
     return c;
   }
 
@@ -2060,38 +2207,66 @@
 
   // Road verges: field rows, parcels and marsh ink stop short of roads. The strip along each road is
   // put back from the terrain pixels, which already keep woods and marsh clear of it.
-  function drawVerges(ctx, doc, dense, base, k, W, H) {
+  // keep: cache the result for this size (k): the blurred road bands while the roads and the verge style stay the
+  // same, the terrain cut out of them while the terrain (base.ver) does too. Without keep (an export) nothing is kept.
+  const vergeCache = new Map(); // k -> { key, mask, layer, base, ver }
+  function freeVerges(e) { free(e.mask); if (e.layer) free(e.layer); }
+  function drawVerges(ctx, doc, dense, base, k, W, H, keep = false) {
     const st = doc.style, S = doc.hexSize, clr = (st.roadClearance ?? 0.06) * S;
     if (!dense.roads.length || clr <= 0) return;
     const hasInk = (doc.parcels && doc.parcels.length) || Object.values(doc.hexes).some((h) => h.t === 'field' || h.t === 'marsh');
     if (!hasInk) return;
-    // the roads' bands, sharp, then blurred once as a whole: a blur filter on every road's stroke cost a full-canvas
-    // blur pass per road (15 s for the 400 roads of a campaign map at 200 dpi)
-    const sharp = document.createElement('canvas');
-    sharp.width = W; sharp.height = H;
-    const sg = sharp.getContext('2d');
-    sg.setTransform(k, 0, 0, k, 0, 0);
-    sg.lineCap = sg.lineJoin = 'round';
-    sg.strokeStyle = '#000';
-    for (const rd of dense.roads) {
-      sg.lineWidth = st.roadWidth * S * (rd.ref.w ?? 1) + clr * 1.5;
-      polyPath(sg, rd.pts);
-      sg.stroke();
+    let e = null, key = null;
+    if (keep) {
+      // the bands' geometry: every dense point and width, hashed (a campaign map has hundreds of roads)
+      let hs = 2166136261;
+      const mix = (v) => { hs = Math.imul(hs ^ ((v * 1024) | 0), 16777619); };
+      for (const rd of dense.roads) { mix(rd.ref.w ?? 1); mix(rd.pts.length); for (const p of rd.pts) { mix(p[0]); mix(p[1]); } }
+      key = [W, H, k, S, st.roadWidth, clr, hs >>> 0].join(':');
+      e = vergeCache.get(k);
+      if (e && e.key !== key) { freeVerges(e); vergeCache.delete(k); e = null; }
     }
-    const layer = document.createElement('canvas');
-    layer.width = W; layer.height = H;
-    const g = layer.getContext('2d');
-    g.filter = `blur(${Math.max(0.5, clr * 0.3 * k).toFixed(2)}px)`;
-    g.drawImage(sharp, 0, 0);
-    free(sharp);
-    g.filter = 'none';
-    g.globalCompositeOperation = 'source-in';
-    g.drawImage(base, 0, 0);
+    if (!e) {
+      // the roads' bands, sharp, then blurred once as a whole: a blur filter on every road's stroke cost a full-canvas
+      // blur pass per road (15 s for the 400 roads of a campaign map at 200 dpi)
+      const sharp = document.createElement('canvas');
+      sharp.width = W; sharp.height = H;
+      const sg = sharp.getContext('2d');
+      sg.setTransform(k, 0, 0, k, 0, 0);
+      sg.lineCap = sg.lineJoin = 'round';
+      sg.strokeStyle = '#000';
+      for (const rd of dense.roads) {
+        sg.lineWidth = st.roadWidth * S * (rd.ref.w ?? 1) + clr * 1.5;
+        polyPath(sg, rd.pts);
+        sg.stroke();
+      }
+      const mask = document.createElement('canvas');
+      mask.width = W; mask.height = H;
+      const mg = mask.getContext('2d');
+      mg.filter = `blur(${Math.max(0.5, clr * 0.3 * k).toFixed(2)}px)`;
+      mg.drawImage(sharp, 0, 0);
+      free(sharp);
+      e = { key, mask, layer: null, base: null, ver: -1 };
+      if (keep) {
+        vergeCache.set(k, e);
+        while (vergeCache.size > 2) { const old = vergeCache.keys().next().value; freeVerges(vergeCache.get(old)); vergeCache.delete(old); }
+      }
+    }
+    if (!e.layer || e.base !== base || e.ver !== base.ver) {
+      if (!e.layer) { e.layer = document.createElement('canvas'); e.layer.width = W; e.layer.height = H; }
+      const g = e.layer.getContext('2d');
+      g.globalCompositeOperation = 'copy';
+      g.drawImage(e.mask, 0, 0);
+      g.globalCompositeOperation = 'source-in';
+      g.drawImage(base, 0, 0);
+      g.globalCompositeOperation = 'source-over';
+      e.base = base; e.ver = base.ver;
+    }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(layer, 0, 0);
+    ctx.drawImage(e.layer, 0, 0);
     ctx.restore();
-    free(layer);
+    if (!keep) freeVerges(e);
   }
 
   function drawRoads(ctx, doc, dense, k, W, H) {
@@ -3475,10 +3650,11 @@
 
   // per-pixel paper grain × vignette multiplier; depends only on size, seed and two style values
   let finishCache = null;
-  function getFinish(W, H, k, seed, grain, vignette, ts, watercolour = false) {
+  // keep = false (an export): the result is not cached
+  function getFinish(W, H, k, seed, grain, vignette, ts, watercolour = false, keep = true) {
     const key = [W, H, k, seed, grain, vignette, ts.x, ts.y, watercolour].join(':');
     if (finishCache && finishCache.key === key) return finishCache.mul;
-    const gr = getGrain(W, H, k, seed, ts), gs = grain * 0.075, mul = new Float32Array(W * H);
+    const gr = getGrain(W, H, k, seed, ts, keep), gs = grain * 0.075, mul = new Float32Array(W * H);
     // Reuse the finish buffer for finer tooth. Leave terrain noise intact.
     if (watercolour && grain) {
       toothField(W, H, k / 1.65, seed + 731, mul);
@@ -3499,8 +3675,66 @@
         mul[i] = (1 + Math.min(1.35, relief) * gs) * (1 - vignette * v * v * 1.1);
       }
     }
-    if (W * H <= 16e6) finishCache = { key, mul }; // don't pin a print-size buffer in memory
+    if (keep && W * H <= 16e6) finishCache = { key, mul }; // don't pin a print-size buffer in memory
     return mul;
+  }
+  /* The finish as canvases to composite, in place of a pass over every pixel in script. The multiplier goes above 1
+     (the grain's ridges lift the paper: up to 1 + 1.35 × 0.075 × grain), which multiply cannot do, so it is split:
+     the canvas itself holds min(mul, 1) (multiply), its .lift max(0, mul − 1) (a copy of the map multiplied by it,
+     added back with 'lighter'), or null when nothing goes above 1. c × min(m, 1) + c × max(0, m − 1) = c × m; each
+     part is rounded to 8 bits, so a pixel may differ from the exact product by a level. In-memory canvases, like the
+     map they are drawn on (willReadFrequently). keep = false (an export): nothing is cached; the caller frees them. */
+  const finishCanvases = new Map();
+  function freeFinish(c) { if (c.lift) free(c.lift); if (c.scratch) free(c.scratch); free(c); }
+  function getFinishCanvas(W, H, k, seed, grain, vignette, ts, watercolour = false, keep = true) {
+    const key = [W, H, k, seed, grain, vignette, ts.x, ts.y, watercolour].join(':');
+    if (keep && finishCanvases.has(key)) return finishCanvases.get(key);
+    const mul = getFinish(W, H, k, seed, grain, vignette, ts, watercolour, keep), n = W * H;
+    const make = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
+    const c = make(), cg = c.getContext('2d', { willReadFrequently: true });
+    const img = cg.createImageData(W, H), d = img.data;
+    let lifts = false;
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const v = Math.max(0, Math.min(255, Math.round(mul[i] * 255)));
+      d[p] = d[p + 1] = d[p + 2] = v; d[p + 3] = 255;
+      if (mul[i] > 1 + 0.5 / 255) lifts = true;
+    }
+    cg.putImageData(img, 0, 0);
+    c.lift = null;
+    if (lifts) {
+      for (let i = 0, p = 0; i < n; i++, p += 4) d[p] = d[p + 1] = d[p + 2] = Math.max(0, Math.min(255, Math.round((mul[i] - 1) * 255)));
+      c.lift = make();
+      c.lift.getContext('2d', { willReadFrequently: true }).putImageData(img, 0, 0);
+    }
+    if (keep && n <= 16e6) {
+      finishCanvases.set(key, c);
+      while (finishCanvases.size > 4) { const old = finishCanvases.keys().next().value; freeFinish(finishCanvases.get(old)); finishCanvases.delete(old); }
+    } else c.once = true;
+    return c;
+  }
+  // paper grain + vignette over the finished map (an opaque W × H canvas context, identity transform)
+  function applyFinish(ctx, fin, W, H) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1; ctx.filter = 'none';
+    let up = null;
+    if (fin.lift) {
+      // c × (m − 1) where the paper lifts, from the map as it is before the darkening pass
+      if (!fin.scratch || fin.scratch.width !== W || fin.scratch.height !== H) {
+        fin.scratch = document.createElement('canvas'); fin.scratch.width = W; fin.scratch.height = H;
+      }
+      up = fin.scratch;
+      const ug = up.getContext('2d', { willReadFrequently: true });
+      ug.globalCompositeOperation = 'copy';
+      ug.drawImage(ctx.canvas, 0, 0);
+      ug.globalCompositeOperation = 'multiply';
+      ug.drawImage(fin.lift, 0, 0);
+      ug.globalCompositeOperation = 'source-over';
+    }
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.drawImage(fin, 0, 0);
+    if (up) { ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(up, 0, 0); }
+    ctx.restore();
   }
   /* Terrain cache keys. The terrain is built in two steps with different costs:
      - fields (distance fields, blurs, noise): the slow part. gkey = what they depend on.
@@ -3575,48 +3809,71 @@
     });
     let tc = opt.once ? null : terrainCache.get(k), mode = 'cached';
     const t0 = performance.now();
-    // hexes whose contents changed since the cached terrain was drawn
+    // hexes whose terrain changed since the cached terrain was drawn, and which layers (see terrainReach) changed
     let dirty = null;
+    const layers = new Set();
+    const LAYER_OF = { forest: 'forest', marsh: 'marsh', water: 'water' };
     if (tc && tc.gkey === gkey) {
       const touch = (key) => {
         const [q, r] = MM.Hex.parse(key), [cx, cy] = MM.Hex.center(q, r, doc);
         if (!dirty) dirty = { x0: cx, y0: cy, x1: cx, y1: cy };
         else { dirty.x0 = Math.min(dirty.x0, cx); dirty.y0 = Math.min(dirty.y0, cy); dirty.x1 = Math.max(dirty.x1, cx); dirty.y1 = Math.max(dirty.y1, cy); }
       };
-      for (const [key, v] of hexes) if (tc.hexes.get(key) !== v) touch(key);
-      for (const key of tc.hexes.keys()) if (!hexes.has(key)) touch(key);
+      // the terrain reads a hex's elevation and its type (woods, marsh, lakes) and nothing else (terrainSig, hexCentres)
+      const hexChange = (key, a, b) => {
+        const x = a ? JSON.parse(a) : {}, y = b ? JSON.parse(b) : {};
+        let hit = false;
+        if ((x.e | 0) !== (y.e | 0)) { layers.add('elev'); hit = true; }
+        if (x.t !== y.t) for (const t of [x.t, y.t]) if (LAYER_OF[t]) { layers.add(LAYER_OF[t]); hit = true; }
+        if (hit) touch(key);
+      };
+      for (const [key, v] of hexes) { const o = tc.hexes.get(key); if (o !== v) hexChange(key, o, v); }
+      for (const [key, o] of tc.hexes) if (!hexes.has(key)) hexChange(key, o, null);
       const box = (b) => {
         if (!dirty) dirty = { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 };
         else { dirty.x0 = Math.min(dirty.x0, b.x0); dirty.y0 = Math.min(dirty.y0, b.y0); dirty.x1 = Math.max(dirty.x1, b.x1); dirty.y1 = Math.max(dirty.y1, b.y1); }
       };
-      const old = tc.waters || new Map();
-      for (const [key, v] of waters) { const o = old.get(key); if (!o || o[0] !== v[0]) { box(v[1]); if (o) box(o[1]); } }
-      for (const [key, o] of old) if (!waters.has(key)) box(o[1]);
+      // rivers, big rivers and the sea are water; roads ('d') only move the road verge field
+      const old = tc.waters || new Map(), lay = (key) => layers.add(key[0] === 'd' ? 'road' : 'water');
+      for (const [key, v] of waters) { const o = old.get(key); if (!o || o[0] !== v[0]) { box(v[1]); if (o) box(o[1]); lay(key); } }
+      for (const [key, o] of old) if (!waters.has(key)) { box(o[1]); lay(key); }
     }
+    // the cached full-size fields of the same geometry: a full render takes the unchanged layers' fields from them
+    const prevFields = tc && tc.gkey === gkey && dirty ? tc.canvas.fields || null : null;
     if (!tc || tc.gkey !== gkey) mode = 'full';
     // colours / strengths only: paint again from the cached fields
     else if (tc.pkey !== pkey) mode = !dirty && tc.canvas.fields ? 'repaint' : 'full';
     else if (dirty) {
-      // a partial redraw pays off only while the patch is small and the layer stack is unchanged
-      const S = doc.hexSize * k, M = terrainReach(doc.style, S, k) * 2 + S * 1.2;
-      const area = ((dirty.x1 - dirty.x0) * k + 2 * M) * ((dirty.y1 - dirty.y0) * k + 2 * M);
-      const sg = terrainSig(doc);
-      mode = !!tc.canvas.marsh === !!sg.marsh && !!tc.canvas.water === !!sg.water && area < W * H * 0.5 ? 'partial' : 'full';
+      // with cached fields a patch draws only the changed layers' fields and paints only where they moved, never more
+      // than a full render; without, it pays off only while its work window (every field) is small
+      if (tc.canvas.fields && getNoise(W, H, k, doc.seed | 0, doc.style, doc.hexSize * k, MM.Hex.texShift(doc))) mode = 'partial';
+      else { const pw = patchWindow(doc, k, dirty, layers, true); mode = pw.w * pw.h < W * H * 0.65 ? 'partial' : 'full'; }
     }
+    // a hex or path edit the terrain does not read (a town, a field hex): the cached terrain still holds
+    if (mode === 'cached' && tc) { tc.hexes = hexes; tc.waters = waters; }
+    const retire = (old) => { // a terrain canvas replaced in the cache
+      if (!old || old === (tc && tc.canvas)) return;
+      if (old.woods) free(old.woods);
+      free(old);
+    };
     if (mode === 'full' && opt.once) {
-      tc = { canvas: renderTerrain(doc, k) };
+      tc = { canvas: renderTerrain(doc, k, null, null, null, { once: true }) };
       tc.canvas.fields = null;
     } else if (mode === 'full') {
-      tc = { gkey, pkey, hexes, waters, canvas: renderTerrain(doc, k) };
-      if (terrainCache.size > 3) terrainCache.clear();
+      const was = tc && tc.canvas;
+      tc = { gkey, pkey, hexes, waters, canvas: renderTerrain(doc, k, null, null, null, prevFields ? { changed: layers, prev: prevFields } : {}) };
+      retire(was);
+      if (terrainCache.size > 3) { for (const [kk, e] of terrainCache) if (kk !== k) retire(e.canvas); terrainCache.clear(); }
       terrainCache.set(k, tc);
       // fields are kept for one size at a time (memory)
       if (tc.canvas.fields) for (const [kk, e] of terrainCache) if (kk !== k) e.canvas.fields = null;
     } else if (mode === 'repaint') {
+      const was = tc.canvas;
       tc.canvas = renderTerrain(doc, k, null, null, tc.canvas.fields);
-      tc.pkey = pkey;
+      retire(was);
+      tc.pkey = pkey; tc.hexes = hexes; tc.waters = waters;
     } else if (mode === 'partial') {
-      renderTerrain(doc, k, tc.canvas, dirty);
+      renderTerrain(doc, k, tc.canvas, dirty, null, { changed: layers });
       tc.hexes = hexes; tc.waters = waters;
     }
     const t1 = performance.now();
@@ -3642,7 +3899,7 @@
     }
     drawMarsh(ctx, doc, tc.canvas.marsh);
     ctx.restore(); tick('marsh');
-    drawVerges(ctx, doc, dense, tc.canvas, k, W, H); tick('verges');
+    drawVerges(ctx, doc, dense, tc.canvas, k, W, H, !opt.once); tick('verges');
     drawFortGrounds(ctx, doc);
     drawTownGrounds(ctx, doc, dense);
     drawStreaks(ctx, doc, dense, tc.canvas.water); tick('streaks');
@@ -3662,13 +3919,10 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     // paper grain + vignette over everything (so ink and roads sit "in" the paper)
-    const mul = getFinish(W, H, k, doc.seed | 0, doc.style.grain, ageingParams(doc.style).vignette, MM.Hex.texShift(doc), true);
-    const id = ctx.getImageData(0, 0, W, H), d = id.data;
-    for (let i = 0, p = 0, n = W * H; i < n; i++, p += 4) {
-      const m = mul[i];
-      d[p] *= m; d[p + 1] *= m; d[p + 2] *= m;
-    }
-    ctx.putImageData(id, 0, 0);
+    const fin = getFinishCanvas(W, H, k, doc.seed | 0, doc.style.grain, ageingParams(doc.style).vignette, MM.Hex.texShift(doc), true, !opt.once);
+    applyFinish(ctx, fin, W, H);
+    if (fin.once) freeFinish(fin);
+    if (opt.once) { onceGrain = null; free(tc.canvas); if (tc.canvas.woods) free(tc.canvas.woods); }
     tick('finish');
     out.stats = { terrain: t1 - t0, total: performance.now() - t0, mode, stages };
     return out;
@@ -3683,7 +3937,7 @@
 
   /* Pieces other looks (render-staff.js, render-operational.js, render-kit.js) share with this renderer. */
   MM._render = {
-    polyPath, closedDense, getFinish, townWalls, townColor, settlementColor, handWork, drawCurtain, stoneRampart, townTrace, townCurtain,
+    polyPath, closedDense, getFinish, getFinishCanvas, applyFinish, townWalls, townColor, settlementColor, handWork, drawCurtain, stoneRampart, townTrace, townCurtain,
     drawWorks, drawForts, drawFortGrounds, drawGrid, drawAreas, drawMarkers, drawNetwork,
   };
 })();

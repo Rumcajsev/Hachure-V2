@@ -1,7 +1,32 @@
 /* Staff Map. Loaded after render-kit.js for the shared terrain and path helpers. */
 (function () {
 const MM = window.MM;
-const { makeGrid, rasterHexes, shapeField, closeField, sampleF, contours, boxSmooth, smoothstep, waterLayer, isBrook, townLayer, drawParcels, addRun } = MM._renderKit;
+const { makeGrid, rasterHexes, shapeField, closeField, sampleF, contours, boxSmooth, smoothstep, waterLayer, isBrook, townLayer, drawParcels, addRun, gridKey, hexKey } = MM._renderKit;
+
+/* Caches, so an edit that leaves the terrain alone (a road, river, town, label, marker, area, the grid, the network)
+   costs only the vector layers:
+   - fieldCache: each terrain field (fields, marsh, forest, heights) by the grid and the hexes it reads, one entry each;
+   - baseCache: the terrain drawn at one size (paper, fields, parcels, marsh, forest, relief, meadow marks) and the
+     drawing state it left, keyed by everything it reads; two sizes at most, evicted canvases freed.
+   opt.once (an export) reads the field cache but writes neither, and draws its terrain straight onto its own canvas. */
+const fieldCache=new Map(),baseCache=[];
+function cachedField(name,key,once,fn){
+ const c=fieldCache.get(name);
+ if(c&&c.key===key)return c.val;
+ const val=fn();
+ if(!once)fieldCache.set(name,{key,val});
+ return val
+}
+const STATE_KEYS=['fillStyle','strokeStyle','lineWidth','lineCap','lineJoin','miterLimit','lineDashOffset','globalAlpha','globalCompositeOperation','imageSmoothingEnabled','imageSmoothingQuality','font','textAlign','textBaseline','direction','letterSpacing','filter','shadowBlur','shadowColor','shadowOffsetX','shadowOffsetY'];
+function snapState(ctx){const st={dash:ctx.getLineDash(),m:ctx.getTransform()};for(const key of STATE_KEYS)st[key]=ctx[key];return st}
+function blitBase(ctx,e){
+ ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalCompositeOperation='copy';ctx.drawImage(e.canvas,0,0);ctx.restore();
+ for(const key of STATE_KEYS)if(ctx[key]!==e.state[key])ctx[key]=e.state[key];
+ ctx.setLineDash(e.state.dash);ctx.setTransform(e.state.m)
+}
+function baseGet(key){const i=baseCache.findIndex(e=>e.key===key);if(i<0)return null;const e=baseCache[i];baseCache.splice(i,1);baseCache.push(e);return e}
+function basePut(e){baseCache.push(e);while(baseCache.length>2){const old=baseCache.shift();old.canvas.width=old.canvas.height=0}}
+const STAFF_TERRAIN_STYLE=['staffPaper','staffRough','staffTrees','staffForest','staffMode','staffShade','staffTint','staffMinor','staffContour','staffMajor'];
 MM.staffExample=function(){
  const d=MM.newDoc(), H=MM.Hex;
  d.hexSize=100;d.orient='flat';d.seed=759;
@@ -42,17 +67,30 @@ MM.staffExample=function(){
  for(const [text,x,y,size,spacing] of [['LASY LIPSKIE',1430,245,26,4],['193,4',1657,1111,22,.2],['151,8',169,171,18,.2],['178,6',718,1082,18,.2]])d.labels.push({id:MM.uid(),text,x,y,size,spacing,weight:500,italic:true});
  return d
 };
-function renderStaff(doc,k){
+function renderStaff(doc,k,opt={}){
  const start=performance.now(),S=doc.hexSize,MS=MM.Kinds.markScale(doc),hidden=MM.Kinds.hiddenGrid(doc),H=MM.Hex,R=MM._render,s=doc.style,rand=MM.rng(doc.seed+619);
+ const once=!!opt.once;
  const out=document.createElement('canvas');out.width=Math.round(doc.width*k);out.height=Math.round(doc.height*k);
- const ctx=out.getContext('2d'),paper=s.staffPaper,black=s.staffBuilding||'#272620',dense=MM.densePaths(doc);
- ctx.scale(k,k);ctx.fillStyle=paper;ctx.fillRect(0,0,doc.width,doc.height);
- ctx.lineCap=ctx.lineJoin='round';
+ const octx=out.getContext('2d'),paper=s.staffPaper,black=s.staffBuilding||'#272620',dense=MM.densePaths(doc);
+ let ctx=octx;
  const line=(p,c,w,d=[])=>{ctx.strokeStyle=c;ctx.lineWidth=w;ctx.setLineDash(d);ctx.stroke(p);ctx.setLineDash([])};
  const path=pts=>{const p=new Path2D();addRun(p,pts);return p};
+ const fill=(p,c)=>{ctx.fillStyle=c;ctx.fill(p,'evenodd')};
  const g=makeGrid(doc,hidden?Math.max(S*.14,Math.sqrt(doc.width*doc.height/700000)):Math.max(S*.028,Math.sqrt(doc.width*doc.height/4300000)));
  const noise=new MM.Perlin(doc.seed+84), shift=H.texShift(doc);
  const cells=H.cover(doc,1).map(([q,r])=>[...H.center(q,r,doc),doc.hexes[H.key(q,r)]||{},q,r]);
+ const geom=[gridKey(doc),hidden,g.step,g.gw,g.gh,MS].join('|');
+ const baseKey=once?null:JSON.stringify([out.width,out.height,k,geom,hexKey(doc,h=>(h.t||'')+'/'+(h.e??'')),doc.parcels||[],STAFF_TERRAIN_STYLE.map(key=>s[key])]);
+ let base=once?null:baseGet(baseKey),terrainMs=0;const hit=!!base;
+ if(base)blitBase(octx,base);
+ else{
+ const t0=performance.now();
+ // the terrain goes on its own canvas, kept for the next render (an export draws it straight onto its own)
+ const tc=once?out:document.createElement('canvas');
+ if(!once){tc.width=out.width;tc.height=out.height}
+ ctx=tc.getContext('2d');
+ ctx.scale(k,k);ctx.fillStyle=paper;ctx.fillRect(0,0,doc.width,doc.height);
+ ctx.lineCap=ctx.lineJoin='round';
  // Fix the central disc to each hex's classification on hex maps, blending out to continuous edges.
  function field(test,blur,rough){
   const f=rasterHexes(doc,g,test);if(!f)return null;
@@ -70,13 +108,12 @@ function renderStaff(doc,k){
  }
  const shape=(F,t,r=1)=>{const p=new Path2D();for(const l of contours(F,g,t,5)){addRun(p,boxSmooth(l,r));p.closePath()}return p};
  const inside=(p,fn)=>{ctx.save();ctx.clip(p,'evenodd');fn();ctx.restore()};
- const fill=(p,c)=>{ctx.fillStyle=c;ctx.fill(p,'evenodd')};
- const fields=field(h=>h.t==='field',.31,.2);
+ const fields=cachedField('fields',geom+'#'+hexKey(doc,h=>h.t==='field'),once,()=>field(h=>h.t==='field',.31,.2));
  if(fields){const p=shape(fields,.51);fill(p,'#eae5cc');inside(p,()=>{const l=new Path2D();for(let x=-doc.height;x<doc.width;x+=14){l.moveTo(x,0);l.lineTo(x+doc.height*.45,doc.height)}line(l,'#afa580',.7)})}
  drawParcels(ctx,doc,{tints:['#f3edda','#e1e4c4','#d4ddad','#bbc993'],edge:'#939475',pale:paper,orchard:'#465938'});
- const marsh=field(h=>h.t==='marsh',.4,.74);
+ const marsh=cachedField('marsh',geom+'#'+hexKey(doc,h=>h.t==='marsh'),once,()=>field(h=>h.t==='marsh',.4,.74));
  if(marsh){const p=shape(marsh,.52);inside(p,()=>{let m=new Path2D();for(let y=0;y<doc.height;y+=7)for(let x=0;x<doc.width;x+=21){let X=x+rand()*12,Y=y+rand()*3;m.moveTo(X,Y);m.lineTo(X+5+rand()*10,Y)}line(m,'#5396b1',1.15)})}
- const forest=field(h=>h.t==='forest',.435,.86*s.staffRough);
+ const forest=cachedField('forest',geom+'#'+s.staffRough+'#'+hexKey(doc,h=>h.t==='forest'),once,()=>field(h=>h.t==='forest',.435,.86*s.staffRough));
  if(forest){
   const edge=shape(forest,.53,1);fill(edge,s.staffForest);
   inside(edge,()=>{
@@ -98,9 +135,11 @@ function renderStaff(doc,k){
  }
 
  // Compact radial interpolation for isolines on hex maps; fast blurred level stack on hidden-grid maps.
- const heights=new Float32Array(g.gw*g.gh);let high=0;
+ let high=0;
  for(const k in doc.hexes)high=Math.max(high,doc.hexes[k].e||0);
  if(high){
+  const heights=cachedField('heights',geom+'#'+hexKey(doc,h=>h.e),once,()=>{
+  const heights=new Float32Array(g.gw*g.gh);
   if(hidden){
    for(let L=1;L<=high;L++){
     const m=rasterHexes(doc,g,h=>(h.e|0)>=L);
@@ -130,7 +169,8 @@ function renderStaff(doc,k){
    }
    MM.blur(heights,g.gw,g.gh,.09*S/g.step,3);
   }
-  closeField(doc,g,heights);
+  return closeField(doc,g,heights)
+  });
   const mode=s.staffMode||'D',reliefS=hidden?MS*.55:S;
   if(mode==='D'||mode==='C'){
    const hill=document.createElement('canvas'),gw=g.gw,gh=g.gh;
@@ -167,6 +207,9 @@ function renderStaff(doc,k){
    for(let j=-1;j<=1;j++){grass.moveTo(X+j*2,Y);grass.lineTo(X+j*4,Y-4+Math.abs(j))}}
  }
  line(grass,'#798753',1.08);
+ if(!once){base={key:baseKey,canvas:tc,state:snapState(ctx)};basePut(base);ctx=octx;blitBase(octx,base)}
+ terrainMs=performance.now()-t0;
+ }
  const brookMax=.058*(MS/S);
  const naturalRivers=dense.rivers.filter(rv=>!rv.ref.canal);
  const water=waterLayer({...doc,rivers:doc.rivers.filter(r=>!r.canal),style:{...s,brookMax}},{...dense,rivers:naturalRivers});
@@ -277,7 +320,7 @@ function renderStaff(doc,k){
   ctx.fillStyle='#fffcf2';ctx.strokeStyle='#33362e';ctx.lineWidth=1.6;ctx.beginPath();ctx.arc(x,y,Math.min(17,S*.37),0,Math.PI*2);ctx.fill();ctx.stroke();
   ctx.fillStyle='#222';ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='bold '+Math.min(15,S*.32)+'px Arial';ctx.fillText(({forest:'W',water:'L',marsh:'M',field:'F'}[h.t]||'C')+(h.e||0),x,y)
  }
- out.stats={mode:'staff',total:performance.now()-start,terrain:0};return out
+ out.stats={mode:'staff',total:performance.now()-start,terrain:terrainMs,cached:hit};return out
 }
 
 /* Colours are the Polish survey sheet's. staffMode keeps the elevation choice of the first version as one letter:

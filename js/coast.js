@@ -1004,11 +1004,11 @@
     return others.length && seaTest(others, 64)(p[0], p[1]) ? 'island' : 'sea';
   }
   // the runs of editable points of ring R, between its locked ones: [[i0, i1, …]] (the whole ring, closed, when none is)
-  function runs(doc, R) {
+  function editRuns(doc, R) {
     const lk = R.map((p) => locked(doc, p)), k0 = lk.indexOf(true);
     if (k0 < 0) return { closed: true, list: [R.map((_, i) => i)] };
     const list = [];
-    let cur = null;
+    let cur = [k0];
     for (let s = 1; s <= R.length; s++) {
       const i = (k0 + s) % R.length;
       if (lk[i]) { if (cur) { cur.push(i); list.push(cur); } cur = [i]; } else if (cur) cur.push(i);
@@ -1016,7 +1016,7 @@
     return { closed: false, list: list.filter((r) => r.length > 2) };
   }
   // keep the points of open run P (indices) that Douglas–Peucker keeps at tol
-  function dp(R, P, tol, keep) {
+  function keepDP(R, P, tol, keep) {
     const stack = [[0, P.length - 1]];
     keep.add(P[0]); keep.add(P[P.length - 1]);
     while (stack.length) {
@@ -1035,16 +1035,16 @@
      how many points went. */
   function simplifyRing(doc, c, ri, tol = 0.1) {
     if (!ringOk(c, ri)) return 0;
-    const R = c.rings[ri], t = tol * hexW(doc), { closed, list } = runs(doc, R), keep = new Set();
+    const R = c.rings[ri], t = tol * hexW(doc), { closed, list } = editRuns(doc, R), keep = new Set();
     R.forEach((p, i) => { if (locked(doc, p)) keep.add(i); });
     if (closed) {
       // split the ring at its point farthest from the first, so both halves are open runs
       let far = 0, fd = -1;
       R.forEach((p, i) => { const d = Math.hypot(p[0] - R[0][0], p[1] - R[0][1]); if (d > fd) { fd = d; far = i; } });
       const idx = R.map((_, i) => i);
-      dp(R, idx.slice(0, far + 1), t, keep);
-      dp(R, [...idx.slice(far), 0], t, keep);
-    } else for (const P of list) dp(R, P, t, keep);
+      keepDP(R, idx.slice(0, far + 1), t, keep);
+      keepDP(R, [...idx.slice(far), 0], t, keep);
+    } else for (const P of list) keepDP(R, P, t, keep);
     if (keep.size < 3) return 0;
     const out = R.filter((_, i) => keep.has(i)), gone = R.length - out.length;
     if (!gone) return 0;
@@ -1056,7 +1056,7 @@
      the ends of each run, stay where they are. Returns the ring's new number of points. */
   function smoothRing(doc, c, ri) {
     if (!ringOk(c, ri)) return 0;
-    const R = c.rings[ri], { closed, list } = runs(doc, R), cut = (a, b, t) => clampIn(doc, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+    const R = c.rings[ri], { closed, list } = editRuns(doc, R), cut = (a, b, t) => clampIn(doc, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
     let out;
     if (closed) {
       out = [];

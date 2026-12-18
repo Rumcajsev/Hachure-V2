@@ -14,7 +14,7 @@
         area's threshold is the quantile of its own noise for the share asked; its own is nudged a few rounds to come
         close to that share (neighbours blend in their first thresholds, so a change in one area reaches no further
         than its neighbours' hexes by the border);
-     5. patches and holes smaller than MIN_PATCH_MM across are taken out.
+     5. patches and holes smaller than MIN_PATCH_MM across are taken out (once, across borders).
 
    Hand painting is kept: doc.areas.terrain.gen holds what this last wrote in each hex. A hex is free to change only
    if it is blank and was never written, or still holds what was written. A hex painted (or cleared) by hand since is
@@ -162,7 +162,7 @@
     /* Thresholds: a hex takes terrain t if its (blended) noise is under its (blended) threshold. Each area's
        threshold is the quantile of its own noise that gives the share asked for, among the hexes it may paint and
        after the terrains before t (so it depends on nothing but the area itself). The area's own threshold is then
-       nudged a few rounds to make up for the blending and the patch cleanup; its neighbours blend in their first,
+       nudged a few rounds to make up for the blending; its neighbours blend in their first,
        un-nudged thresholds, so a change in one area reaches no further than its neighbours' hexes by the border. */
     const mine = land.map(() => []);
     for (let i = 0; i < n; i++) if (cand[i]) mine[cells[i].area].push(i);
@@ -201,12 +201,11 @@
       return got;
     };
     const minHex = Math.max(2, Math.round((Math.PI * (MIN_PATCH_MM / 2) ** 2) / ((SQ3 / 2) * flat * flat)));
-    // the rounds clean up within each area only, so an area's nudge depends on nothing outside it; the last round
-    // cleans up across borders, as the patches lie
+    // the patches are cleaned up once, after the last round and across borders as they lie: cleaning up in the
+    // rounds would cut patches at the borders and tie each area's nudge to its neighbours
     for (let round = 0; round < ROUNDS; round++) {
       for (let i = 0; i < n; i++) if (cand[i]) res[i] = pick(i);
-      if (round === ROUNDS - 1) cleanup(doc, T, S, cand, res, minHex);
-      if (round === ROUNDS - 1) break;
+      if (round === ROUNDS - 1) { cleanup(doc, S, cand, res, minHex); break; }
       const got = tally();
       for (let k = 0; k < land.length; k++) {
         if (!want[k] || !mine[k].length) continue;
@@ -247,9 +246,8 @@
     return { changed, areas: out };
   }
 
-  /* Small patches (fewer than minHex hexes, all written here) go; small blank holes inside one terrain fill with it.
-     local: patches and holes are looked at within each area only. */
-  function cleanup(doc, T, S, cand, res, minHex, local) {
+  /* Small patches (fewer than minHex hexes, all written here) go; small blank holes inside one terrain fill with it. */
+  function cleanup(doc, S, cand, res, minHex) {
     const { cells, index } = S, n = cells.length;
     const now = (i) => (cand[i] ? res[i] : cells[i].water ? 'water' : curT(doc.hexes[cells[i].key]));
     const nb = (i) => {
@@ -264,7 +262,7 @@
         const comp = [i], t = now(i);
         seen[i] = 1;
         for (let k = 0; k < comp.length; k++)
-          for (const j of nb(comp[k])) if (j >= 0 && !seen[j] && now(j) === t && test(j) && (!local || cells[j].area === cells[i].area)) { seen[j] = 1; comp.push(j); }
+          for (const j of nb(comp[k])) if (j >= 0 && !seen[j] && now(j) === t && test(j)) { seen[j] = 1; comp.push(j); }
         out.push(comp);
       }
       return out;

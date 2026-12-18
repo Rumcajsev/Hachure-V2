@@ -25,6 +25,41 @@ const M = ctx.window.MM, { readMap, readStyle, encode } = M.Files;
   assert.throws(() => readMap(encode(copy, 'map')), /annotation points/);
 }
 
+// a shore edited by hand (js/coast.js MM.Coast.Edit): saved and loaded as edited, and one undo step per edit
+{
+  const sheet = M.newDoc(), Ed = M.Coast.Edit, w = sheet.width, h = sheet.height;
+  sheet.geo = { lat: 54.6, lon: 18.8, x: w / 2, y: h / 2, mpu: 10 };
+  // the sea past the right half, closed along the cut past the map, with an island
+  sheet.coast = { v: 1, id: 'c1', rings: [[[w / 2, -60], [w + 60, -60], [w + 60, h + 60], [w / 2, h + 60], [w / 2 - 40, h / 2]], [[w * 0.8, h * 0.4], [w * 0.85, h * 0.5], [w * 0.75, h * 0.5]]],
+    x: w / 2, y: h / 2, lat: 54.6, lon: 18.8, mpu: 10, area: [0, 0, w, h], align: 'natural', share: 0.5, hexRule: 'clear', painted: [] };
+  const hist = M.createHistory(), before = JSON.stringify(sheet.coast.rings);
+  assert.ok(Ed.locked(sheet, sheet.coast.rings[0][1]) && !Ed.locked(sheet, sheet.coast.rings[0][4]));
+  hist.snapshot(sheet);
+  assert.ok(Ed.moveVertex(sheet, sheet.coast, 0, 4, w / 2 - 120, h / 2 + 30));
+  assert.equal(sheet.coast.edited, true);
+  assert.notEqual(sheet.coast.id, 'c1');
+  const moved = JSON.stringify(sheet.coast.rings);
+  hist.snapshot(sheet);
+  assert.equal(Ed.removeRing(sheet.coast, 1), 1);
+  let cur = sheet;
+  cur = hist.undo(cur).doc;
+  assert.equal(JSON.stringify(cur.coast.rings), moved);
+  cur = hist.undo(cur).doc;
+  assert.equal(JSON.stringify(cur.coast.rings), before);
+  assert.equal(cur.coast.edited, undefined);
+  cur = hist.redo(cur).doc;
+  assert.equal(JSON.stringify(cur.coast.rings), moved);
+  assert.equal(cur.coast.edited, true);
+  // the file keeps the edited rings and the flag; a broken flag reads as not edited
+  const copy = readMap(encode(cur, 'map'));
+  assert.equal(JSON.stringify(copy.coast.rings), moved);
+  assert.equal(copy.coast.edited, true);
+  assert.equal(copy.coast.id, cur.coast.id);
+  assert.equal(M.Coast.prepare(copy.coast).key, M.Coast.prepare(cur.coast).key);
+  cur.coast.edited = 'yes';
+  assert.equal(readMap(encode(cur, 'map')).coast.edited, false);
+}
+
 const area = M.Areas.setup(M.newDoc({ size: 'A5' }), { terrain: 4 });
 M.Areas.generate(area);
 // terrain presets by area (js/area-terrain.js) are part of the map file
