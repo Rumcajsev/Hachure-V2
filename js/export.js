@@ -69,7 +69,7 @@ window.MM.createExport = function ({ getDoc, el, download, baseName, drawTrace, 
     put(`${NL}endstream${NL}endobj${NL}`);
     obj(5, `<< /Length ${content.length} >>${NL}stream${NL}${content}${NL}endstream`);
     const d = new Date(), z = (n) => String(n).padStart(2, '0');
-    obj(6, `<< /Title <${t}> /Creator (Hex Map Atelier) /CreationDate (D:${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}) >>`);
+    obj(6, `<< /Title <${t}> /Creator (Hachure) /CreationDate (D:${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}) >>`);
     const xref = len;
     let x = `xref${NL}0 7${NL}0000000000 65535 f ${NL}`;
     for (let i = 1; i <= 6; i++) x += String(offs[i]).padStart(10, '0') + ` 00000 n ${NL}`;

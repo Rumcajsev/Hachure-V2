@@ -36,4 +36,12 @@ fs.writeFileSync(path.join(dist, '_headers'), `/*
   Cache-Control: public, max-age=86400
 `);
 
+const site = 'https://hachure.app';
+fs.writeFileSync(path.join(dist, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${site}/sitemap.xml\n`);
+fs.writeFileSync(path.join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>${site}/</loc><lastmod>${build.date.slice(0, 10)}</lastmod></url>
+</urlset>
+`);
+
 console.log(`Built dist/ (${build.sha || 'no git sha'}${build.branch ? ', ' + build.branch : ''})`);

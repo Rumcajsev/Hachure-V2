@@ -164,7 +164,7 @@ Every submitted ticket creates a structured GitHub Issue with:
 
 ## 7. Pre-Launch Checklist (Quick Reference)
 
-- [ ] **Landing & branding:** Add 1-line tagline + footer links (`Privacy`, `Credits`, `Report an issue`) to `#home`; unify `Hex Map Atelier` → `Hachure` (`index.html`, `js/export.js`); add SVG/PNG favicon, `1200×630` OG image, meta tags, `robots.txt`, and `sitemap.xml`
+- [x] **Landing & branding:** tagline on `#home`; `Hex Map Atelier` → `Hachure`; PNG favicon + Apple touch icon; `1200×630` OG image (`assets/brand/og-image.jpg`); description/OG/Twitter meta; `robots.txt` + `sitemap.xml` written by `tools/build.js` for `https://hachure.app`. *Footer links (`Privacy`, `Credits`, `Report an issue`) land with the pages they point to.*
 - [x] **GDPR & fonts:** Self-host the 11 Google Font families as `.woff2` in `assets/fonts/` with `font-display: swap`, include font license file, and remove Google `<link>` tags
 - [ ] **Legal & credits:** Add global **Credits & Privacy** modal (with clickable ODbL / CC-BY 4.0 / Mapzen links) plus standalone `/privacy.html` (and brief Terms of Use)
 - [ ] **Settlements data:** Upload `data/places/` to Cloudflare R2, point `js/places.js` at the R2 custom domain (with local fallback), and replace dev-only error copy
