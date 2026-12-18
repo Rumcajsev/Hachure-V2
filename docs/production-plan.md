@@ -166,7 +166,7 @@ Every submitted ticket creates a structured GitHub Issue with:
 
 - [x] **Landing & branding:** (no tagline on `#home` — decided against); `Hex Map Atelier` → `Hachure`; PNG favicon + Apple touch icon; `1200×630` OG image (`assets/brand/og-image.jpg`); description/OG/Twitter meta; `robots.txt` + `sitemap.xml` written by `tools/build.js` for `https://hachure.app`. *Footer links (`Privacy`, `Credits`, `Report an issue`) land with the pages they point to.*
 - [x] **GDPR & fonts:** Self-host the 11 Google Font families as `.woff2` in `assets/fonts/` with `font-display: swap`, include font license file, and remove Google `<link>` tags
-- [ ] **Legal & credits:** Add global **Credits & Privacy** modal (with clickable ODbL / CC-BY 4.0 / Mapzen links) plus standalone `/privacy.html` (and brief Terms of Use)
+- [x] **Legal & credits:** **Credits** dialog (home screen link + editor menu *Credits & privacy…*) and standalone `/privacy.html` with privacy policy + terms of use. Controller: Bartosz Mazurek (Poland, no Impressum needed); contact `hello@hachure.app` via Cloudflare Email Routing. *Update `/privacy.html` when analytics or error logging are added.*
 - [ ] **Settlements data:** Upload `data/places/` to Cloudflare R2, point `js/places.js` at the R2 custom domain (with local fallback), and replace dev-only error copy
 - [ ] **Basemaps & upstream resilience:** Verify Esri terms or switch basemap tiles to an open/keyed provider; ensure clear fallback messages (e.g., direct coordinate entry when Nominatim throttles)
 - [ ] **Durability & compatibility:** Update `#saveDetails` copy with Safari/long-term backup reminder; add `navigator.storage?.persist?.()`, unsupported-browser check, and real `.json` regression fixtures in `tools/`

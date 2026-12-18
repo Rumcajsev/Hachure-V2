@@ -50,6 +50,7 @@
       <button id="homeOptions" aria-haspopup="dialog">Options</button>
     </nav>
     <p id="homeWarning" role="alert" hidden></p>
+    <p class="homeLinks"><a href="#credits" id="homeCredits">Credits</a><a href="privacy.html" target="_blank" rel="noopener">Privacy</a></p>
   </div>
   <section class="homeGallery" aria-label="Map preview">
     <div id="homeArt"></div>
@@ -208,6 +209,27 @@
 <dialog id="optionsDialog" aria-labelledby="optionsTitle">
   <h2 id="optionsTitle">Options</h2>
   <div id="appearance"></div>
+  <div class="btnrow end"></div>
+</dialog>
+
+<dialog id="creditsDialog" aria-labelledby="creditsTitle">
+  <h2 id="creditsTitle">Credits</h2>
+  <div class="credits">
+    <h3>Real-world data</h3>
+    <p>Used only when you search for a place or bring in data from the World tab.</p>
+    <ul>
+      <li>Place search, rivers, roads and shorelines: data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL), via Nominatim and <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>.</li>
+      <li>Elevation: AWS Terrain Tiles (Mapzen Terrarium), from <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">SRTM, GMTED2010, ETOPO1, EU-DEM and others</a>.</li>
+      <li>Land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, via Microsoft Planetary Computer.</li>
+      <li>Settlements: <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>.</li>
+      <li>Base maps: Esri, HERE, Garmin, USGS, Maxar, Earthstar Geographics, © OpenStreetMap contributors and the GIS user community.</li>
+    </ul>
+    <h3>Fonts</h3>
+    <p>Alegreya, Alegreya SC, Architects Daughter, Barlow Condensed, Cormorant Garamond, Crimson Pro, IM Fell English SC, Libre Baskerville, Oswald, Patrick Hand SC, PT Sans Narrow, Source Sans 3 and Zilla Slab, under the <a href="assets/fonts/LICENSES.txt" target="_blank" rel="noopener">SIL Open Font License</a>.</p>
+    <h3>Icons</h3>
+    <p><a href="https://tabler.io/icons" target="_blank" rel="noopener">Tabler Icons</a>, MIT License.</p>
+    <p><a href="privacy.html" target="_blank" rel="noopener">Privacy and terms</a> · <a href="mailto:hello@hachure.app">hello@hachure.app</a></p>
+  </div>
   <div class="btnrow end"></div>
 </dialog>
 

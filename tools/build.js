@@ -1,5 +1,5 @@
 /* node tools/build.js — copies the runtime app into dist/ for Cloudflare Pages.
-   Only index.html, css/, js/ and assets/ ship; docs, experiments, tools and data stay out. */
+   Only index.html, privacy.html, css/, js/ and assets/ ship; docs, experiments, tools and data stay out. */
 const { execSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,6 +23,7 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const stamp = `<script>window.MM_BUILD=${JSON.stringify(build)}</script>\n`;
 if (!html.includes('</head>')) throw new Error('index.html has no </head> to stamp the build into');
 fs.writeFileSync(path.join(dist, 'index.html'), html.replace('</head>', stamp + '</head>'));
+fs.copyFileSync(path.join(root, 'privacy.html'), path.join(dist, 'privacy.html'));
 
 // Files are not content-hashed yet, so everything revalidates; the browser still
 // reuses its copy when Cloudflare answers 304. Keep a Referer: tile servers and
@@ -41,6 +42,7 @@ fs.writeFileSync(path.join(dist, 'robots.txt'), `User-agent: *\nAllow: /\n\nSite
 fs.writeFileSync(path.join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>${site}/</loc><lastmod>${build.date.slice(0, 10)}</lastmod></url>
+  <url><loc>${site}/privacy.html</loc></url>
 </urlset>
 `);
 

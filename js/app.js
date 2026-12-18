@@ -4359,6 +4359,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     appearance.querySelector('[aria-pressed=true]').focus();
   }
   $('#homeOptions').onclick = openOptions;
+  const credits = $('#creditsDialog');
+  credits.querySelector('.btnrow').append(MM.ui.button('Done', () => credits.close(), { tone: 'primary' }));
+  const openCredits = () => credits.showModal();
+  $('#homeCredits').onclick = (e) => { e.preventDefault(); openCredits(); };
 
   // Home icon, project menu and editor controls
   $('#btnHome').onclick = showHome;
@@ -4370,6 +4374,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     ['Save project (.json)', saveJSON, 'Ctrl+S'],
     '-',
     ['Options…', openOptions],
+    ['Credits & privacy…', openCredits],
   ]);
   $('#btnFit').onclick = fitView;
   $('#zoomIn').onclick = () => zoomCenter(1.25);
