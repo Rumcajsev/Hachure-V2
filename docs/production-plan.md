@@ -8,7 +8,10 @@ Concise blueprint for taking Hachure (static browser-only web app, $0/month budg
 
 Hachure has no backend, no database, and no npm dependencies. Runtime assets total ~1.7 MB, plus the GeoNames settlement tiles (~292 MB).
 
-### Core App — Cloudflare Pages (or Workers Static Assets)
+### Core App — Cloudflare Worker `hachure` (Workers Static Assets)
+
+*As deployed:* Workers Builds runs `npx wrangler deploy` on every push to `main`; `wrangler.jsonc` runs the checks and `tools/build.js`, then publishes only `dist/`.
+
 Deploy **only** the runtime files:
 - `index.html`
 - `css/` (~32 KB)
@@ -167,7 +170,7 @@ Every submitted ticket creates a structured GitHub Issue with:
 - [x] **Landing & branding:** (no tagline on `#home` — decided against); `Hex Map Atelier` → `Hachure`; PNG favicon + Apple touch icon; `1200×630` OG image (`assets/brand/og-image.jpg`); description/OG/Twitter meta; `robots.txt` + `sitemap.xml` written by `tools/build.js` for `https://hachure.app`. *Footer links (`Privacy`, `Credits`, `Report an issue`) land with the pages they point to.*
 - [x] **GDPR & fonts:** Self-host the 11 Google Font families as `.woff2` in `assets/fonts/` with `font-display: swap`, include font license file, and remove Google `<link>` tags
 - [x] **Legal & credits:** **Credits** dialog (home screen link + editor menu *Credits & privacy…*) and standalone `/privacy.html` with privacy policy + terms of use. Controller: Bartosz Mazurek (Poland, no Impressum needed); contact `hello@hachure.app` via Cloudflare Email Routing. *Update `/privacy.html` when analytics or error logging are added.*
-- [ ] **Settlements data:** *(Changed: a separate Pages project `hachure-places` at `places.hachure.app` instead of R2 — 14.5k files fits the 20k limit, no API keys, one command: `tools/deploy-places.sh`. `js/places.js` reads it on the hosted site and `data/places/` locally.)* Upload `data/places/` to Cloudflare R2, point `js/places.js` at the R2 custom domain (with local fallback), and replace dev-only error copy
+- [x] **Settlements data:** live at `https://places.hachure.app/` (Pages project `hachure-places`, CNAME `places` → `hachure-places.pages.dev`). *(Changed: a separate Pages project `hachure-places` at `places.hachure.app` instead of R2 — 14.5k files fits the 20k limit, no API keys, one command: `tools/deploy-places.sh`. `js/places.js` reads it on the hosted site and `data/places/` locally.)* Upload `data/places/` to Cloudflare R2, point `js/places.js` at the R2 custom domain (with local fallback), and replace dev-only error copy
 - [ ] **Basemaps & upstream resilience:** Verify Esri terms or switch basemap tiles to an open/keyed provider; ensure clear fallback messages (e.g., direct coordinate entry when Nominatim throttles)
 - [ ] **Durability & compatibility:** Update `#saveDetails` copy with Safari/long-term backup reminder; add `navigator.storage?.persist?.()`, unsupported-browser check, and real `.json` regression fixtures in `tools/`
 - [ ] **Build & Cloudflare config:** Add `dist/` build script (bundling `js/` into hashed bundle + injecting `MM_BUILD` git SHA/date) and Cloudflare Pages `_headers` (caching, `nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`); connect GitHub repo for preview deploys

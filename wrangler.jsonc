@@ -1,0 +1,13 @@
+// Cloudflare Worker "hachure" (hachure.app). Workers Builds runs `npx wrangler deploy` on every push to main,
+// which runs the checks and tools/build.js first, then publishes only dist/ (no docs, tools or experiments).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hachure",
+  "compatibility_date": "2025-12-01",
+  "build": {
+    "command": "node tools/check.js --node-only && node tools/build.js"
+  },
+  "assets": {
+    "directory": "./dist"
+  }
+}
