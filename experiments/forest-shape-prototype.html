@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watercolour Woods — Shape & Non-Uniformity Prototype</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground, #e8e6e0);
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .section-head h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+  .hint {
+    font-size: 11px;
+    color: var(--muted-foreground, #9a9890);
+  }
+  .row-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted-foreground, #9a9890);
+    margin: 6px 0 4px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 520px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--card, rgba(128, 128, 128, 0.08));
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+    border-radius: var(--radius, 8px);
+    padding: 8px;
+    cursor: pointer;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    text-align: left;
+    color: inherit;
+    font: inherit;
+  }
+  .card:hover {
+    border-color: var(--ring, var(--accent, #7aa848));
+  }
+  .card.active {
+    border-color: var(--primary, var(--accent, #7aa848));
+    box-shadow: 0 0 0 1px var(--primary, var(--accent, #7aa848));
+  }
+  .card canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: calc(var(--radius, 8px) - 3px);
+  }
+  .card-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .card-title {
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .badge {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--secondary, rgba(128, 128, 128, 0.18));
+    color: var(--muted-foreground, #aaa);
+    white-space: nowrap;
+  }
+  .card.default-card .badge {
+    background: var(--accent-surface, rgba(122, 168, 72, 0.22));
+    color: var(--foreground, #fff);
+  }
+
+  .playground {
+    background: var(--card, rgba(128, 128, 128, 0.08));
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+    border-radius: var(--radius, 8px);
+    padding: 16px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(220px, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 600px) {
+    .playground { grid-template-columns: 1fr; }
+  }
+  .stage-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  #stage {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: calc(var(--radius, 8px) - 2px);
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  }
+  .controls {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .ctrl-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .ctrl-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .ctrl-val {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    color: var(--muted-foreground, #aaa);
+  }
+  input[type=range] {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--primary, var(--accent, #7aa848));
+    cursor: pointer;
+  }
+  input[type=range].centred {
+    background: linear-gradient(var(--muted-foreground, #888), var(--muted-foreground, #888)) center / 1px 100% no-repeat;
+  }
+  .axis-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--muted-foreground, #9a9890);
+  }
+  .chips {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .chip {
+    appearance: none;
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
+    background: transparent;
+    color: var(--foreground, #ddd);
+    border-radius: 5px;
+    padding: 3px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .chip:hover {
+    border-color: var(--ring, var(--accent, #7aa848));
+  }
+  .chip.active {
+    background: var(--primary, var(--accent, #7aa848));
+    color: var(--primary-foreground, #111);
+    border-color: transparent;
+    font-weight: 600;
+  }
+  .readout {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    color: var(--muted-foreground, #9a9890);
+    background: var(--code-background, rgba(0, 0, 0, 0.16));
+    padding: 6px 8px;
+    border-radius: 5px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  .divider {
+    height: 1px;
+    background: var(--border, rgba(128, 128, 128, 0.2));
+    margin: 2px 0;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div class="section-head">
+      <h2>Comparing non-uniformity across −100, 0, and +100</h2>
+      <span class="hint">Click any card to load it into the interactive slider</span>
+    </div>
+    <div class="row-label">Moderate hand-painted non-uniformity</div>
+    <div class="grid" id="cardsMod"></div>
+    <div class="row-label">Stronger organic non-uniformity</div>
+    <div class="grid" id="cardsStrong"></div>
+  </div>
+
+  <div class="playground">
+    <div class="stage-wrap">
+      <canvas id="stage" width="440" height="330"></canvas>
+      <div class="readout" id="readout"></div>
+    </div>
+
+    <div class="controls">
+      <div class="ctrl-group">
+        <div class="ctrl-label">
+          <span>Shape slider</span>
+          <span class="ctrl-val" id="shapeVal">0</span>
+        </div>
+        <input id="shapeSlider" class="centred" type="range" min="-100" max="100" step="1" value="0" title="Double-click to reset to 0">
+        <div class="axis-labels">
+          <span>−100 Crisp per-hex</span>
+          <span>0 Reference</span>
+          <span>+100 Bold polygon</span>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">
+          <span>Non-uniformity level</span>
+          <span class="ctrl-val" id="varVal">Moderate</span>
+        </div>
+        <div class="chips" id="varChips"></div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Test layout</span></div>
+        <div class="chips" id="layoutChips"></div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Hex grid</span></div>
+        <div class="chips" id="gridChips"></div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Seed</span></div>
+        <div class="chips" id="seedChips"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+  function hashU(i, j, s) {
+    let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(s, 1442695041)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
+  function noise2(x, y, seed) {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const a = hashU(ix, iy, seed), b = hashU(ix + 1, iy, seed);
+    const c = hashU(ix, iy + 1, seed), d = hashU(ix + 1, iy + 1, seed);
+    return lerp(lerp(a, b, ux), lerp(c, d, ux), uy) * 2 - 1;
+  }
+  function fbm(x, y, seed, oct = 3) {
+    let v = 0, a = 0.5, f = 1;
+    for (let o = 0; o < oct; o++) { v += noise2(x * f, y * f, seed + o * 79) * a; f *= 2.02; a *= 0.5; }
+    return v;
+  }
+
+  function blur(src, w, h, r, passes = 3) {
+    r = Math.round(r);
+    if (r < 1) return src;
+    const tmp = new Float32Array(w * h);
+    for (let p = 0; p < passes; p++) {
+      const inv = 1 / (2 * r + 1);
+      for (let y = 0; y < h; y++) {
+        const row = y * w, first = src[row], last = src[row + w - 1];
+        let acc = (r + 1) * first;
+        for (let i = 0; i < r; i++) acc += src[row + Math.min(i, w - 1)];
+        for (let x = 0; x < w; x++) {
+          acc += x + r < w ? src[row + x + r] : last;
+          acc -= x - r - 1 >= 0 ? src[row + x - r - 1] : first;
+          tmp[row + x] = acc * inv;
+        }
+      }
+      for (let x = 0; x < w; x++) {
+        const first = tmp[x], last = tmp[(h - 1) * w + x];
+        let acc = (r + 1) * first;
+        for (let i = 0; i < r; i++) acc += tmp[Math.min(i, h - 1) * w + x];
+        for (let y = 0; y < h; y++) {
+          acc += y + r < h ? tmp[(y + r) * w + x] : last;
+          acc -= y - r - 1 >= 0 ? tmp[(y - r - 1) * w + x] : first;
+          src[y * w + x] = acc * inv;
+        }
+      }
+    }
+    return src;
+  }
+
+  function extractContours(field, W, H, iso) {
+    const at = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : field[y * W + x]);
+    const interp = (v0, v1) => {
+      const d = v1 - v0;
+      return Math.abs(d) < 1e-6 ? 0.5 : clamp01((iso - v0) / d);
+    };
+    const stride = W * 2 + 4;
+    const eTop = (x, y) => (y * 2) * stride + (x * 2 + 1);
+    const eRight = (x, y) => (y * 2 + 1) * stride + (x * 2 + 2);
+    const eBot = (x, y) => (y * 2 + 2) * stride + (x * 2 + 1);
+    const eLeft = (x, y) => (y * 2 + 1) * stride + (x * 2);
+
+    const nextMap = new Map();
+    const ptMap = new Map();
+    const addEdge = (k1, p1, k2, p2) => { ptMap.set(k1, p1); ptMap.set(k2, p2); nextMap.set(k1, k2); };
+
+    for (let y = -1; y < H; y++) {
+      for (let x = -1; x < W; x++) {
+        const tl = at(x, y), tr = at(x + 1, y), br = at(x + 1, y + 1), bl = at(x, y + 1);
+        const mask = (tl >= iso ? 8 : 0) | (tr >= iso ? 4 : 0) | (br >= iso ? 2 : 0) | (bl >= iso ? 1 : 0);
+        if (mask === 0 || mask === 15) continue;
+        const px = x + 1, py = y + 1;
+        const pT = () => [x + interp(tl, tr), y];
+        const pR = () => [x + 1, y + interp(tr, br)];
+        const pB = () => [x + interp(bl, br), y + 1];
+        const pL = () => [x, y + interp(tl, bl)];
+        const kT = eTop(px, py), kR = eRight(px, py), kB = eBot(px, py), kL = eLeft(px, py);
+        switch (mask) {
+          case 1:  addEdge(kL, pL(), kB, pB()); break;
+          case 2:  addEdge(kB, pB(), kR, pR()); break;
+          case 3:  addEdge(kL, pL(), kR, pR()); break;
+          case 4:  addEdge(kR, pR(), kT, pT()); break;
+          case 5: {
+            const c = (tl + tr + br + bl) * 0.25;
+            if (c >= iso) { addEdge(kL, pL(), kT, pT()); addEdge(kR, pR(), kB, pB()); }
+            else { addEdge(kL, pL(), kB, pB()); addEdge(kR, pR(), kT, pT()); }
+            break;
+          }
+          case 6:  addEdge(kB, pB(), kT, pT()); break;
+          case 7:  addEdge(kL, pL(), kT, pT()); break;
+          case 8:  addEdge(kT, pT(), kL, pL()); break;
+          case 9:  addEdge(kT, pT(), kB, pB()); break;
+          case 10: {
+            const c = (tl + tr + br + bl) * 0.25;
+            if (c >= iso) { addEdge(kT, pT(), kR, pR()); addEdge(kB, pB(), kL, pL()); }
+            else { addEdge(kT, pT(), kL, pL()); addEdge(kB, pB(), kR, pR()); }
+            break;
+          }
+          case 11: addEdge(kT, pT(), kR, pR()); break;
+          case 12: addEdge(kR, pR(), kL, pL()); break;
+          case 13: addEdge(kR, pR(), kB, pB()); break;
+          case 14: addEdge(kB, pB(), kL, pL()); break;
+        }
+      }
+    }
+
+    const visited = new Set();
+    const loops = [];
+    for (const startKey of nextMap.keys()) {
+      if (visited.has(startKey)) continue;
+      const loop = [];
+      let cur = startKey;
+      while (cur != null && !visited.has(cur)) {
+        visited.add(cur);
+        loop.push(ptMap.get(cur));
+        cur = nextMap.get(cur);
+      }
+      if (loop.length >= 6) loops.push(loop);
+    }
+    return loops;
+  }
+
+  function dpLine(pts, eps) {
+    if (pts.length <= 2) return pts.slice();
+    const a = pts[0], b = pts[pts.length - 1];
+    const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    let maxD = -1, idx = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const p = pts[i];
+      const d = len > 1e-6 ? Math.abs(dy * p[0] - dx * p[1] + b[0] * a[1] - b[1] * a[0]) / len : Math.hypot(p[0] - a[0], p[1] - a[1]);
+      if (d > maxD) { maxD = d; idx = i; }
+    }
+    if (maxD > eps) {
+      const l = dpLine(pts.slice(0, idx + 1), eps);
+      const r = dpLine(pts.slice(idx), eps);
+      return l.slice(0, -1).concat(r);
+    }
+    return [a, b];
+  }
+
+  function simplifyLoop(loop, eps) {
+    if (eps <= 0.4 || loop.length <= 5) return loop;
+    let iA = 0, maxD = -1;
+    for (let i = 1; i < loop.length; i++) {
+      const d = (loop[i][0] - loop[0][0]) ** 2 + (loop[i][1] - loop[0][1]) ** 2;
+      if (d > maxD) { maxD = d; iA = i; }
+    }
+    let iB = iA, maxD2 = -1;
+    for (let i = 0; i < loop.length; i++) {
+      const d = (loop[i][0] - loop[iA][0]) ** 2 + (loop[i][1] - loop[iA][1]) ** 2;
+      if (d > maxD2) { maxD2 = d; iB = i; }
+    }
+    const n = loop.length;
+    const arc1 = [], arc2 = [];
+    for (let i = iA; ; i = (i + 1) % n) { arc1.push(loop[i]); if (i === iB) break; }
+    for (let i = iB; ; i = (i + 1) % n) { arc2.push(loop[i]); if (i === iA) break; }
+
+    let curEps = eps;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const s1 = dpLine(arc1, curEps);
+      const s2 = dpLine(arc2, curEps);
+      const poly = s1.slice(0, -1).concat(s2.slice(0, -1));
+      if (poly.length >= 5) return poly;
+      curEps *= 0.62;
+    }
+    return loop;
+  }
+
+  // Trace a rounded polygon with subtle per-vertex corner variation and optional hand-painted edge bow/wobble
+  function traceOrganicPoly(ctx, pts, cornerR, cornerVar, edgeWobble, S, seed) {
+    const n = pts.length;
+    if (n < 3) return;
+    const f = 1 / (S * 0.9);
+
+    // Precompute fillet anchors for each vertex (with per-vertex corner radius variation)
+    const starts = [], ends = [];
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n], cur = pts[i], next = pts[(i + 1) % n];
+      const dx1 = prev[0] - cur[0], dy1 = prev[1] - cur[1], l1 = Math.hypot(dx1, dy1) || 1;
+      const dx2 = next[0] - cur[0], dy2 = next[1] - cur[1], l2 = Math.hypot(dx2, dy2) || 1;
+      const vNoise = noise2(cur[0] * f, cur[1] * f, seed + 911); // -1..+1
+      const localR = Math.max(0, cornerR * (1 + vNoise * cornerVar));
+      const r = Math.min(localR, l1 * 0.44, l2 * 0.44);
+      starts.push([cur[0] + (dx1 / l1) * r, cur[1] + (dy1 / l1) * r]);
+      ends.push([cur[0] + (dx2 / l2) * r, cur[1] + (dy2 / l2) * r]);
+    }
+
+    // Helper: draw edge from A to B with subtle hand-drawn bow/jitter perpendicular to the segment
+    const drawEdge = (a, b) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+      if (edgeWobble <= 0.25 || len < S * 0.22) {
+        ctx.lineTo(b[0], b[1]);
+        return;
+      }
+      const nx = -dy / len, ny = dx / len;
+      const steps = Math.max(2, Math.min(8, Math.round(len / (S * 0.32))));
+      for (let k = 1; k <= steps; k++) {
+        const t = k / steps;
+        const env = Math.sin(Math.PI * t); // zero at endpoints so corners stay crisp!
+        const x = lerp(a[0], b[0], t), y = lerp(a[1], b[1], t);
+        const w = fbm(x / (S * 0.85), y / (S * 0.85), seed + 1301, 2) * edgeWobble * env;
+        ctx.lineTo(x + nx * w, y + ny * w);
+      }
+    };
+
+    ctx.moveTo(ends[n - 1][0], ends[n - 1][1]);
+    for (let i = 0; i < n; i++) {
+      drawEdge(ends[(i - 1 + n) % n], starts[i]);
+      if (cornerR > 0.4) ctx.quadraticCurveTo(pts[i][0], pts[i][1], ends[i][0], ends[i][1]);
+      else ctx.lineTo(pts[i][0], pts[i][1]);
+    }
+    ctx.closePath();
+  }
+
+  const SQ3 = Math.sqrt(3);
+  function hexCenter(q, r, S, ox, oy) {
+    return [ox + S * 1.5 * q, oy + S * SQ3 * (r + q * 0.5)];
+  }
+  function hexCorners(cx, cy, S) {
+    const pts = [];
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i;
+      pts.push([cx + Math.cos(a) * S, cy + Math.sin(a) * S]);
+    }
+    return pts;
+  }
+
+  const LAYOUTS = {
+    battlefield: {
+      label: 'Quatre Bras / Hagelberg',
+      hexes: [
+        [1,1],[1,2],[1,3],[2,0],[2,1],[2,2],[2,3],[3,0],[3,1],[3,2],[0,3],[0,4],
+        [5,0],
+        [5,2],[6,1],[6,2],
+      ],
+    },
+    clearing: {
+      label: 'Ring + clearing',
+      hexes: [
+        [1,1],[2,1],[3,1],[3,2],[2,3],[1,3],[1,2],
+        [4,0],[5,0],[5,1],[6,0],
+        [5,3],[6,3],
+      ],
+    },
+    chain: {
+      label: 'Diagonal + small woods',
+      hexes: [
+        [0,3],[1,2],[2,2],[3,1],[4,1],[5,0],[2,3],[3,2],
+        [1,0],[5,2],[5,3],[6,2],
+      ],
+    },
+  };
+
+  // Base shape endpoints (all in hex radii S)
+  // macroWobble: displaces contour BEFORE simplification -> breaks symmetry & creates irregular, natural angles/lengths
+  // vertexJitter: nudges simplified polygon corners so straight runs don't lock onto a single vertical/horizontal axis
+  // edgeWobble: subtle hand-painted brush bow along each straight segment (zero at corners)
+  // cornerVar: varies corner fillet radius from corner to corner (0..0.9)
+  const ENDPOINTS = {
+    left:  { blur: 0.10, cutAt: 0.49, inset: 0.08,  eps: 0.05, cornerR: 0.14, edge: 0.026 },
+    mid:   { blur: 0.44, cutAt: 0.43, inset: 0.045, eps: 0.15, cornerR: 0.34, edge: 0.040 },
+    right: { blur: 0.50, cutAt: 0.41, inset: 0.02,  eps: 0.36, cornerR: 0.06, edge: 0.024 },
+  };
+
+  // Non-uniformity profiles (each defines how much organic asymmetry / irregularity is injected at -100, 0, +100)
+  const VAR_LEVELS = {
+    clean: {
+      label: 'Clean (previous)',
+      left:  { macroWobble: 0.01, vertexJitter: 0.00, edgeWobble: 0.00, cornerVar: 0.0, insetVar: 0.0 },
+      mid:   { macroWobble: 0.12, vertexJitter: 0.00, edgeWobble: 0.00, cornerVar: 0.0, insetVar: 0.0 },
+      right: { macroWobble: 0.00, vertexJitter: 0.00, edgeWobble: 0.00, cornerVar: 0.0, insetVar: 0.0 },
+    },
+    moderate: {
+      label: 'Moderate',
+      left:  { macroWobble: 0.13, vertexJitter: 0.05, edgeWobble: 0.05, cornerVar: 0.55, insetVar: 0.03 },
+      mid:   { macroWobble: 0.19, vertexJitter: 0.08, edgeWobble: 0.05, cornerVar: 0.50, insetVar: 0.03 },
+      right: { macroWobble: 0.22, vertexJitter: 0.13, edgeWobble: 0.04, cornerVar: 0.65, insetVar: 0.02 },
+    },
+    strong: {
+      label: 'Stronger organic',
+      left:  { macroWobble: 0.21, vertexJitter: 0.09, edgeWobble: 0.08, cornerVar: 0.80, insetVar: 0.045 },
+      mid:   { macroWobble: 0.27, vertexJitter: 0.12, edgeWobble: 0.07, cornerVar: 0.70, insetVar: 0.04 },
+      right: { macroWobble: 0.34, vertexJitter: 0.20, edgeWobble: 0.06, cornerVar: 0.85, insetVar: 0.03 },
+    },
+  };
+
+  function blendObj(a, b, t) {
+    const o = {};
+    for (const k in a) o[k] = lerp(a[k], b[k], t);
+    return o;
+  }
+
+  function resolveParams(shapeVal, varKey) {
+    const V = VAR_LEVELS[varKey];
+    const baseL = Object.assign({}, ENDPOINTS.left, V.left);
+    const baseM = Object.assign({}, ENDPOINTS.mid, V.mid);
+    const baseR = Object.assign({}, ENDPOINTS.right, V.right);
+    if (shapeVal < 0) return blendObj(baseM, baseL, -shapeVal / 100);
+    if (shapeVal > 0) return blendObj(baseM, baseR, shapeVal / 100);
+    return baseM;
+  }
+
+  const bgCache = new Map();
+  function getBgAndDots(W, H, S) {
+    const key = `${W}x${H}x${S}`;
+    if (bgCache.has(key)) return bgCache.get(key);
+    const bg = new Float32Array(W * H * 3);
+    const dots = new Float32Array(W * H);
+    const tone = new Float32Array(W * H);
+    const grain = new Float32Array(W * H);
+    for (let y = 0, i = 0; y < H; y++) {
+      for (let x = 0; x < W; x++, i++) {
+        const wa = fbm(x / 120, y / 120, 11, 3);
+        const wb = fbm(x / 70 + 5, y / 70 + 2, 29, 3);
+        const g = (hashU(x, y, 77) - 0.5) * 0.6 + fbm(x / 6, y / 6, 41, 2) * 0.5;
+        grain[i] = g;
+        let r = 196, gr = 185, b = 119;
+        const t1 = smooth(-0.15, 0.35, wa - wb * 0.3) * 0.45;
+        r += (220 - r) * t1; gr += (199 - gr) * t1; b += (119 - b) * t1;
+        const t2 = smooth(-0.18, 0.32, wb - wa * 0.35) * 0.45;
+        r += (147 - r) * t2; gr += (176 - gr) * t2; b += (102 - b) * t2;
+        const lum = 1 + (wa * 0.12 - wb * 0.08 + g * 0.045);
+        bg[i * 3] = Math.min(255, Math.max(0, r * lum));
+        bg[i * 3 + 1] = Math.min(255, Math.max(0, gr * lum));
+        bg[i * 3 + 2] = Math.min(255, Math.max(0, b * lum));
+      }
+    }
+    const sp = S * 0.115, rad = Math.max(1.0, S * 0.036);
+    for (let gy = 0; gy * sp < H; gy++) {
+      for (let gx = 0; gx * sp < W; gx++) {
+        if (hashU(gx, gy, 303) > 0.86) continue;
+        const cx = (gx + 0.16 + 0.68 * hashU(gx, gy, 301)) * sp;
+        const cy = (gy + 0.16 + 0.68 * hashU(gx, gy, 302)) * sp;
+        const tn = hashU(gx, gy, 304);
+        const rDot = rad * (0.82 + 0.35 * hashU(gx, gy, 305));
+        const x0 = Math.max(0, Math.floor(cx - rDot - 1)), x1 = Math.min(W - 1, Math.ceil(cx + rDot + 1));
+        const y0 = Math.max(0, Math.floor(cy - rDot - 1)), y1 = Math.min(H - 1, Math.ceil(cy + rDot + 1));
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) {
+            const d = Math.hypot(x - cx, y - cy);
+            if (d < rDot + 0.65) {
+              const cov = clamp01(rDot + 0.55 - d);
+              const idx = y * W + x;
+              if (cov > dots[idx]) { dots[idx] = cov; tone[idx] = tn; }
+            }
+          }
+        }
+      }
+    }
+    const res = { bg, dots, tone, grain };
+    bgCache.set(key, res);
+    return res;
+  }
+
+  function renderWoods(canvas, layoutKey, params, gridMode, seed) {
+    const W = canvas.width, H = canvas.height;
+    const S = W * (32 / 440);
+    const ox = S * 1.6, oy = S * 1.0;
+    const hexes = LAYOUTS[layoutKey].hexes;
+
+    const mCan = document.createElement('canvas');
+    mCan.width = W; mCan.height = H;
+    const mCtx = mCan.getContext('2d', { willReadFrequently: true });
+    mCtx.fillStyle = '#fff';
+    for (const [q, r] of hexes) {
+      const [cx, cy] = hexCenter(q, r, S, ox, oy);
+      const pts = hexCorners(cx, cy, S + 0.5);
+      mCtx.beginPath();
+      pts.forEach((p, i) => (i ? mCtx.lineTo(p[0], p[1]) : mCtx.moveTo(p[0], p[1])));
+      mCtx.closePath();
+      mCtx.fill();
+    }
+    const mData = mCtx.getImageData(0, 0, W, H).data;
+    const mask = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) mask[i] = mData[i * 4] / 255;
+
+    blur(mask, W, H, params.blur * S, 3);
+    const loops = extractContours(mask, W, H, params.cutAt);
+
+    // 1. Macro wobble BEFORE simplification breaks straight hex-aligned walls and creates varied asymmetric silhouettes
+    const mAmp = params.macroWobble * S;
+    const jAmp = params.vertexJitter * S;
+    const polyLoops = loops.map((loop) => {
+      let pts = loop;
+      if (mAmp > 0.2) {
+        const ff = 1 / (S * 1.35);
+        const ff2 = 1 / (S * 0.65);
+        pts = loop.map(([x, y]) => [
+          x + (fbm(x * ff, y * ff, seed + 501, 3) * 0.78 + noise2(x * ff2, y * ff2, seed + 701) * 0.28) * mAmp * 1.6,
+          y + (fbm(x * ff + 7.1, y * ff - 3.4, seed + 607, 3) * 0.78 + noise2(x * ff2 - 3.2, y * ff2 + 5.1, seed + 809) * 0.28) * mAmp * 1.6,
+        ]);
+      }
+      let poly = simplifyLoop(pts, params.eps * S);
+      // 2. Subtle vertex jitter on simplified corners breaks parallel/orthogonal CAD-like walls into hand-cut angles
+      if (jAmp > 0.2) {
+        const jf = 1 / (S * 0.75);
+        poly = poly.map(([x, y]) => [
+          x + noise2(x * jf, y * jf, seed + 1103) * jAmp * 1.2,
+          y + noise2(x * jf + 9.4, y * jf - 4.7, seed + 1217) * jAmp * 1.2,
+        ]);
+      }
+      return poly;
+    });
+
+    const pCan = document.createElement('canvas');
+    pCan.width = W; pCan.height = H;
+    const pCtx = pCan.getContext('2d', { willReadFrequently: true });
+    pCtx.fillStyle = '#fff';
+    pCtx.beginPath();
+    for (const poly of polyLoops) {
+      traceOrganicPoly(pCtx, poly, params.cornerR * S, params.cornerVar, params.edgeWobble * S, S, seed);
+    }
+    pCtx.fill('evenodd');
+
+    if (params.inset > 0.004) {
+      pCtx.globalCompositeOperation = 'destination-out';
+      pCtx.strokeStyle = '#000';
+      pCtx.lineWidth = params.inset * S * 2;
+      pCtx.lineJoin = 'round';
+      pCtx.beginPath();
+      for (const poly of polyLoops) {
+        traceOrganicPoly(pCtx, poly, params.cornerR * S, params.cornerVar, params.edgeWobble * S, S, seed);
+      }
+      pCtx.stroke();
+      pCtx.globalCompositeOperation = 'source-over';
+    }
+
+    const pData = pCtx.getImageData(0, 0, W, H).data;
+    const covField = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) covField[i] = pData[i * 4 + 3] / 255;
+    const edgeR = Math.max(1, Math.round(params.edge * S));
+    blur(covField, W, H, edgeR, 2);
+
+    const { bg, dots, tone, grain } = getBgAndDots(W, H, S);
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(W, H);
+    const o = img.data;
+    const tint = [106, 150, 88], fc0 = [45, 106, 58], fc1 = [29, 108, 106];
+
+    for (let i = 0, p = 0; i < W * H; i++, p += 4) {
+      let r = bg[i * 3], g = bg[i * 3 + 1], b = bg[i * 3 + 2];
+      const cRaw = covField[i];
+      if (cRaw > 0.02) {
+        const roughAmt = 0.09 + (params.insetVar || 0) * 1.6;
+        const c = smooth(0.18, 0.82, cRaw + grain[i] * roughAmt);
+        const t1 = c * 0.44;
+        r += (tint[0] - r) * t1; g += (tint[1] - g) * t1; b += (tint[2] - b) * t1;
+        if (dots[i] > 0) {
+          const dc = smooth(0.28, 0.78, cRaw + grain[i] * roughAmt * 0.8) * dots[i] * 0.9;
+          const sel = tone[i];
+          const dr = fc0[0] + (fc1[0] - fc0[0]) * sel;
+          const dg = fc0[1] + (fc1[1] - fc0[1]) * sel;
+          const db = fc0[2] + (fc1[2] - fc0[2]) * sel;
+          r += (dr - r) * dc; g += (dg - g) * dc; b += (db - b) * dc;
+        }
+      }
+      o[p] = r; o[p + 1] = g; o[p + 2] = b; o[p + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+
+    if (gridMode !== 'off') {
+      ctx.save();
+      ctx.strokeStyle = gridMode === 'lines' ? 'rgba(34, 34, 28, 0.32)' : 'rgba(34, 34, 28, 0.56)';
+      ctx.lineWidth = Math.max(0.9, S * 0.026);
+      ctx.lineCap = 'round';
+      for (let q = -1; q <= 8; q++) {
+        for (let r = -3; r <= 6; r++) {
+          const [cx, cy] = hexCenter(q, r, S, ox, oy);
+          if (cx < -S || cx > W + S || cy < -S || cy > H + S) continue;
+          const pts = hexCorners(cx, cy, S);
+          ctx.beginPath();
+          for (let e = 0; e < 3; e++) {
+            const a = pts[e], b = pts[(e + 1) % 6];
+            if (gridMode === 'lines') {
+              ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+            } else {
+              ctx.moveTo(lerp(a[0], b[0], 0.30), lerp(a[1], b[1], 0.30));
+              ctx.lineTo(lerp(a[0], b[0], 0.70), lerp(a[1], b[1], 0.70));
+            }
+          }
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  const state = {
+    shape: 0,
+    varLevel: 'moderate',
+    layout: 'battlefield',
+    grid: 'ticks',
+    seed: 1815,
+  };
+
+  const CARD_SPECS = [
+    { row: 'cardsMod', varLevel: 'moderate', shape: -100, title: 'Crisp per-hex', tag: '−100' },
+    { row: 'cardsMod', varLevel: 'moderate', shape: 0,    title: 'Reference look', tag: '0 · Default', isDefault: true },
+    { row: 'cardsMod', varLevel: 'moderate', shape: 100,  title: 'Bold polygon', tag: '+100' },
+    { row: 'cardsStrong', varLevel: 'strong', shape: -100, title: 'Crisp per-hex', tag: '−100' },
+    { row: 'cardsStrong', varLevel: 'strong', shape: 0,    title: 'Reference look', tag: '0 · Default', isDefault: true },
+    { row: 'cardsStrong', varLevel: 'strong', shape: 100,  title: 'Bold polygon', tag: '+100' },
+  ];
+
+  const cardRefs = [];
+  for (const spec of CARD_SPECS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'card' + (spec.isDefault ? ' default-card' : '');
+    const cv = document.createElement('canvas');
+    cv.width = 240; cv.height = 176;
+    btn.innerHTML = `<div class="card-meta"><span class="card-title">${spec.title}</span><span class="badge">${spec.tag}</span></div>`;
+    btn.prepend(cv);
+    btn.addEventListener('click', () => {
+      state.varLevel = spec.varLevel;
+      state.shape = spec.shape;
+      syncUI();
+      drawStage();
+    });
+    document.getElementById(spec.row).appendChild(btn);
+    cardRefs.push({ spec, btn, cv });
+  }
+
+  function makeChips(containerId, items, getVal, setVal) {
+    const box = document.getElementById(containerId);
+    const btns = [];
+    for (const [val, label] of items) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip';
+      b.textContent = label;
+      b.addEventListener('click', () => { setVal(val); syncUI(); drawStage(); });
+      box.appendChild(b);
+      btns.push({ val, b });
+    }
+    return () => btns.forEach(({ val, b }) => b.classList.toggle('active', getVal() === val));
+  }
+
+  const syncVar = makeChips('varChips', [['clean', 'Clean'], ['moderate', 'Moderate'], ['strong', 'Stronger']], () => state.varLevel, (v) => { state.varLevel = v; });
+  const syncLayout = makeChips('layoutChips', Object.entries(LAYOUTS).map(([k, v]) => [k, v.label]), () => state.layout, (v) => { state.layout = v; drawCards(); });
+  const syncGrid = makeChips('gridChips', [['ticks', 'Ticks'], ['lines', 'Lines'], ['off', 'Off']], () => state.grid, (v) => { state.grid = v; drawCards(); });
+  const syncSeed = makeChips('seedChips', [[1815, '1815'], [1809, '1809'], [1813, '1813']], () => state.seed, (v) => { state.seed = v; drawCards(); });
+
+  const slider = document.getElementById('shapeSlider');
+  const shapeVal = document.getElementById('shapeVal');
+  const varVal = document.getElementById('varVal');
+  const readout = document.getElementById('readout');
+  const stage = document.getElementById('stage');
+
+  slider.addEventListener('input', () => { state.shape = +slider.value; syncUI(); drawStage(); });
+  slider.addEventListener('dblclick', () => { state.shape = 0; syncUI(); drawStage(); });
+
+  function syncUI() {
+    slider.value = state.shape;
+    shapeVal.textContent = state.shape > 0 ? '+' + state.shape : String(state.shape);
+    varVal.textContent = VAR_LEVELS[state.varLevel].label;
+    syncVar(); syncLayout(); syncGrid(); syncSeed();
+    for (const { spec, btn } of cardRefs) {
+      btn.classList.toggle('active', spec.varLevel === state.varLevel && spec.shape === state.shape);
+    }
+  }
+
+  function drawCards() {
+    for (const { spec, cv } of cardRefs) {
+      renderWoods(cv, state.layout, resolveParams(spec.shape, spec.varLevel), state.grid, state.seed);
+    }
+  }
+
+  function drawStage() {
+    const p = resolveParams(state.shape, state.varLevel);
+    renderWoods(stage, state.layout, p, state.grid, state.seed);
+    readout.innerHTML =
+      `<span>wobble ${p.macroWobble.toFixed(2)}S</span>` +
+      `<span>jitter ${p.vertexJitter.toFixed(2)}S</span>` +
+      `<span>edge ${p.edgeWobble.toFixed(2)}S</span>` +
+      `<span>simplify ${p.eps.toFixed(2)}S</span>` +
+      `<span>corner ${p.cornerR.toFixed(2)}S</span>`;
+  }
+
+  syncUI();
+  drawCards();
+  drawStage();
+})();
+</script>
+</body>
+</html>

@@ -80,6 +80,11 @@
       const y0 = Math.max(0, Math.floor(Math.min(...ys) / cell)), y1 = Math.min(H - 1, Math.ceil(Math.max(...ys) / cell));
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (inPoly(b.pts, (x + 0.5) * cell, (y + 0.5) * cell)) cls[y * W + x] = b.island ? OPEN : WATER;
     }
+    // the imported sea (js/coast.js) is water, whatever the hexes say
+    if (doc.coast && Array.isArray(doc.coast.rings) && doc.coast.rings.length && MM.Coast) {
+      const sea = MM.Coast.prepare(doc.coast).test;
+      for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) if (sea((x + 0.5) * cell, (y + 0.5) * cell)) cls[i] = WATER;
+    }
     const bar = new Uint8Array(n);
     for (let i = 0; i < n; i++) if (cls[i] === WATER) bar[i] = 1;
     // rivers: every cell the river's bed touches, at least a cell wide
@@ -744,6 +749,7 @@
     A.params = Object.assign({}, PARAMS, A.params);
     for (const k of ['keys', 'corners', 'borders', 'list']) if (!Array.isArray(A[k])) A[k] = [];
     A.keys = A.keys.filter((k) => k && Number.isFinite(k.x) && Number.isFinite(k.y));
+    if (MM.AreaTerrain) MM.AreaTerrain.normalize(A); // terrain by area (js/area-terrain.js)
     if (doc.style) doc.style.gridMode = 'none';
     return doc;
   }

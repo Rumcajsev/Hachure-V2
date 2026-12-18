@@ -221,6 +221,26 @@
 
   /* forced: link keys that must be roads (besides edits.links 'add'), e.g. roads reshaped by hand.
      Returns [{ a, b (node indices), k (link key), len, major, forced }]. */
+  // the imported sea's point test, or null (js/coast.js; not loaded in every Node check)
+  function seaOf(doc) {
+    const c = doc.coast;
+    if (!c || !Array.isArray(c.rings) || !c.rings.length || !MM.Coast) return null;
+    return MM.Coast.prepare(c).test;
+  }
+  /* Does the straight line a–b cross open sea? Some of it over water is not enough (a road between two towns on the
+     same shore cuts across the coves and still goes round by land): some point of it must lie out on the water,
+     farther than an eighth of the link (and a hex) from any shore. */
+  function overSea(a, b, sea, S) {
+    const L = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(2, Math.ceil(L / (S * 0.5))), R = Math.max(S, L / 8);
+    for (let i = 1; i < n; i++) {
+      const x = a.x + ((b.x - a.x) * i) / n, y = a.y + ((b.y - a.y) * i) / n;
+      if (!sea(x, y)) continue;
+      let open = true;
+      for (let k = 0; k < 12 && open; k++) for (const r of [R * 0.5, R]) if (!sea(x + Math.cos(k * 0.5236) * r, y + Math.sin(k * 0.5236) * r)) { open = false; break; }
+      if (open) return true;
+    }
+    return false;
+  }
   function buildNetwork(nodes, doc, P = PARAMS, edits = {}, forced = new Set()) {
     P = params(P);
     const S = spacingUnits(doc, P), links = edits.links || {}, idx = new Map(nodes.map((n) => [String(n.id), n.i]));
@@ -228,10 +248,13 @@
     const make = (a, b) => ({ a: Math.min(a, b), b: Math.max(a, b), k: keyOf(a, b), len: dist(nodes[a], nodes[b]) });
     const all = edgesOf(delaunay(nodes)).map(([a, b]) => make(a, b)).filter((e) => links[e.k] !== 'remove');
     all.sort((e1, e2) => e1.len - e2.len || e1.a - e2.a || e1.b - e2.b);
+    // a link across open water of the imported sea (js/coast.js) is no road; it is only used to join a cut-off piece
+    const sea = seaOf(doc);
+    if (sea) for (const e of all) e.sea = overSea(nodes[e.a], nodes[e.b], sea, doc.hexSize);
 
     // keep the direct links within the band; drop longer ones, and ones that run past another point
     const { hi } = band(doc, P);
-    let keep = all.filter((e) => e.len <= hi && !blocked(nodes, e.a, e.b, P.bend));
+    let keep = all.filter((e) => !e.sea && e.len <= hi && !blocked(nodes, e.a, e.b, P.bend));
     // roads forced in, whether or not the triangulation has them
     const want = new Set([...forced, ...Object.keys(links).filter((k) => links[k] === 'add')]);
     for (const k of want) {
@@ -246,7 +269,7 @@
     keep.forEach((e) => { deg[e.a]++; deg[e.b]++; });
     // no dead ends: a point with a single road gets its next shortest link back, up to half as long again as the band
     for (const e of all) {
-      if (has.has(e.k) || e.len > 1.5 * hi) continue;
+      if (has.has(e.k) || e.sea || e.len > 1.5 * hi) continue;
       if ((deg[e.a] < 2 || deg[e.b] < 2) && !blocked(nodes, e.a, e.b, 150)) { keep.push(e); has.add(e.k); deg[e.a]++; deg[e.b]++; }
     }
     // one network: join separate pieces with their shortest triangulation link
@@ -339,9 +362,11 @@
     for (const n of nodes) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y); }
     x0 -= 2 * S; y0 -= 2 * S;
     const w = Math.ceil((x1 + 2 * S - x0) / cell), h = Math.ceil((y1 + 2 * S - y0) / cell);
-    const cost = new Float32Array(w * h), lev = new Float32Array(w * h), hexes = doc.hexes || {};
+    const cost = new Float32Array(w * h), lev = new Float32Array(w * h), hexes = doc.hexes || {}, sea = seaOf(doc);
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-      const [q, r] = MM.Hex.fromPixel(x0 + (i + 0.5) * cell, y0 + (j + 0.5) * cell, doc), hx = hexes[q + ',' + r];
+      const x = x0 + (i + 0.5) * cell, y = y0 + (j + 0.5) * cell, [q, r] = MM.Hex.fromPixel(x, y, doc), hx = hexes[q + ',' + r];
+      // the imported sea is water wherever it lies, whatever the hex says
+      if (sea && sea(x, y)) { cost[j * w + i] = GROUND.water; if (hx) lev[j * w + i] = hx.e || 0; continue; }
       if (!hx) continue;
       cost[j * w + i] = GROUND[hx.t] || 0; lev[j * w + i] = hx.e || 0;
     }
@@ -503,7 +528,8 @@
         if (own) { pts[0] = [A.x, A.y]; pts[pts.length - 1] = [B.x, B.y]; }
         const km = pathLength(pts.map(([x, y]) => ({ x, y }))) * kmPerUnit;
         const out = e.len < lo - eps ? 'short' : e.len > hi + eps ? 'long' : null;
-        return Object.assign({ id, k: e.k, a: A.id, b: B.id, major: e.major, forced: e.forced, hand: !!own, km, dist: e.len * kmPerUnit, pts }, out ? { band: out } : {});
+        const cls = edits.cls && edits.cls[e.k];
+        return Object.assign({ id, k: e.k, a: A.id, b: B.id, major: e.major, forced: e.forced, hand: !!own, km, dist: e.len * kmPerUnit, pts }, out ? { band: out } : {}, cls ? { cls } : {});
       }),
     };
   }
@@ -626,10 +652,10 @@
     net.made = madeKey(net.params, net.edits);
     net.nodes = pl.nodes.map((n) => Object.assign({ id: n.id, name: n.name, lat: n.lat, lon: n.lon, code: n.code, pop: n.pop, x: ROUND(n.x), y: ROUND(n.y), key: n.key },
       n.pinned ? { pinned: true } : {}, n.labelDx != null ? { labelDx: n.labelDx, labelDy: n.labelDy } : {}));
-    net.edges = pl.edges.map((e) => Object.assign({ id: e.id, a: e.a, b: e.b, major: e.major, km: ROUND(e.km), dist: ROUND(e.dist) }, e.band ? { band: e.band } : {}));
+    net.edges = pl.edges.map((e) => Object.assign({ id: e.id, a: e.a, b: e.b, major: e.major, km: ROUND(e.km), dist: ROUND(e.dist) }, e.band ? { band: e.band } : {}, e.cls ? { cls: e.cls } : {}));
     const old = new Map(doc.roads.filter((r) => r.net).map((r) => [r.id, r])), width = (cls) => (MM.ROAD_CLASSES || []).find((c) => c[0] === cls)?.[2] ?? (cls === 'main' ? 1.7 : 1);
     doc.roads = doc.roads.filter((r) => !r.net).concat(pl.edges.map((e) => {
-      const cls = e.major ? 'main' : 'road', o = old.get(e.id), pts = (e.hand ? e.pts : simplify(e.pts, eps)).map(([x, y]) => [ROUND(x), ROUND(y)]);
+      const cls = e.cls || (e.major ? 'main' : 'road'), o = old.get(e.id), pts = (e.hand ? e.pts : simplify(e.pts, eps)).map(([x, y]) => [ROUND(x), ROUND(y)]);
       return Object.assign({ id: e.id, pts, cls, w: o && o.cls === cls ? o.w : width(cls), net: true }, e.hand ? { hand: true } : {});
     }));
     return doc;
@@ -715,11 +741,23 @@
   }
   // chaussée (major) or road
   function setMajor(doc, edgeId, major) {
+    setClass(doc, edgeId, major ? 'main' : 'road');
+  }
+  // set a campaign link's class ('main', 'road', 'track', 'railroad')
+  function setClass(doc, edgeId, cls) {
     const e = edgeById(doc, edgeId), r = roadById(doc, edgeId);
     if (!e) return;
-    e.major = !!major;
-    doc.network.edits.major[edgeId.slice(1)] = !!major;
-    if (r) { r.cls = major ? 'main' : 'road'; r.w = (MM.ROAD_CLASSES || []).find((c) => c[0] === r.cls)?.[2] ?? (major ? 1.7 : 1); }
+    const k = edgeId.slice(1), ed = doc.network.edits, major = cls === 'main';
+    e.major = major;
+    ed.major[k] = major;
+    if (cls === 'main' || cls === 'road') {
+      delete e.cls;
+      if (ed.cls) { delete ed.cls[k]; if (!Object.keys(ed.cls).length) delete ed.cls; }
+    } else {
+      e.cls = cls;
+      (ed.cls || (ed.cls = {}))[k] = cls;
+    }
+    if (r) { r.cls = cls; r.w = (MM.ROAD_CLASSES || []).find((c) => c[0] === cls)?.[2] ?? (major ? 1.7 : 1); }
     remade(doc);
   }
   // a road's line changed by hand: kept when the network is generated again; its km follow the line
@@ -766,19 +804,24 @@
     const k = edgeId.slice(1), ed = doc.network.edits;
     ed.links[k] = 'remove';
     delete ed.major[k];
+    if (ed.cls) { delete ed.cls[k]; if (!Object.keys(ed.cls).length) delete ed.cls; }
     doc.roads = doc.roads.filter((r) => !(r.net && r.id === edgeId));
   }
   // a road drawn by hand between two points, along pts (its ends on the points): always built, with this line
-  function addRoad(doc, a, b, pts) {
+  function addRoad(doc, a, b, pts, cls = 'road') {
     const k = linkKey(a, b), id = 'c' + k, A = nodeById(doc, a), B = nodeById(doc, b);
     if (!A || !B || a === b) return null;
-    doc.network.edits.links[k] = 'add';
+    const ed = doc.network.edits;
+    ed.links[k] = 'add';
+    if (cls === 'main') ed.major[k] = true;
+    else if (cls !== 'road') (ed.cls || (ed.cls = {}))[k] = cls;
     let line = pts.map((p) => [p[0], p[1]]);
     if (+a > +b) line.reverse(); // a road runs from the point with the lower id
     const lo = +a < +b ? A : B, hi = +a < +b ? B : A;
     line[0] = [lo.x, lo.y]; line[line.length - 1] = [hi.x, hi.y];
+    const w = (MM.ROAD_CLASSES || []).find((c) => c[0] === cls)?.[2] ?? 1;
     doc.roads = doc.roads.filter((r) => !(r.net && r.id === id));
-    doc.roads.push({ id, pts: line, cls: 'road', w: 1, net: true, hand: true });
+    doc.roads.push({ id, pts: line, cls, w, net: true, hand: true });
     return id;
   }
   // a road's end moved from one point onto another: the old road goes, a road to the new point comes, same line
@@ -787,9 +830,9 @@
     if (!e || !r || fromId === toId) return null;
     const other = e.a === fromId ? e.b : e.a;
     if (other === toId) return null;
-    const pts = e.a === other ? r.pts : r.pts.slice().reverse(); // from the end that stays
+    const pts = e.a === other ? r.pts : r.pts.slice().reverse(), cls = r.cls || 'road'; // from the end that stays
     removeRoad(doc, edgeId);
-    return addRoad(doc, other, toId, pts);
+    return addRoad(doc, other, toId, pts, cls);
   }
   // a road handed back to the generator's line (a road drawn by hand stays: its link is still forced in)
   function resetShape(doc, edgeId) {
@@ -872,7 +915,7 @@
     PARAMS, SKIP, REAL, GROUND, SHOW, linkKey, roadId, margin, score, candidates, choosePoints, delaunay, edgesOf, buildNetwork, shapeRoads, plan,
     isCampaign, blankNetwork, terrainM, setTerrain, onSheet, setup, simplify, applyNetwork, regenerate, normalize,
     REF_HEX_MM, MARK_KEYS, STYLE, markScale, renderDoc, placeNames, madeKey, dropNetwork,
-    nodeById, edgeById, roadById, edgesAt, pointAt, movePoint, rename, placeName, setMajor, reshaped, band, roadDist, bandOf,
+    nodeById, edgeById, roadById, edgesAt, pointAt, movePoint, rename, placeName, setMajor, setClass, reshaped, band, roadDist, bandOf,
     removePoint, pin, setKey, splits, removeRoad, addRoad, reconnect, resetShape,
     graphMove, graphConnect, graphDisconnect, graphRemoveTown, graphAddTown, shapeNetwork,
   };

@@ -50,7 +50,7 @@
     });
   }
 
-  MM.createDrafts = (storage, read, warn, status = () => {}, open = openDatabase) => {
+  MM.createDrafts = (storage, read, warn, status = () => {}, open = openDatabase, onSave = () => {}) => {
     let db, version = 0, last = null, previous = null, timer, pending, revision = 0;
     let dirty = false, blocked = false, unreadable = false;
     function stop(message) {
@@ -137,6 +137,7 @@
       }
       warn('');
       status('Saved in this browser');
+      onSave(last);
     }
     function flush() {
       clearTimeout(timer);
@@ -170,6 +171,7 @@
         if (!timer) timer = setTimeout(flush, 250);
       },
       get unsaved() { return dirty; },
+      get blocked() { return blocked; },
       previous() { return previous; },
       raw() { return last; },
     };

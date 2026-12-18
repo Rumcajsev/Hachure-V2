@@ -177,7 +177,7 @@
     if (net.nodes.length || graph) {
       const sw = el('div', { className: 'chips' });
       for (const [on, label, tip] of [[false, 'Map', 'The painted map'], [true, 'Graph', 'The network as a graph over the faded map: quick to read and adjust. The map is painted again when you switch back.']])
-        sw.append(el('button', { type: 'button', textContent: label, title: tip, className: graph === on ? 'active' : '' }, { click: () => setGraph(on) }));
+        sw.append(el('button', { type: 'button', textContent: label, title: tip, pressed: graph === on }, { click: () => setGraph(on) }));
       box.append(sw);
     }
     if (graph) { graphFill(box); return; }

@@ -1,0 +1,158 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Imperial Survey · Pass 06 Three printing variants</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,500;1,600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Crimson+Pro:ital,wght@0,400;1,400;1,500;1,600&display=block">
+<style>
+body{margin:auto;max-width:1180px;font:14px system-ui;color:var(--foreground,#302d24);padding:0 12px 32px}
+header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:14px 0 8px}
+strong{font:21px Georgia}main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+canvas{display:block;width:100%;background:#f2ebdc;border:1px solid var(--border,#d9d1bc)}
+b{font:17px Georgia}small{display:block;opacity:.8;margin:4px 0 8px}
+label,button,select,input{cursor:pointer}button{background:none;color:inherit;text-align:left;border:0;padding:0;font:inherit}
+button[aria-pressed=true] b{text-decoration:underline;text-underline-offset:3px}
+section{overflow:auto}section canvas{width:680px;max-width:none}
+.controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.sliders{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin:2px 0 6px}
+.sliders label{display:flex;align-items:center;gap:6px}.sliders input{width:120px}.sliders output{min-width:3.2em;font-variant-numeric:tabular-nums;opacity:.8}
+.crops canvas{width:230px;max-width:100%;image-rendering:auto}
+#strip{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+@media(max-width:640px){main{gap:6px}b{font-size:14px}small{font-size:11px}#heads,#plates,#crops{grid-template-columns:1fr}#strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<header>
+  <strong>06 · Three printing variants</strong>
+  <div class="controls">
+    <select id="scene" aria-label="Scene"></select>
+    <select id="pairing" aria-label="Typography">
+      <option value="hybrid">Hybrid</option>
+      <option value="cormorant">A · Cormorant</option>
+      <option value="baskerville">B · Baskerville</option>
+    </select>
+    <label><input id="neat" type="checkbox" checked> Engraved neatline</label>
+    <label><input id="spots" type="checkbox" checked> Spot heights</label>
+  </div>
+</header>
+<div class="sliders">
+  <label>Hand-Tinted wash <input id="wash" type="range" min="50" max="150" value="100"><output id="washV">100%</output></label>
+  <label>Chromo plates <input id="plates" type="range" min="60" max="140" value="100"><output id="platesV">100%</output></label>
+  <label>Paper patina <input id="patina" type="range" min="0" max="150" value="100"><output id="patinaV">100%</output></label>
+</div>
+<header>Printing variants · click one to inspect it at 1:1</header>
+<main id="heads"></main>
+<main id="plates"></main>
+<header id="cropHead">1:1 print-zoom crop · 230 × 200 px</header>
+<main id="crops" class="crops"></main>
+<header><span id="title"></span></header>
+<section><canvas id="full"></canvas></section>
+<header>All four specimens · active variant</header>
+<main id="strip"></main>
+<small>Every variant prints the unchanged Pass 04B hand-engraved plate with its Pass 05 lettering on the same cotton rag paper. Copperplate is Pass 05 exactly. Hand-Tinted keeps the monochrome plate and lays feathered watercolour washes under it: powder-blue water deepening at the banks, celadon woods and gardens, straw fields, a buff chaussée and carmine roofs. Chromolithograph separates the same plate into black, burnt-sienna and Prussian-blue ink plates over a flat sage, ice-blue and vermilion tint plate. Each engraved layer is assigned to a plate as it is drawn, so the plates add up to the monochrome plate and keep its knockouts under roads, bridges and lettering.</small>
+<script src="../../js/util.js"></script>
+<script src="../../js/hex.js"></script>
+<script src="../../js/styles.js"></script>
+<script src="../../js/kinds.js"></script>
+<script src="../../js/render.js"></script>
+<script src="../../js/generator.js"></script>
+<script src="water.js"></script>
+<script src="features.js"></script>
+<script src="finish.js"></script>
+<script src="variants.js"></script>
+<script>
+const el = id => document.getElementById(id);
+const VARS = [
+  { key: 'bw', name: '1 · Copperplate (B&W)', sub: 'Charcoal-sepia #25231e, hairlines #4a4032, on #f2ebdc rag. No colour: burin contrast only.' },
+  { key: 'tinted', name: '2 · Hand-Tinted', sub: 'Wildkarte Zürich: the monochrome plate over feathered washes, with carmine roofs.' },
+  { key: 'chromo', name: '3 · Chromolithograph (4-Plate)', sub: 'Siegfried & Austrian 3rd Survey: black, burnt-sienna and Prussian-blue plates over a tint plate.' }
+];
+// rich 1:1 windows: town, water, hachures, woods and roads together
+const cropBox = [
+  [250, 90, 230, 200],   // 01: Mont-St-Jean, chaussée, parcels, orchard, hachures
+  [370, 40, 230, 200],   // 02: Vieuxbourg, bastions, chaussée bridge, river, hachures
+  [150, 60, 230, 200],   // 03: Citadelle, glacis, outworks, hachures
+  [250, 20, 230, 200]    // 04: Garda bridge, Adige, summit hachures
+];
+let current = 1, activeScene = 1;
+
+variants.SCENES.forEach((label, i) => {
+  const opt = document.createElement('option');
+  opt.textContent = label; opt.value = i;
+  if (i === activeScene) opt.selected = true;
+  el('scene').append(opt);
+});
+VARS.forEach((v, i) => {
+  const btn = document.createElement('button');
+  btn.innerHTML = '<b>' + v.name + '</b><small>' + v.sub + '</small>';
+  btn.onclick = () => { current = i; inspect(); drawStrip(); };
+  el('heads').append(btn);
+});
+
+const cache = new Map();
+function opts(v) {
+  const o = {
+    preset: v.key, pairing: el('pairing').value, patina: el('patina').value / 100,
+    neatline: el('neat').checked, spots: el('spots').checked
+  };
+  if (v.key === 'tinted') o.wash = el('wash').value / 100;
+  if (v.key === 'chromo') o.plates = el('plates').value / 100;
+  return o;
+}
+function render(scene, v) {
+  const o = opts(v), key = scene + JSON.stringify(o);
+  if (!cache.has(key)) {
+    if (cache.size > 48) cache.delete(cache.keys().next().value);
+    cache.set(key, variants(document.createElement('canvas'), scene, o));
+  }
+  return cache.get(key);
+}
+function copy(src, x = 0, y = 0, w = src.width, h = src.height) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d').drawImage(src, -x, -y);
+  return c;
+}
+
+function inspect() {
+  [...el('heads').children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === current)));
+  el('title').textContent = VARS[current].name + ' · ' + variants.SCENES[activeScene] + ' · 1:1';
+  const c = el('full'); c.width = 680; c.height = 390;
+  c.getContext('2d').drawImage(render(activeScene, VARS[current]), 0, 0);
+}
+
+function drawStrip() {
+  el('strip').replaceChildren();
+  variants.SCENES.forEach((label, idx) => {
+    const wrap = document.createElement('button');
+    const cap = document.createElement('small');
+    cap.textContent = label;
+    if (idx === activeScene) cap.style.fontWeight = '700';
+    wrap.append(copy(render(idx, VARS[current])), cap);
+    wrap.onclick = () => { activeScene = idx; el('scene').value = idx; draw(); };
+    el('strip').append(wrap);
+  });
+}
+
+function draw() {
+  for (const k of ['wash', 'plates', 'patina']) el(k + 'V').textContent = el(k).value + '%';
+  const [cx, cy, cw, ch] = cropBox[activeScene];
+  const plates = VARS.map((v) => render(activeScene, v));
+  el('plates').replaceChildren(...plates.map((p, i) => { const c = copy(p); c.onclick = () => { current = i; inspect(); drawStrip(); }; return c; }));
+  el('crops').replaceChildren(...plates.map((p) => copy(p, cx, cy, cw, ch)));
+  el('cropHead').textContent = '1:1 print-zoom crop · 230 × 200 px at (' + cx + ', ' + cy + ') · ' + variants.SCENES[activeScene];
+  inspect();
+  drawStrip();
+}
+
+let pending = 0;
+const redraw = () => { if (!pending) pending = requestAnimationFrame(() => { pending = 0; draw(); }); };
+el('scene').onchange = () => { activeScene = +el('scene').value; draw(); };
+for (const k of ['pairing', 'neat', 'spots']) el(k).onchange = draw;
+for (const k of ['wash', 'plates', 'patina']) el(k).oninput = redraw;
+
+// lettering needs the period faces: load every face used, then draw (fallback serifs if offline)
+Promise.all(variants.FONT_FACES.map((f) => document.fonts.load(f).catch(() => null)))
+  .then(() => document.fonts.ready)
+  .catch(() => null)
+  .then(draw);
+</script>

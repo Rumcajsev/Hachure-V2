@@ -156,5 +156,5 @@
   // an earlier version kept Overpass answers in this browser database; it is no longer used
   if (typeof indexedDB !== 'undefined') try { indexedDB.deleteDatabase('hexmap-atelier-geo'); } catch (e) { /* blocked: harmless */ }
 
-  MM.Osm = { TYPES, KINDS, HINT, autoKinds, plan, riversRoads };
+  MM.Osm = { TYPES, KINDS, HINT, autoKinds, plan, riversRoads, tileUrl: ofmTileUrl };
 })();

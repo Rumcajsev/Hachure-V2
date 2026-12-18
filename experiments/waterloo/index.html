@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waterloo · Relief specimens</title>
+<style>
+body{margin:0 auto;max-width:1080px;font:14px system-ui;color:var(--foreground,#302f28)}
+header,footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:12px 0}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 10px}
+button{color:inherit;background:none;text-align:left;border:none;padding:0;cursor:pointer;font:inherit}
+button[aria-pressed=true] canvas{outline:2px solid #bc814a;outline-offset:1px}
+canvas{display:block;width:100%;margin-top:7px}
+small{opacity:.76}strong{font:20px Georgia}label{cursor:pointer}
+section{overflow:auto}section canvas,section img{width:680px;display:block;margin:0}
+@media(max-width:510px){main{grid-template-columns:1fr}}
+</style>
+<header><strong>Waterloo · Relief specimens</strong><label><input id="levels" type="checkbox"> Source hex levels</label></header>
+<a style="color:inherit" href="pass-01b.html">Compare 01B numerals</a>
+<main></main>
+<footer><span id="caption"></span><small>Select any study for 1:1 detail</small></footer>
+<section><canvas id="detail"></canvas></section>
+<footer>Waterloo engraving · southwest of La Belle Alliance <small>1:1 scan</small></footer>
+<section><img src="reference.png" alt="Historical hachures south of Hougomont"></section>
+<footer><small id="check"></small></footer>
+<script src="../../js/util.js"></script>
+<script src="../../js/hex.js"></script>
+<script src="../../js/styles.js"></script>
+<script src="../../js/kinds.js"></script>
+<script src="../../js/render.js"></script>
+<script src="../../js/generator.js"></script>
+<script src="relief.js"></script>
+<script>
+const names=['Elongated hill','Two terraces','Three-step escarpment','Winding ridge','Branching valley','Rivoli · east ridge'];
+const el=id=>document.getElementById(id);
+let selected=5;
+const studies=names.map((name,i)=>{
+  const button=document.createElement('button');
+  button.textContent='0'+(i+1)+'　'+name;
+  const canvas=document.createElement('canvas');
+  button.append(canvas);
+  document.querySelector('main').append(button);
+  button.onclick=()=>{selected=i;focusStudy()};
+  return {button,canvas};
+});
+function focusStudy(){
+  studies.forEach(({button},i)=>button.setAttribute('aria-pressed',String(i===selected)));
+  const c=el('detail');
+  c.width=680;c.height=390;
+  c.getContext('2d').drawImage(studies[selected].canvas,0,0);
+  el('caption').textContent=names[selected]+' · 1:1';
+}
+function proof(){
+  const cells=studies.flatMap(({canvas},i)=>specimen(canvas,i,el('levels').checked))
+    .filter(p=>p.reconstructed!=null);
+  const correct=cells.filter(p=>p.e===p.reconstructed).length;
+  el('check').textContent=correct+' / '+cells.length+' visible hex centres match their source tier after rounding. Studies 01–05 use test grids. Study 06 uses Rivoli seed 1797.';
+  focusStudy();
+}
+el('levels').onchange=proof;
+proof();
+</script>

@@ -23,7 +23,9 @@
   }
   function style(raw) {
     check(object(raw), 'style');
-    const migrated = MM.migrateHillStyle(raw);
+    let migrated = MM.migrateHillStyle(raw);
+    if (MM.migrateOperationalStyle) migrated = MM.migrateOperationalStyle(migrated);
+    if (MM.migrateImperialStyle) migrated = MM.migrateImperialStyle(migrated);
     const out = structuredClone(MM.DEFAULT_STYLE);
     for (const [k, v] of Object.entries(migrated)) {
       if (!Object.hasOwn(out, k)) continue;
@@ -35,6 +37,7 @@
       }
       out[k] = v;
     }
+    if (out.look === 'ink' || out.look === 'topo') out.look = 'watercolour';
     check(Object.hasOwn(MM.LOOKS, out.look), 'look');
     return out;
   }
@@ -70,9 +73,20 @@
       list(d, k, ['parcels', 'roads', 'rivers', 'bigRivers', 'works'].includes(k) ? p => path(p, min) : position);
       d[k] ??= [];
     }
+    for (const m of d.markers) {
+      if (!m.mode) continue; // original lettered hex
+      check(['symbol','line','area'].includes(m.mode), 'annotation type');
+      if (m.mode !== 'symbol') {
+        check(Array.isArray(m.points) && m.points.length >= (m.mode === 'line' ? 4 : 6) &&
+          m.points.length % 2 === 0 && m.points.every(finite), 'annotation points');
+      } else check(m.points == null, 'symbol geometry');
+      for (const key of ['size','weight','factor']) if (m[key] != null) check(positive(m[key]), 'annotation ' + key);
+      if (m.bitmap != null) check(typeof m.bitmap === 'string' && /^[A-Za-z0-9+/]{87382}==$/.test(m.bitmap), 'symbol image');
+    }
     check(d.labels.every(l => typeof l.text === 'string'), 'label text');
     d.gridOffset ??= { x: 0, y: 0 };
     for (const r of d.rivers) MM.migrateRiver(r, d.style);
+    for (const t of d.towns) MM.migrateTown(t);
     if (d.geo && !MM.Geo.valid(d.geo)) delete d.geo;
     for (const k of ['heights', 'landCover', 'lines']) {
       const layer = d[k];
@@ -84,6 +98,23 @@
           l.p.length % 2 === 0 && l.p.every(finite));
       } else {
         check(object(layer.hexes) && Object.values(layer.hexes).every(Array.isArray), k);
+        // land cover's land types of hexes with water in them (js/import.js): worked out again when broken
+        if (k === 'landCover' && layer.land != null && (!object(layer.land) || !Object.values(layer.land).every(finite))) delete layer.land;
+      }
+    }
+    // imported shores (js/coast.js): rings of finite points; a broken one is dropped, the map still opens
+    if (d.coast != null) {
+      const c = d.coast, pt = p => Array.isArray(p) && p.length === 2 && finite(p[0]) && finite(p[1]);
+      if (!object(c) || !Array.isArray(c.rings) || !finite(c.x) || !finite(c.y) || !finite(c.lat) || !finite(c.lon) || !positive(c.mpu)) delete d.coast;
+      else {
+        c.rings = c.rings.filter(R => Array.isArray(R) && R.length >= 3 && R.every(pt));
+        if (!c.rings.length) delete d.coast;
+        else if (!Array.isArray(c.area) || c.area.length !== 4 || !c.area.every(finite)) c.area = [0, 0, d.width, d.height];
+        if (c && d.coast) { // settings from before alignment read as the defaults (js/coast.js settings)
+          if (c.edited != null) c.edited = c.edited === true;
+          if (c.painted != null && !(Array.isArray(c.painted) && c.painted.every(k => typeof k === 'string' && /^-?\d+,-?\d+$/.test(k)))) delete c.painted;
+          if (MM.Coast) { c.align = MM.Coast.clampAlign(c.align); c.share = MM.Coast.clampShare(c.share); c.hexRule = MM.Coast.clampRule(c.hexRule); }
+        }
       }
     }
     if (d.network != null) {
@@ -105,6 +136,7 @@
       const p = d.areas.params;
       if (p != null) check(object(p) && ['min', 'max'].every(k => !(k in p) || positive(p[k])), 'area dimensions');
     }
+    if (d.layout != null) d.layout = MM.Layout.normalize(d.layout); // production layout (js/layout.js); older maps have none
     MM.Campaign.normalize(d);
     MM.Areas.normalize(d);
     if (d.trace) {

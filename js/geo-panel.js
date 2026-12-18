@@ -42,11 +42,11 @@
   function build() {
     if (!api) return;
     const { el } = api, doc = api.doc(), box = document.querySelector('#geoForm');
-    box.innerHTML = '';
+    api.clearControls(box);
     dataRev++; // the doc may have changed under the check layers (undo, a loaded map)
     for (const k in DATA) state[k].statusEls = [];
     if (MM.Kinds.of(doc) === 'area') {
-      box.append(el('p', { className: 'help', textContent: 'Real-world ground for area maps comes later. For now, paint the ground with the brushes, or put a picture under the map (Map tab → Trace image) and paint over it.' }));
+      box.append(el('p', { className: 'help', textContent: 'Real-world ground for Area maps comes later. For now, paint the ground with the brushes, or put a picture under the map (Map tab → Trace image) and paint over it.' }));
       return;
     }
     const g = located();
@@ -59,10 +59,12 @@
     }
     card(box, 'where', 'Location', g ? whereSummary(doc) : 'not placed yet', null, whereRows, !g);
     if (g) {
+      const extra = (after) => { for (const x of extraCards) if ((x.after || 'osm') === after && (!x.show || x.show(doc))) card(box, x.id, x.title, x.summary(doc), x.keys || null, x.fill); };
       card(box, 'elev', 'Elevation → levels', elevSummary(doc), ['elev', 'elevHex'], (b) => dataLayerRows(b, 'elev'));
       card(box, 'cover', 'Land cover → terrain', coverSummary(doc), ['cover', 'byHex'], (b) => dataLayerRows(b, 'cover'));
+      extra('cover');
       card(box, 'osm', 'Rivers & roads → rivers', riverSummary(doc), ['osm', 'rivers'], (b) => dataLayerRows(b, 'osm'));
-      for (const x of extraCards) if (!x.show || x.show(doc)) card(box, x.id, x.title, x.summary(doc), x.keys || null, x.fill);
+      extra('osm');
       card(box, 'ref', 'Reference', refSummary(), ['base', 'places'], refRows);
       // where the data comes from, folded away
       const cr = el('details', { className: 'credits', open: creditsOpen });
@@ -88,14 +90,14 @@
   let toolSlot = null;
   function toolCard(box, tool) {
     toolSlot = api && TOOL_CARDS[tool] && MM.Kinds.of(api.doc()) !== 'area' ? { box, tool } : null;
-    if (!toolSlot) { box.innerHTML = ''; return false; }
+    if (!toolSlot) { api.clearControls(box); return false; }
     fillToolSlot();
     return true;
   }
   function fillToolSlot() {
     if (!toolSlot || !toolSlot.box.isConnected) return;
     const { el } = api, doc = api.doc(), { box, tool } = toolSlot, [id, title, summary, keys] = TOOL_CARDS[tool];
-    box.innerHTML = '';
+    api.clearControls(box);
     for (const k in DATA) state[k].statusEls = state[k].statusEls.filter((e) => e.isConnected);
     box.append(el('h3', { textContent: 'From the real world' }));
     if (!located()) {
@@ -112,7 +114,7 @@
      short summary; fill(body) fills it while open. */
   /* Cards other modules add (js/network-panel.js): { id, title, summary(doc), keys (its layers, for the eye), fill(body),
      show(doc) (whether the card is there), draw(ctx, doc, v) and hover(doc, x, y, v) over the map, key() (what its
-     drawing depends on) }. They come after the Rivers card. */
+     drawing depends on), after ('cover' or 'osm', the default: the card they come after) }. */
   const extraCards = [];
   function card(box, id, title, summary, keys, fill, forceOpen) {
     const { el } = api, open = !!forceOpen || openCard === id;
@@ -150,7 +152,7 @@
     const t = (on ? 'Hide ' : 'Show ') + what + (on ? ' from the map' : ' on the map');
     const b = api.el('button', { type: 'button', className: 'eye' + (on ? ' on' : ''), title: t, innerHTML: on ? EYE : EYE_OFF });
     b.setAttribute('aria-pressed', String(on));
-    b.setAttribute('aria-label', t);
+    b.setAttribute('aria-label', what);
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); click(); });
     return b;
   }
@@ -317,7 +319,7 @@
     });
     box.append(row('Terrain detail (m)', t));
     box.lastChild.title = 'The size of the hidden hexes that woods, water, marsh and hills are read into. Smaller is finer and slower. Land cover and heights are read again after a change.';
-    box.append(el('p', { className: 'help', textContent: 'A campaign map has no visible hexes: woods, water, marsh and hills are painted from hidden hexes this many metres across.' }));
+    box.append(el('p', { className: 'help', textContent: 'Point to Point (Campaign) maps use a hidden hex grid for terrain. This setting controls the width of each hex in metres.' }));
   }
 
   // Reference: layers only to look at, not turned into the map
@@ -362,6 +364,7 @@
         input: (e) => { L.opacity = +e.target.value; e.target.title = `Opacity ${Math.round(L.opacity * 100)}%`; api.drawView(); },
         change: saveLayers,
       });
+      op.setAttribute('aria-label', label + ' opacity');
       r.append(op);
     }
     box.append(r);
@@ -560,7 +563,7 @@
     const refetch = () => { saveLayers(); ensure('osm'); build(); api.drawView(); };
     const pl = O.plan(doc, L.kinds), on = new Set(L.kinds || autoKinds() || O.autoKinds(Geo.metresPerHex(doc)));
     const head = el('div', { className: 'row' });
-    head.append(el('span', { textContent: 'Kinds' }), el('button', { type: 'button', className: 'small' + (L.kinds ? '' : ' active'), textContent: 'Auto (by scale)', title: 'Fetch the kinds that suit this many metres per hex' }, {
+    head.append(el('span', { textContent: 'Kinds' }), el('button', { type: 'button', className: 'small', pressed: !L.kinds, textContent: 'Auto (by scale)', title: 'Fetch the kinds that suit this many metres per hex' }, {
       click: () => { if (L.kinds) { L.kinds = null; refetch(); } },
     }));
     box.append(head);
@@ -568,7 +571,7 @@
       const chips = el('div', { className: 'chips osmKinds' });
       for (const k of O.KINDS.filter((t) => O.TYPES[t].kind === group)) {
         const T = O.TYPES[k], tooBig = T.minZ > pl.zMax;
-        const b = el('button', { type: 'button', className: on.has(k) && !tooBig ? 'active' : '', disabled: tooBig,
+        const b = el('button', { type: 'button', pressed: on.has(k) && !tooBig, disabled: tooBig,
           title: tooBig ? `This map is too big for ${T.label.toLowerCase()}s: they need zoom ${T.minZ} tiles, and this map allows up to zoom ${pl.zMax}. Cover less ground (fewer metres per hex, or a smaller sheet) to get them.` : (O.HINT[k] || T.label) },
           { click: () => { const cur = new Set(L.kinds || autoKinds() || O.autoKinds(Geo.metresPerHex(doc))); cur.has(k) ? cur.delete(k) : cur.add(k); L.kinds = O.KINDS.filter((t) => cur.has(t)); refetch(); } });
         b.append(el('span', { className: 'sw line', style: `background:${T.color}` }), document.createTextNode(k === 'ditch' ? 'Ditch & drain' : T.label));
@@ -874,9 +877,9 @@
     let min = fine;
     while (!fits(min)) min += fine;
     const max = Math.max(auto * 4, Math.ceil(hi - lo) + 1, min + fine);
-    const out = el('span', { className: 'val', textContent: '' }), autoBtn = el('button', { type: 'button', className: 'small' + (hd.step ? '' : ' active'), textContent: `Auto (${fmtM(auto)} m)`,
+    const out = el('span', { className: 'val', textContent: '' }), autoBtn = el('button', { type: 'button', className: 'small', pressed: !hd.step, textContent: `Auto (${fmtM(auto)} m)`,
       title: `The smallest round step that keeps the map within levels 0–${autoTop()}: ${auto} m here` });
-    const show = () => { out.textContent = `${fmtM(hd.step || auto)} m`; autoBtn.classList.toggle('active', !hd.step); };
+    const show = () => { out.textContent = `${fmtM(hd.step || auto)} m`; autoBtn.classList.toggle('active', !hd.step); autoBtn.setAttribute('aria-pressed', String(!hd.step)); };
     let dragging = false;
     const slider = el('input', { type: 'range', min, max, step: fine, value: Math.min(max, Math.max(min, hd.step || auto)) }, {
       input: (e) => {
@@ -980,11 +983,11 @@
   // what the rule would do; kept until the map, the lines or a setting change (the hover asks on every move)
   let riverMemo = null;
   function riverPlan(doc) {
-    const L = riverSet(), freedom = riverFreedom(doc), key = [dataRev, L.mode, L.only, freedom, JSON.stringify(riverSizes()), doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
+    const L = riverSet(), freedom = riverFreedom(doc), key = [dataRev, doc.style.look, L.mode, L.only, freedom, JSON.stringify(riverSizes()), doc.hexSize, doc.orient, JSON.stringify(doc.gridOffset), doc.gridAnchor].join('|');
     if (!riverMemo || riverMemo.rec !== doc.lines || riverMemo.key !== key) {
       const plan = IL().riversPlan(doc, doc.lines, { mode: L.mode, only: L.only, sizes: riverSizes(), freedom });
       // smoothed as the editor draws them, for the preview and the hover
-      for (const r of plan.rivers) r.dense = MM.smoothPath(r.pts, doc.hexSize * 0.06);
+      for (const r of plan.rivers) r.dense = MM.riverPath(doc, r, doc.hexSize * 0.06);
       riverMemo = { rec: doc.lines, key, plan };
     }
     return riverMemo.plan;
@@ -1083,7 +1086,7 @@
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     if (p.replaced) {
       ctx.globalAlpha = 1; ctx.strokeStyle = 'rgba(200,40,30,.9)'; ctx.lineWidth = 3.5 / v.z; ctx.setLineDash([7 / v.z, 5 / v.z]);
-      for (const r of doc.rivers) { if (r.pts.length < 2) continue; ctx.beginPath(); MM.smoothPath(r.pts, S * 0.06).forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.stroke(); }
+      for (const r of doc.rivers) { if (r.pts.length < 2) continue; ctx.beginPath(); MM.riverPath(doc, r, S * 0.06).forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.stroke(); }
       ctx.setLineDash([]); ctx.globalAlpha = a;
     }
     for (const r of p.rivers) {
@@ -1243,6 +1246,8 @@
     }
     if (fits(doc.lines)) b.osm = { same: IL().riversPlan(doc, doc.lines, { mode: riverSet().mode, only: 'all', sizes: riverSizes(), freedom: riverFreedom(doc) }).same };
     if (isCamp() && doc.network && doc.network.nodes.length) b.network = true;
+    // a shore edited by hand is kept as it is (reading it again would replace the edits; the Shorelines card says so)
+    if (doc.coast && MM.CoastPanel && !MM.Coast.stale(doc) && !doc.coast.edited) b.coast = true;
     return b;
   }
   const tries = async (fn, signal, n = 3) => { for (let i = 1; ; i++) { try { return await fn(); } catch (e) { if (e.name === 'AbortError' || signal.aborted || i >= n) throw e; } } };
@@ -1250,9 +1255,9 @@
     if (extending) extending.ac.abort();
     const doc = api.doc(), S = doc.hexSize * 0.5;
     const grew = box[0] > S || box[1] > S || box[2] < doc.width - S || box[3] < doc.height - S;
-    if (!b || !grew || !(b.cover || b.elev || b.osm || b.network)) return;
+    if (!b || !grew || !(b.cover || b.elev || b.osm || b.network || b.coast)) return;
     const ac = new AbortController(), signal = ac.signal, job = (extending = { ac, text: '' });
-    const names = [b.cover && 'land cover', b.elev && 'heights', b.osm && 'rivers', b.network && 'settlements'].filter(Boolean);
+    const names = [b.cover && 'land cover', b.elev && 'heights', b.osm && 'rivers', b.coast && 'shores', b.network && 'settlements'].filter(Boolean);
     const list = (a) => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0];
     const say = (t) => { job.text = t; if (extending === job) { api.flash(t); build(); } };
     const tiles = {}, progress = (k) => (d, t) => { tiles[k] = [d, t]; let dd = 0, tt = 0; for (const v of Object.values(tiles)) { dd += v[0]; tt += v[1]; } job.text = `Fetching ${list(names)} for the new ground: ${dd} of ${tt} tiles…`; updateExtendStatus(); };
@@ -1260,11 +1265,12 @@
     const camp = isCamp(), keep = [box[0], box[1], box[2], box[3]];
     const outside = (key) => { const [x, y] = MM.Hex.center(...MM.Hex.parse(key), doc); return x < keep[0] || y < keep[1] || x > keep[2] || y > keep[3]; };
     try {
-      const [cover, elev, osm, places] = await Promise.all([
+      const [cover, elev, osm, places, coast] = await Promise.all([
         b.cover && tries(() => MM.Coverage.landCover(doc, { signal, onProgress: progress('cover') }), signal),
         b.elev && tries(() => MM.Sources.elevation(doc, Object.assign({ signal, onProgress: progress('elev') }, camp ? { perHex: 12, maxTiles: 120 } : {})), signal),
         b.osm && tries(() => MM.Osm.riversRoads(doc, { signal, kinds: layers.osm.kinds || autoKinds(), onProgress: progress('osm') }), signal),
         b.network && MM.NetworkPanel.places(doc),
+        b.coast && tries(() => MM.CoastPanel.extend(doc, { signal, onProgress: progress('coast') }), signal),
       ]);
       if (b.network && !places) throw new Error('the settlements could not be loaded');
       job.text = 'Reading the new ground into the map…'; updateExtendStatus();
@@ -1295,6 +1301,10 @@
         if (b.osm.same) IL().applyRivers(doc, IL().riversPlan(doc, doc.lines, Object.assign(o, { only: 'all' })), 'all');
         else IL().applyRivers(doc, IL().riversPlan(doc, doc.lines, Object.assign(o, { beyond: keep })), 'new');
         made.push('rivers');
+      }
+      if (coast) { // the whole shore again (it is cut at the map's edge); the hex rule only on the new ground
+        MM.CoastPanel.applyExtend(doc, coast, outside);
+        made.push('shores');
       }
       if (b.network) {
         job.text = 'Generating the network over the new area…'; updateExtendStatus();

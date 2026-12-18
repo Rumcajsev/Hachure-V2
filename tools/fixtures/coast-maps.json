@@ -1,0 +1,6 @@
+[
+  { "name": "hel", "lat": 54.70, "lon": 18.62, "mph": 1000, "cols": 36, "rows": 34, "note": "the whole Hel Peninsula and the Bay of Puck at 1 km a hex" },
+  { "name": "hel-battle", "lat": 54.725, "lon": 18.60, "mph": 300, "cols": 30, "rows": 24, "note": "the narrow neck of the peninsula at Kuźnica and Jastarnia at 300 m a hex" },
+  { "name": "venice", "lat": 45.40, "lon": 12.33, "mph": 600, "cols": 32, "rows": 30, "note": "the Venetian Lagoon: lidi, inlets and many islands" },
+  { "name": "oresund", "lat": 56.03, "lon": 12.65, "mph": 800, "cols": 30, "rows": 28, "note": "the Øresund between Helsingør and Helsingborg" }
+]

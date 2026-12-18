@@ -184,6 +184,13 @@
     return out;
   };
 
+  // Imported waterways carry a type until they become editable river objects.
+  MM.riverPath = function (doc, river, step) {
+    const canal = river.canal || river.type === 'canal';
+    if (canal) return MM.densify(river.pts, step);
+    return MM.smoothPath(river.pts, step);
+  };
+
   MM.cumLen = function (pts) {
     const c = [0];
     for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
@@ -213,6 +220,24 @@
     const L = cum[i + 1] - cum[i] || 1e-9, u = (target - cum[i]) / L;
     const a = pts[i], b = pts[i + 1];
     return { x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, ang: Math.atan2(b[1] - a[1], b[0] - a[0]) };
+  };
+
+  // walk a polyline at regular arc-length intervals (starting at spacing / 2), invoking fn(x, y, nx, ny, s)
+  MM.walkAlong = function (pts, spacing, fn) {
+    if (!pts || pts.length < 2 || !(spacing > 0)) return;
+    let next = spacing * 0.5, acc = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const ax = pts[i - 1][0], ay = pts[i - 1][1], dx = pts[i][0] - ax, dy = pts[i][1] - ay;
+      const seg = Math.hypot(dx, dy);
+      if (seg < 1e-6) continue;
+      const nx = -dy / seg, ny = dx / seg;
+      while (next <= acc + seg) {
+        const u = (next - acc) / seg;
+        fn(ax + dx * u, ay + dy * u, nx, ny, next);
+        next += spacing;
+      }
+      acc += seg;
+    }
   };
 
   MM.segIntersect = function (a, b, c, d) {

@@ -4,10 +4,15 @@
    MM.GeoPicker.open(doc, onPick(lat, lon, metresPerHex), start). Base map tiles come from MM.GeoPanel.tile.
    start (optional): { lat, lon, mph } to open at, for a map not placed yet. On a campaign map (js/campaign.js) the
    hexes are hidden, so the frame tells how many km the map covers instead. */
-(function () {
+// The editor dialog and the wizard share navigation, but keep independent views.
+(function (createPicker) {
+  window.MM.GeoPicker = createPicker(false);
+  window.MM.NewMapPicker = createPicker(true);
+})(function (embedded) {
   const MM = window.MM;
   const Geo = MM.Geo, M = Geo.merc, SQ3 = Math.sqrt(3);
-  const $ = (s) => document.querySelector(s);
+  const $ = (s) => document.querySelector(embedded ? s.replace('#geoPick', '#new') : s);
+  const visible = () => $('#geoPickDialog').open && (!embedded || (!$('#newLocation').hidden && !$('#newSettings').hidden));
   const EARTH = 2 * Math.PI * 6378137; // Web Mercator circumference
 
   let doc = null, onPick = null;
@@ -40,7 +45,7 @@
     cw = r.width; ch = r.height;
     cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
     const a = doc.width / doc.height;
-    fw = Math.min(cw * 0.62, ch * 0.62 * a); fh = fw / a;
+    fw = embedded ? Math.min(cw * 0.74, ch * 0.78 * a) : Math.min(cw * 0.62, ch * 0.62 * a); fh = fw / a;
   }
 
   /* ---------- drawing ---------- */
@@ -48,7 +53,7 @@
   function redraw() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); } }
   function draw() {
     const cv = $('#geoPickCanvas');
-    if (!doc || !cv.isConnected || !$('#geoPickDialog').open) return;
+    if (!doc || !cv.isConnected || !visible()) return;
     const c = cv.getContext('2d'), z = zoom();
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.fillStyle = '#d9d4c7'; c.fillRect(0, 0, cw, ch);
@@ -82,8 +87,10 @@
     c.fillStyle = 'rgba(21,20,19,.42)';
     c.beginPath(); c.rect(0, 0, cw, ch); c.rect(fx, fy, fw, fh); c.fill('evenodd');
     // the hex grid inside the frame (skipped when the hexes would be smaller than a few pixels)
-    const k = fw / doc.width, list = MM.Hex.cover(doc, 0);
-    if (doc.hexSize * k > 3 && list.length < 6000) {
+    const k = fw / doc.width;
+    const showGrid = !embedded || (!campaign() && $('#newShow').checked);
+    const list = showGrid && doc.hexSize * k > 3 ? MM.Hex.cover(doc, 0) : [];
+    if (list.length && list.length < 6000) {
       c.save();
       c.beginPath(); c.rect(fx, fy, fw, fh); c.clip();
       c.beginPath();
@@ -117,8 +124,9 @@
   function info() {
     const [gw, gh] = [groundW(), groundW() * (doc.height / doc.width)];
     const r = doc.hexSize, cols = doc.orient === 'flat' ? doc.width / (1.5 * r) : doc.width / (SQ3 * r), rows = doc.orient === 'flat' ? doc.height / (SQ3 * r) : doc.height / (1.5 * r);
-    $('#geoPickInfo').textContent = campaign() ? `The map covers ${fmtM(gw)} × ${fmtM(gh)} · centre ${Geo.fmtLatLon(st.lat, st.lon, 4)}`
+    if (!embedded) $('#geoPickInfo').textContent = campaign() ? `The map covers ${fmtM(gw)} × ${fmtM(gh)} · centre ${Geo.fmtLatLon(st.lat, st.lon, 4)}`
       : `1 hex = ${fmtM(st.mph)} across · the map covers ${fmtM(gw)} × ${fmtM(gh)} (about ${Math.round(cols)} × ${Math.round(rows)} hexes) · centre ${Geo.fmtLatLon(st.lat, st.lon, 4)}`;
+    if (embedded) $('#newInfo').textContent = fmtM(gw) + ' × ' + fmtM(gh) + ' · ' + Geo.fmtLatLon(st.lat, st.lon, 4);
     $('#geoPickMph').parentElement.style.display = campaign() ? 'none' : ''; // a campaign map's scale is its width, set by zooming
     const inp = $('#geoPickMph');
     if (document.activeElement !== inp) inp.value = +st.mph.toFixed(1);
@@ -156,11 +164,14 @@
   // search box: coordinates jump straight there, anything else asks Nominatim (one request per Find)
   async function find() {
     const text = $('#geoPickQ').value.trim(), box = $('#geoPickResults');
+    const id = ++searchId;
+    box.replaceChildren();
     if (!text) return;
     const ll = Geo.parseCoords(text);
     if (ll) { jump(ll[0], ll[1]); return; }
     box.textContent = 'Searching…';
-    try { results = await MM.Sources.searchPlace(text); } catch (e) { box.textContent = 'Search failed: ' + e.message; return; }
+    try { results = await MM.Sources.searchPlace(text); } catch (e) { if (id === searchId) box.textContent = 'Search failed: ' + e.message; return; }
+    if (id !== searchId) return;
     box.innerHTML = '';
     if (!results.length) box.textContent = 'Nothing found.';
     for (const p of results) {
@@ -172,12 +183,13 @@
   }
   function jump(lat, lon) {
     st.lat = Math.max(-80, Math.min(80, lat)); st.lon = lon;
+    if (embedded) origin = { lat: st.lat, lon: st.lon };
     if (st.mph > 5000 && !campaign()) st.mph = 450; // from a world view, land at a battle-map scale
     else if (campaign() && groundW() > 400000) st.mph *= 100000 / groundW(); // a campaign map lands 100 km across
     redraw();
   }
 
-  let wired = false;
+  let wired = false, origin, searchId = 0;
   function wire() {
     if (wired) return;
     wired = true;
@@ -189,10 +201,22 @@
     cv.addEventListener('wheel', onWheel, { passive: false });
     $('#geoPickFind').onclick = find;
     $('#geoPickQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); find(); } });
-    $('#geoPickMph').addEventListener('change', (e) => { const v = +e.target.value; if (v > 0) { st.mph = clampMph(v); redraw(); } });
-    $('#geoPickCancel').onclick = () => $('#geoPickDialog').close();
-    $('#geoPickUse').onclick = () => { $('#geoPickDialog').close(); onPick(st.lat, st.lon, st.mph); };
-    window.addEventListener('resize', () => { if ($('#geoPickDialog').open) { layout(); redraw(); } });
+    $('#geoPickMph').addEventListener('change', e => {
+      if (+e.target.value > 0) st.mph = clampMph(+e.target.value);
+      e.target.value = st.mph;
+      redraw();
+    });
+    if (embedded) {
+      $('#newShow').onchange = redraw;
+      $('#newPlus').onclick = () => { st.mph = clampMph(round3(st.mph / 1.5)); redraw(); };
+      $('#newMinus').onclick = () => { st.mph = clampMph(round3(st.mph * 1.5)); redraw(); };
+      $('#newReset').onclick = () => { Object.assign(st, origin); redraw(); };
+      new ResizeObserver(() => { if (visible()) { layout(); redraw(); } }).observe(cv);
+    } else {
+      $('#geoPickCancel').onclick = () => $('#geoPickDialog').close();
+      $('#geoPickUse').onclick = () => { $('#geoPickDialog').close(); onPick(st.lat, st.lon, st.mph); };
+    }
+    window.addEventListener('resize', () => { if (visible()) { layout(); redraw(); } });
     MM.GeoPanel.onTile(redraw);
   }
 
@@ -200,7 +224,11 @@
     doc = d; onPick = cb;
     wire();
     $('#geoPickResults').innerHTML = '';
-    $('#geoPickDialog').showModal();
+    searchId++;
+    if (embedded) {
+      $('#newQ').value = '';
+      origin = { lat: start.lat, lon: start.lon };
+    } else $('#geoPickDialog').showModal();
     layout();
     if (Geo.valid(doc.geo)) {
       [st.lat, st.lon] = Geo.centre(doc);
@@ -214,5 +242,5 @@
     draw();
   }
 
-  MM.GeoPicker = { open };
-})();
+  return { open, position: () => ({ ...st }), update(d) { doc = d; layout(); redraw(); } };
+});

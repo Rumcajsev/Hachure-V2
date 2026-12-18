@@ -167,9 +167,13 @@
 
   MM.makeTown = function (doc, x, y, name, extra = {}) {
     const st = doc.style, S = doc.hexSize, vertical = st.labelRot === 90;
+    const tier = extra.tier && MM.SETTLEMENT_TIERS[extra.tier] ? extra.tier : MM.settlementTier(extra);
+    const def = MM.SETTLEMENT_TIERS[tier];
+    const dy = tier === 'city' ? S * 0.95 : tier === 'town' ? S * 0.65 : S * 0.46;
     return Object.assign({
-      id: MM.uid(), x, y, name, seed: Math.floor(Math.random() * 1e9), count: 5, spread: 1, color: 'red', walled: false,
-      labelDx: vertical ? -S * 0.5 : 0, labelDy: vertical ? 0 : S * 0.46,
+      id: MM.uid(), x, y, name, tier, seed: Math.floor(Math.random() * 1e9),
+      layout: def.layout, count: def.count, spread: def.spread, walls: 'none', ground: 'none', rampart: 'earth',
+      labelDx: vertical ? -S * 0.5 : 0, labelDy: vertical ? 0 : dy,
     }, extra);
   };
 })();

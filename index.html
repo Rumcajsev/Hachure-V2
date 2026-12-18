@@ -6,84 +6,282 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=Oswald:wght@400;500;600;700&family=Alegreya:ital,wght@0,400;0,500;0,700;1,400&family=Alegreya+SC:wght@500;700&family=IM+Fell+English+SC&family=Patrick+Hand+SC&family=Architects+Daughter&display=swap" rel="stylesheet">
+<link id="webFonts" href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,500;1,600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=PT+Sans+Narrow:wght@400;700&family=Zilla+Slab:wght@500;600;700&family=Oswald:wght@400;500;600;700&family=Alegreya:ital,wght@0,400;0,500;0,700;1,400&family=Alegreya+SC:wght@500;700&family=IM+Fell+English+SC&family=Patrick+Hand+SC&family=Architects+Daughter&display=swap" rel="stylesheet" media="print" onload="this.media='all';this.dataset.loaded='1'" onerror="this.dataset.loaded='error'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,500;1,600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=PT+Sans+Narrow:wght@400;700&family=Zilla+Slab:wght@500;600;700&family=Oswald:wght@400;500;600;700&family=Alegreya:ital,wght@0,400;0,500;0,700;1,400&family=Alegreya+SC:wght@500;700&family=IM+Fell+English+SC&family=Patrick+Hand+SC&family=Architects+Daughter&display=swap" rel="stylesheet"></noscript>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-<div id="app">
+<section id="home" aria-labelledby="homeTitle" inert>
+  <div class="homeMenu">
+    <header>
+      <svg viewBox="0 0 56 48" width="56" height="48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M2 40 22 6l11 19 6-10 15 25zM10 40l16-27M18 40l12-20M26 40l7-12M34 40l10-17M42 40l6-10"/>
+      </svg>
+      <h1 id="homeTitle">Hachure</h1>
+    </header>
+    <nav aria-label="Projects">
+      <button id="homeContinue" class="primary" hidden>Continue editing</button>
+      <button id="homeNew" class="primary">New map</button>
+      <button id="homeOpen">Open project</button>
+      <button id="homeBrowse" hidden>Browse examples</button>
+    </nav>
+    <p id="homeWarning" role="alert" hidden></p>
+  </div>
+  <section class="homeGallery" aria-label="Map preview">
+    <div id="homeArt"></div>
+    <div class="homeCaption">
+      <div aria-live="polite">
+        <div id="homeType"></div>
+        <h2 id="homeName"></h2>
+      </div>
+      <div id="homeExamples">
+        <button id="homeExample" class="primary">Open example</button>
+        <button id="homePrev" aria-label="Previous example">←</button>
+        <span id="homeIndex"></span>
+        <button id="homeNext" aria-label="Next example">→</button>
+      </div>
+    </div>
+  </section>
+  <section class="homeNews">
+    <h2>What’s new</h2>
+    <ul>
+      <li>Preview your current map before you resume editing.</li>
+      <li>Explore editable Staff and Operational maps.</li>
+      <li>Recover the previous draft from the editor menu.</li>
+    </ul>
+  </section>
+</section>
+<script>
+(function () {
+  try {
+    var raw = localStorage.getItem('hexmap-atelier-home-instant');
+    if (!raw) return;
+    var p = JSON.parse(raw);
+    if (!p || typeof p.img !== 'string' || !p.img.startsWith('data:image/')) return;
+    var img = document.createElement('img');
+    img.src = p.img;
+    img.alt = '';
+    img.decoding = 'sync';
+    img.dataset.instant = '1';
+    document.getElementById('homeArt').appendChild(img);
+    if (p.name) document.getElementById('homeName').textContent = p.name;
+    if (p.type) document.getElementById('homeType').textContent = p.type;
+    if (p.index) document.getElementById('homeIndex').textContent = p.index;
+    if (p.hasMap) {
+      document.getElementById('homeContinue').hidden = false;
+      document.getElementById('homeBrowse').hidden = false;
+      document.getElementById('homeNew').classList.remove('primary');
+      document.getElementById('homeExamples').hidden = true;
+    }
+    window.__homeInstant = { slot: p.slot, sig: p.sig, el: img };
+  } catch (e) {}
+})();
+</script>
+<div id="app" inert>
   <main id="viewport">
     <canvas id="view"></canvas>
-    <div id="hint"></div>
     <div id="busy" hidden>Rendering…</div>
-    <div id="viewctl" class="float">
-      <span id="renderInfo"></span>
-      <span id="hexInfo" title="Hex under the pointer: column, row, terrain and level"></span>
-      <select id="previewQ" title="Preview quality (export is always full quality)">
-        <option value="0.35">Draft</option>
-        <option value="0.5" selected>Normal</option>
-        <option value="0.75">Fine</option>
-        <option value="1">Full</option>
-      </select>
-      <button id="btnFit" class="icon" title="Fit map to window (F)" aria-label="Fit map"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
-    </div>
   </main>
+  <div id="viewFooter">
+    <div id="hint" role="status"></div>
+    <span id="renderInfo"></span>
+    <span id="hexInfo" title="Hex under the pointer: column, row, terrain and level"></span>
+  </div>
 
   <div id="leftbar">
     <div id="brandbar" class="float">
-      <div class="brand">Hex Map Atelier</div>
-      <button id="btnMenu" class="icon" title="File, undo and shortcuts" aria-label="Menu" aria-haspopup="menu"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></button>
+      <button id="btnMenu" class="icon" title="Project menu and shortcuts" aria-label="Menu" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <div class="brand">Hachure</div>
+      <button id="saveState" data-state="ready" popovertarget="saveDetails" title="Autosave ready" aria-label="Autosave ready">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path class="tick" d="m8 12 3 3 5-6"/>
+          <path class="warning" d="M12 7v6m0 3v.2"/>
+        </svg>
+        <span aria-hidden="true"></span>
+      </button>
+      <span id="draftStatus" role="status"></span>
+      <div id="saveDetails" class="float" popover>
+        <div id="saveInfo">Changes save automatically in this browser.</div>
+        <div id="draftWarning" role="alert" hidden>
+          <p id="draftMessage"></p>
+          <button id="downloadOriginal">Download original draft</button>
+          <button id="resumeDraft">Replace unreadable draft…</button>
+        </div>
+        <button id="downloadDraft">Save project (.json)</button>
+      </div>
       <input type="file" id="fileInput" accept=".json,application/json" hidden>
       <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp" hidden>
     </div>
-    <nav id="tools" class="float"></nav>
+    <nav id="tools" class="float" aria-label="Map tools"></nav>
   </div>
   <div id="helpPop" hidden></div>
 
-  <aside id="panel" class="float">
-    <div id="tabs" role="tablist">
-      <button role="tab" data-tab="edit">Edit</button>
-      <button role="tab" data-tab="map">Map</button>
-      <button role="tab" data-tab="world">World</button>
-      <button role="tab" data-tab="style">Style</button>
-    </div>
-    <div class="tab" id="tab-edit" role="tabpanel">
-      <section id="selection"></section>
-      <section id="toolOptions"></section>
-      <section id="toolWorld" class="worldCards" hidden></section>
-      <p id="editEmpty" class="help">Click something on the map to edit it, or pick a tool on the left.</p>
-    </div>
-    <div class="tab" id="tab-map" role="tabpanel">
-      <section><h3>Paper &amp; grid</h3><div id="mapForm"></div></section>
-      <section id="traceSection"><h3>Trace image</h3><div id="traceForm"></div></section>
-    </div>
-    <div class="tab" id="tab-world" role="tabpanel">
-      <div id="geoForm" class="worldCards"></div>
-    </div>
-    <div class="tab" id="tab-style" role="tabpanel">
-      <div id="styleForm"></div>
-    </div>
-    <div id="panelFoot">
-      <div id="areaProgress" hidden>Making areas… <button id="cancelAreas">Cancel</button></div>
-      <div id="draftStatus" role="status"></div>
-      <div id="draftWarning" role="alert" hidden>
-        <p id="draftMessage"></p>
-        <button id="downloadDraft">Save map file</button>
-        <button id="downloadOriginal">Download original draft</button>
-        <button id="resumeDraft">Replace unreadable draft…</button>
+  <div id="viewActions">
+    <button id="btnPanel" class="float" aria-controls="panel" aria-expanded="true" aria-label="Inspector">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+
+    </button>
+    <button id="btnExport" class="primary" title="Export the sheet as a print-ready PNG or PDF">Export…</button>
+  </div>
+  <div id="inspectorStack">
+    <aside id="panel" class="float">
+      <div id="tabs" role="tablist" aria-label="Inspector">
+        <button role="tab" id="tab-button-edit" aria-controls="tab-edit" data-tab="edit">Edit</button>
+        <button role="tab" id="tab-button-map" aria-controls="tab-map" data-tab="map">Map</button>
+        <button role="tab" id="tab-button-world" aria-controls="tab-world" data-tab="world">World</button>
+        <button role="tab" id="tab-button-style" aria-controls="tab-style" data-tab="style">Style</button>
       </div>
-      <button id="btnExport" class="primary" title="Export the sheet as a print-ready PNG or PDF">Export…</button>
+      <div class="tab" id="tab-edit" role="tabpanel" aria-labelledby="tab-button-edit">
+        <section id="selection"></section>
+        <section id="toolOptions"></section>
+        <section id="toolWorld" class="worldCards" hidden></section>
+        <p id="editEmpty" class="help">Click something on the map to edit it, or pick a tool on the left.</p>
+      </div>
+      <div class="tab" id="tab-map" role="tabpanel" aria-labelledby="tab-button-map">
+        <section><h3>Paper &amp; grid</h3><div id="mapForm"></div></section>
+        <section id="traceSection"><h3>Trace image</h3><div id="traceForm"></div></section>
+      </div>
+      <div class="tab" id="tab-world" role="tabpanel" aria-labelledby="tab-button-world">
+        <div id="geoForm" class="worldCards"></div>
+      </div>
+      <div class="tab" id="tab-style" role="tabpanel" aria-labelledby="tab-button-style">
+        <div id="styleForm"></div>
+      </div>
+      <div id="panelFoot">
+        <div id="areaProgress" hidden>Making areas… <button id="cancelAreas">Cancel</button></div>
+      </div>
+    </aside>
+  </div>
+  <div id="viewctl" class="float" role="group" aria-label="History, zoom and preview quality">
+    <div id="historyControls">
+      <button id="btnUndo" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 24 24"><path d="M8 4 3 9l5 5M3 9h12a5.5 5.5 0 0 1 0 11h-4"/></svg></button>
+      <button id="btnRedo" class="icon" title="Redo (Ctrl+Y)" aria-label="Redo" disabled><svg viewBox="0 0 24 24"><path d="m16 4 5 5-5 5M21 9H9a5.5 5.5 0 0 0 0 11h4"/></svg></button>
     </div>
-  </aside>
+    <div id="zoomControls">
+      <button id="zoomOut" class="icon" title="Zoom out" aria-label="Zoom out">−</button>
+      <span id="zoomLevel"></span>
+      <button id="zoomIn" class="icon" title="Zoom in" aria-label="Zoom in">+</button>
+      <button id="btnFit" class="icon" title="Fit map to window (F)" aria-label="Fit map"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+      <button id="btnActual" class="icon" title="Preview print size · Click again to adjust" aria-label="Preview print size" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.25"/></svg></button>
+      <button id="btnProduction" class="icon" title="Production preview: the sheet as it exports, without editing guides (P)" aria-label="Production preview" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></button>
+    </div>
+    <label for="previewQ">Preview quality</label>
+    <select id="previewQ" title="Preview quality (export is always full quality)">
+      <option value="0.35">Draft</option>
+      <option value="0.5" selected>Normal</option>
+      <option value="0.75">Fine</option>
+      <option value="1">Full</option>
+    </select>
+  </div>
 </div>
 
-<dialog id="newDialog">
-  <h2>New map</h2>
+<dialog id="scaleDialog" aria-labelledby="scaleTitle">
+  <form>
+    <h2 id="scaleTitle">Print size on this screen</h2>
+    <label>Scale
+      <select id="scaleMethod" autofocus>
+        <option value="auto">Automatic estimate</option>
+        <option value="diagonal">Screen diagonal</option>
+        <option value="manual">Manual adjustment</option>
+      </select>
+    </label>
+    <p id="scaleAuto">Estimate print size using 96 pixels per inch. For a closer match, enter your screen diagonal or adjust the line with a ruler.</p>
+    <div id="scaleScreen" hidden>
+      <p>Enter the diagonal of the full display, measured corner to corner. Use 100% browser zoom for the best estimate.</p>
+      <label>Screen diagonal <input id="scaleDiagonal" type="number" step="any" min="1" max="200" placeholder="27" required> inches</label>
+    </div>
+    <div id="scaleManual" hidden>
+      <p>Adjust the line until the distance between its marks matches the length below on a physical ruler.</p>
+      <label><input id="scaleSlider" type="range" min="25" max="250" step="0.1" aria-label="Adjust print scale">
+        <input id="scalePercent" type="number" min="11" max="1058" step="any" required aria-label="Percentage of automatic estimate"> %
+      </label>
+    </div>
+    <div id="scaleSample">
+      <div id="scaleLine" aria-hidden="true"></div>
+      <output id="scaleCaption"></output>
+    </div>
+    <p class="help">Saved for this screen and zoom level. Check the scale again if you change displays.</p>
+    <div class="btnrow end">
+      <button type="button" id="scaleCancel">Cancel</button>
+      <button class="primary" type="submit">Apply scale</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="traceSaveDialog" aria-labelledby="traceSaveTitle" aria-describedby="traceSaveInfo traceSaveHelp">
+  <form method="dialog">
+    <h2 id="traceSaveTitle">Include the trace image?</h2>
+    <p id="traceSaveInfo"></p>
+    <p id="traceSaveHelp">Saving without the image keeps its placement. You’ll need the original image in another browser or if you clear browser storage.</p>
+    <div class="btnrow end">
+      <button id="traceSaveCancel" value="cancel" autofocus>Cancel</button>
+      <button id="traceSaveWithout" value="without">Save without image</button>
+      <button id="traceSaveInclude" class="primary" value="include">Include image</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="replaceDialog" aria-labelledby="replaceTitle" aria-describedby="replaceMessage">
+  <form method="dialog">
+    <h2 id="replaceTitle">Replace current map?</h2>
+    <p id="replaceMessage"></p>
+    <div class="btnrow end">
+      <button id="replaceCancel" value="cancel" autofocus>Cancel</button>
+      <button id="replaceSave" type="button">Save project (.json)</button>
+      <button id="replaceGo" class="primary" value="replace">Replace map</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="newDialog" aria-labelledby="newTitle">
+  <header><strong>Hachure</strong><ol id="newSteps"></ol><button id="newClose" aria-label="Close new map">×</button></header>
+  <div id="newPath"></div>
+  <h2 id="newTitle"></h2>
   <div id="newForm"></div>
-  <div class="btnrow end">
-    <button type="button" id="newCancel">Cancel</button>
-    <button type="button" id="newCreate" class="primary">Create map</button>
+  <div id="newSettings" hidden>
+    <div id="newLocation" hidden>
+      <div class="geoPickBar">
+        <input id="newQ" aria-label="Place or coordinates" placeholder="Search for a place or enter coordinates">
+        <button id="newFind">Find</button>
+        <label id="newGridLabel"><input id="newShow" type="checkbox" checked> Show hexes</label>
+      </div>
+      <div class="geoResults" id="newResults"></div>
+      <div class="newMapFrame">
+        <canvas id="newCanvas" aria-label="Drag to position the map, scroll to zoom"></canvas>
+        <div><button id="newPlus" aria-label="Zoom in">+</button><button id="newMinus" aria-label="Zoom out">−</button><button id="newReset" aria-label="Recenter">⌖</button></div>
+      </div>
+      <p class="help">Drag to position the map inside the frame. <span id="newInfo"></span></p>
+    </div>
+    <div id="newLayout">
+      <div id="newFields">
+        <label>Paper size<select id="newPaper"></select></label>
+        <label>Orientation<select id="newOrientation"><option>Landscape</option><option>Portrait</option></select></label>
+        <label>Width (mm)<input type="number" id="newWidth" min="20"></label>
+        <label>Height (mm)<input type="number" id="newHeight" min="20"></label>
+        <label>Hex size (mm)<input type="number" min="3" step="0.5" id="newHex"></label>
+        <label>Metres per hex<input type="number" min="5" max="200000" id="newMph"></label>
+        <label>Margin (mm)<input id="newMargin" type="number" min="0"></label>
+        <div class="newColour">Margin colour<div id="newColour" role="group" aria-label="Margin colour"></div></div>
+        <label>Hex orientation<select id="newGrid"><option value="pointy">Pointy top</option><option value="flat">Flat top</option></select></label>
+        <label>Terrain detail (mm)<input type="number" id="newArea" value="4" min="1.5" max="20" step="0.5"></label>
+        <label>Terrain detail (m)<input type="number" id="newTerrain" value="1000" min="50" max="5000"></label>
+        <label>Trace image<input type="file" id="newImage" accept="image/png,image/jpeg,image/webp"></label>
+      </div>
+      <section id="newPreview"><h3>Map preview</h3><div id="newArt"></div><p id="newStats"></p><button id="newRoll">Regenerate</button></section>
+    </div>
+    <div id="newLayers">
+      <b>Import layers</b>
+      <label><input type="checkbox" value="elevation" checked> Elevation</label>
+      <label><input type="checkbox" value="cover" checked> Land cover</label>
+      <label><input type="checkbox" value="rivers" checked> Rivers</label>
+      <label><input type="checkbox" value="roads"> Roads</label>
+      <label title="The real sea and ocean coast from OpenStreetMap"><input type="checkbox" value="coast" checked> Shorelines</label>
+      <div id="newCoast"><span>Shorelines</span></div>
+    </div>
   </div>
-  <p class="help">Your art style and colours are kept. You can undo this.</p>
+  <p id="newStatus" role="status"></p>
+  <footer><button id="newCancel">Cancel</button><button id="newCreate" class="primary">Next →</button></footer>
 </dialog>
 
 <dialog id="extendDialog">
@@ -99,7 +297,7 @@
 <dialog id="geoPickDialog">
   <h2>Pick the area</h2>
   <div class="geoPickBar">
-    <input type="text" id="geoPickQ" placeholder="Place, or coordinates like 50.67375, 4.4126">
+    <input type="text" id="geoPickQ" aria-label="Place or coordinates" placeholder="Place, or coordinates like 50.67375, 4.4126">
     <button type="button" id="geoPickFind">Find</button>
   </div>
   <div class="geoResults" id="geoPickResults"></div>
@@ -114,14 +312,20 @@
   <p class="help">Drag to move the world under the frame, scroll to zoom. The zoom sets how much ground the map covers. You can undo this.</p>
 </dialog>
 
-<dialog id="exportDialog">
-  <h2>Export</h2>
-  <div class="row"><span>Format</span><div class="ctl"><select id="exportFormat">
-    <option value="pdf">PDF · page sized to the sheet</option>
-    <option value="png">PNG · image with DPI</option>
-  </select></div></div>
-  <div class="row"><span>Resolution</span><div class="ctl"><select id="exportScale"></select></div></div>
-  <p class="help" id="exportInfo"></p>
+<dialog id="exportDialog" aria-labelledby="exportTitle">
+  <h2 id="exportTitle">Export</h2>
+  <div class="row">
+    <span id="formatLabel">Format</span>
+    <div id="exportFormat" class="segments" role="radiogroup" aria-labelledby="formatLabel">
+      <label><input type="radio" name="format" value="pdf" checked><span>PDF</span></label>
+      <label><input type="radio" name="format" value="png"><span>PNG</span></label>
+    </div>
+  </div>
+  <div class="row">
+    <span id="dpiLabel">Resolution (DPI)</span>
+    <div id="exportScale" class="segments" role="radiogroup" aria-labelledby="dpiLabel"></div>
+  </div>
+  <p class="help" id="exportInfo" role="status"></p>
   <div class="btnrow end">
     <button type="button" id="exportCancel">Cancel</button>
     <button type="button" id="exportGo" class="primary">Export</button>
@@ -140,23 +344,34 @@
 <script src="js/places.js"></script>
 <script src="js/import.js"></script>
 <script src="js/import-lines.js"></script>
+<script src="js/coast.js"></script>
 <script src="js/campaign.js"></script>
 <script src="js/areas.js"></script>
+<script src="js/area-terrain.js"></script>
 <script src="js/area-job.js"></script>
+<script src="js/annotations.js"></script>
 <script src="js/render.js"></script>
-<script src="js/render-ink.js"></script>
-<script src="js/render-topo.js"></script>
+<script src="js/render-kit.js"></script>
+<script src="js/imperial-engrave.js"></script>
+<script src="js/imperial-woods.js"></script>
+<script src="js/render-imperial.js"></script>
 <script src="js/render-staff.js"></script>
+<script src="js/forest-mask.js"></script>
 <script src="js/render-operational.js"></script>
+<script src="js/layout.js"></script>
 <script src="js/trace.js"></script>
 <script src="js/generator.js"></script>
 <script src="js/geo-panel.js"></script>
 <script src="js/network-panel.js"></script>
+<script src="js/coast-panel.js"></script>
 <script src="js/geo-picker.js"></script>
 <script src="js/files.js"></script>
 <script src="js/history.js"></script>
 <script src="js/drafts.js"></script>
+<script src="js/previews.js"></script>
 <script src="js/export.js"></script>
+<script src="js/colours.js"></script>
+<script src="js/new-map.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

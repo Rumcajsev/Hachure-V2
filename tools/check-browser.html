@@ -5,7 +5,7 @@
 <iframe title="Test editor" width="1000" height="700"></iframe>
 <script>
 const frame = document.querySelector('iframe');
-const log = msg => document.querySelector('pre').textContent += msg + '\n';
+const log = msg => { document.querySelector('pre').textContent += msg + '\n'; console.log(msg); };
 const check = (ok, name) => { if (!ok) throw Error(name); log('PASS ' + name); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test) {
@@ -22,20 +22,52 @@ async function run() {
   const w = frame.contentWindow;
   const $ = sel => w.document.querySelector(sel);
   const app = () => w.MMapp;
-  const button = name => [...w.document.querySelectorAll('button')].find(b => b.textContent.startsWith(name)).click();
+  const button = name => [...w.document.querySelectorAll('button')].find(b => !b.closest('#home') && b.textContent.startsWith(name)).click();
   const key = (k, target = w.document.body) => target.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true, cancelable: true }));
   const alerts = [], downloads = [], errors = [];
+  async function replaceMap() {
+    const current = app().doc;
+    await until(() => $('#replaceDialog').open);
+    $('#replaceGo').click();
+    await until(() => app().doc !== current);
+  }
   const savedDraft = () => until(() => $('#draftStatus').textContent === 'Saved in this browser');
-  async function load() {
+  async function load(stayHome = false) {
     if (app() && $('#draftStatus').textContent === 'Saving…') await savedDraft();
+    if (app()?.previews) await app().previews.flush();
     await new Promise(resolve => { frame.onload = resolve; frame.src = '../index.html'; });
     await until(() => app());
     w.alert = msg => alerts.push(msg);
     w.addEventListener('error', e => errors.push(e.message));
     w.HTMLAnchorElement.prototype.click = function () { downloads.push(this.href); };
+    await until(() => $('#homeArt canvas, #homeArt img'));
+    check(!$('#home').hidden && $('#app').inert, 'Starts on Home with editor inactive');
+    if (stayHome) return;
+    check(!$('#homeContinue').hidden && $('#homeExamples').hidden, 'Draft preview with Continue editing');
+    $('#homeContinue').click();
     await until(() => app().S.rendered);
   }
-  await load();
+  await load(true);
+  check($('#homeContinue').hidden && $('#homeName').textContent === 'Rivoli', 'Fresh start shows examples');
+  await app().previews.flush();
+  await load(true);
+  await until(() => $('#homeArt img')?.complete && $('#homeArt img').naturalWidth > 0);
+  check(!!$('#homeArt img') && !$('#homeArt canvas'), 'Reloading Home shows the cached example preview immediately');
+  const homeBox = selector => $(selector).getBoundingClientRect();
+  check(homeBox('.homeGallery').left === w.innerWidth / 2, 'Desktop preview fills the right half');
+  frame.width = 360;
+  await until(() => w.innerWidth === 360);
+  check(homeBox('.homeGallery').top >= homeBox('.homeMenu').bottom &&
+    homeBox('.homeNews').top >= homeBox('.homeGallery').bottom && $('#home').scrollWidth <= 360,
+    'Narrow Home stacks actions, map and news without sideways scrolling');
+  frame.width = 1000;
+  await until(() => w.innerWidth === 1000);
+  $('#homePrev').click();
+  check($('#homeName').textContent === 'Operational map', 'Previous wraps around');
+  $('#homeNext').click();
+  $('#homeNew').click();
+  $('#newCancel').click();
+  check(!$('#home').hidden && !$('#newDialog').open, 'Cancel new map stays on Home');
   const original = JSON.stringify(app().doc);
   const db = await new Promise((resolve, reject) => {
     const req = indexedDB.open(dbName);
@@ -49,9 +81,23 @@ async function run() {
     tx.onabort = () => reject(tx.error);
   });
   const active = () => fixture(store => store.get('active'));
+  check(!await active(), 'Previewing examples does not create a draft');
   localStorage.setItem(draftKey, original);
   localStorage.setItem(draftKey + '-previous', original);
-  await load();
+  await load(true);
+  const draftDoc = app().doc;
+  $('#homeBrowse').click();
+  $('#homeNext').click();
+  await until(() => $('#homeArt canvas, #homeArt img'));
+  $('#homeExample').click();
+  await until(() => $('#replaceDialog').open);
+  $('#replaceCancel').click();
+  await wait(50);
+  check(!$('#home').hidden && app().doc === draftDoc, 'Cancelling an example keeps the current map');
+  $('#homeBrowse').click();
+  $('#homeContinue').click();
+  await until(() => app().S.rendered);
+  check($('#home').hidden && !$('#app').inert && app().doc === draftDoc, 'Continue resumes the same draft');
   const imported = await active();
   check(imported.current === original && imported.previous === original && !localStorage.getItem(draftKey) &&
     !localStorage.getItem(draftKey + '-previous'), 'Legacy JSON and backup migrated to IndexedDB');
@@ -66,17 +112,153 @@ async function run() {
     for (let x = 20; x < canvas.width; x += 41) values.push(...g.getImageData(x, 100, 1, 1).data);
     return values.join(',');
   }
+  const pill = $('#saveState');
+  const menuLeft = $('#btnMenu').getBoundingClientRect().left;
+  const exportBox = $('#btnExport').getBoundingClientRect();
+  const brandBox = $('#brandbar').getBoundingClientRect();
+  check(exportBox.top === brandBox.top && exportBox.height === brandBox.height &&
+    exportBox.right === $('#panel').getBoundingClientRect().right, 'Export aligns with brand and inspector');
+  async function resizeEditor(width, height) {
+    frame.width = width;
+    frame.height = height;
+    await until(() => $('#view').width === Math.round(width * w.devicePixelRatio) &&
+      $('#view').height === Math.round(height * w.devicePixelRatio));
+  }
+  const rect = selector => $(selector).getBoundingClientRect();
+  const fittedSheet = () => {
+    const { x, y, z } = app().S.view, d = app().doc, m = d.paper.margin * w.MM.PXMM;
+    return (-x - m) * z >= rect('#tools').right && (-y - m) * z >= rect('#brandbar').bottom &&
+      (d.width + m - x) * z <= rect('#viewFooter').right && (d.height + m - y) * z <= rect('#viewFooter').top;
+  };
+  check(Math.abs(rect('#tools').top + rect('#tools').bottom - w.innerHeight) < 1 &&
+    rect('#panel').bottom < w.innerHeight - 50, 'Centered toolbar and content-sized inspector');
+  const fitZoom = app().S.view.z;
+  $('#zoomIn').click();
+  check(app().S.view.z > fitZoom && $('#zoomLevel').textContent === Math.round(app().S.view.z * 100) + '%', 'Zoom in updates the readout');
+  $('#zoomOut').click();
+  check(Math.abs(app().S.view.z - fitZoom) < 1e-6, 'Zoom out reverses zoom in');
+  $('#btnFit').click();
+  await resizeEditor(768, 600);
+  check($('#panel').hidden && fittedSheet() && rect('#hint').bottom < rect('#viewctl').top &&
+    $('#previewQ').labels[0].textContent === 'Preview quality', 'Compact layout separates hints and fits the sheet');
+  const bar = rect('#viewctl');
+  $('#btnPanel').click();
+  check(!$('#panel').hidden && rect('#viewctl').left === bar.left && rect('#viewctl').top === bar.top &&
+    Math.abs(bar.left + bar.right - w.innerWidth) < 1 && rect('#panel').bottom < bar.top && fittedSheet(),
+    'Opening the inspector refits the sheet and keeps the bottom bar centered');
+  $('#btnPanel').click();
+  $('#btnActual').click();
+  const scaleMatches = px => Math.abs(app().S.view.z * w.MM.PXMM - px) < 0.0001;
+  check(!$('#scaleDialog').open && scaleMatches(96 / 25.4) && $('#zoomLevel').textContent === '≈1:1',
+    'First eye click estimates print size immediately');
+  function chooseScale(mode) {
+    $('#scaleMethod').value = mode;
+    $('#scaleMethod').dispatchEvent(new w.Event('change'));
+  }
+  $('#btnActual').click();
+  chooseScale('diagonal');
+  $('#scaleDiagonal').value = '27';
+  $('#scaleDiagonal').dispatchEvent(new w.Event('input'));
+  $('#scaleDialog form').requestSubmit();
+  check(scaleMatches(Math.hypot(w.screen.width, w.screen.height) / (27 * 25.4)) &&
+    $('#zoomLevel').textContent === '≈1:1', 'Diagonal estimates size using the full screen');
+  $('#btnActual').click();
+  chooseScale('manual');
+  $('#scaleSlider').value = '110';
+  $('#scaleSlider').dispatchEvent(new w.Event('input'));
+  const lineWidth = rect('#scaleLine').width;
+  $('#scaleDialog form').requestSubmit();
+  const actualZoom = app().S.view.z;
+  check(scaleMatches(1.1 * 96 / 25.4) && Math.abs(actualZoom * 30 * w.MM.PXMM - lineWidth) < 0.02 &&
+    $('#zoomLevel').textContent === '1:1', 'Manual 30 mm line matches print zoom');
+  $('#btnFit').click();
+  check($('#btnActual').getAttribute('aria-pressed') === 'false' && fittedSheet(), 'Fit exits actual size');
+  $('#btnActual').click();
+  check(!$('#scaleDialog').open && app().S.view.z === actualZoom, 'Eye reuses the saved screen scale');
+  $('#btnFit').click();
+  $('#view').dispatchEvent(new w.WheelEvent('wheel', { clientX: 310, clientY: 300, deltaY: -120 }));
+  const zoomed = JSON.stringify(app().S.view);
+  await resizeEditor(820, 640);
+  check(JSON.stringify(app().S.view) === zoomed, 'Resize preserves manual zoom');
+  $('#btnFit').click();
+  $('#view').dispatchEvent(new w.MouseEvent('mousedown', { button: 1, clientX: 210, clientY: 180 }));
+  w.dispatchEvent(new w.MouseEvent('mousemove', { clientX: 280, clientY: 220 }));
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  const panned = JSON.stringify(app().S.view);
+  await resizeEditor(1000, 700);
+  check(!$('#panel').hidden && JSON.stringify(app().S.view) === panned, 'Resize preserves panning on return to desktop');
+  $('#btnFit').click();
+  check(fittedSheet(), 'Fit restores desktop framing');
+  pill.click();
+  check($('#saveDetails').matches(':popover-open'), 'Save options open beside the menu');
+  $('#downloadDraft').click();
+  check((await (await fetch(downloads.pop())).json()).fileType === 'map', 'Save indicator downloads project JSON');
+  pill.click();
   const watercolour = pixels();
-  $('[data-tab=style]').click();
-  button('Ink plan');
+  const currentTab = () => $('#tabs [aria-selected=true]');
+  const tabKey = key => w.document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true,
+  }));
+  check(currentTab()?.dataset.tab === 'edit' && $('#tools [aria-pressed=true]')?.dataset.tool === 'select',
+    'Initial tab and tool expose selected and pressed states');
+  currentTab().focus();
+  for (const [k, name] of [['ArrowRight', 'map'], ['End', 'style'], ['ArrowRight', 'edit'], ['Home', 'edit'], ['ArrowLeft', 'style']]) {
+    tabKey(k);
+    const tab = currentTab();
+    check(tab.dataset.tab === name && tab === w.document.activeElement && !$('#tab-' + name).hidden &&
+      tab.getAttribute('aria-controls') === 'tab-' + name && tab.tabIndex === 0 &&
+      w.document.querySelectorAll('#tabs [tabindex="0"]').length === 1, k + ' selects and focuses ' + name);
+  }
+  {
+    const edits = [];
+    const strip = w.MM.colourStrip('waterColor', '#1e8094', value => edits.push(value), { memory: 'test' });
+    w.document.body.append(strip);
+    const custom = strip.querySelector('.customColour');
+    const swatches = strip.querySelectorAll(':scope > button:not(.customColour)');
+    check(new Set([...swatches].map(b => b.title)).size === 5, 'Five distinct water suggestions');
+    custom.click();
+    const hex = strip.querySelector('input[type=text]'), apply = strip.querySelector('.primary');
+    const type = value => { hex.value = value; hex.dispatchEvent(new w.Event('input')); };
+    type('#12');
+    check(apply.disabled && !edits.length, 'Incomplete hex stays local');
+    type('123ABC');
+    apply.click();
+    swatches[0].click();
+    custom.click();
+    check(edits.length === 2 && edits[0] === '#123abc' && edits[1] === swatches[0].title.toLowerCase() &&
+      strip.querySelector('input[type=text]').value === '#123ABC', 'Custom colour survives choosing a suggestion');
+    strip.remove();
+  }
+  const checkLabels = () => {
+    const fields = [...w.document.querySelectorAll('#panel input, #panel select')];
+    check(fields.some(f => f.type === 'range') && fields.every(f => f.getAttribute('aria-label') ||
+      f.labels[0]?.textContent.trim()), 'Inspector fields and sliders are named for ' + app().doc.style.look);
+  };
+  checkLabels();
+  const look = () => $('#styleForm .chips [aria-pressed=true]');
+  check(look().textContent === 'Watercolour', 'Current look is pressed');
+  const staffLook = [...w.document.querySelectorAll('#styleForm button')].find(b => b.textContent === 'Staff map');
+  staffLook.focus();
+  staffLook.click();
+  await Promise.resolve();
+  check(look().textContent === 'Staff map' && look() === w.document.activeElement, 'Look retains focus after rebuild');
+  checkLabels();
+  check(pill.dataset.state === 'saving' && pill.classList.contains('expanded'), 'Saving expands the indicator');
   await savedDraft();
+  check(pill.dataset.state === 'saved' && pill.classList.contains('expanded') &&
+    $('#btnMenu').getBoundingClientRect().left === menuLeft, 'Saved confirmation leaves menu in place');
+  await until(() => !pill.classList.contains('expanded'));
   check(pixels() !== watercolour, 'Look changes rendered pixels');
-  key('z');
+  $('#btnUndo').click();
   await savedDraft();
-  await load();
+  await load(true);
+  await until(() => $('#homeArt img')?.complete && $('#homeArt img').naturalWidth > 0);
+  check(!!$('#homeArt img') && !$('#homeArt canvas'), 'Reloading Home shows the cached draft preview immediately');
+  $('#homeContinue').click();
+  await until(() => app().S.rendered);
   check(app().doc.style.look === 'watercolour', 'Undo survives reload after autosave');
   check(pixels() === watercolour, 'Reload restores the original rendering');
-  button('Ink plan');
+  button('Staff map');
   key('z');
   const input = $('#fileInput');
   button('⋯');
@@ -87,16 +269,29 @@ async function run() {
   input.dispatchEvent(new w.Event('change'));
   await until(() => alerts.length);
   check(alerts.pop().includes('Invalid style'), 'Wrong file type rejected');
-  key('y');
-  check(app().doc.style.look === 'ink', 'Failed import preserves Redo');
+  $('#btnRedo').click();
+  check(app().doc.style.look === 'staff', 'Failed import preserves Redo');
   const leaving = () => w.dispatchEvent(new w.Event('beforeunload', { cancelable: true }));
   check(!leaving(), 'Leaving during a pending save requests confirmation');
   await savedDraft();
   check(leaving(), 'Completed transaction clears the leave warning');
   await load();
-  check(app().doc.style.look === 'ink' && !localStorage.getItem(draftKey), 'Redo persists in IndexedDB');
+  check(app().doc.style.look === 'staff' && !localStorage.getItem(draftKey), 'Redo persists in IndexedDB');
   const hexes = JSON.stringify(app().doc.hexes);
+  const directTools = [...w.document.querySelectorAll('#tools > button')];
+  check(directTools.length === 15 && directTools.every((button, index) =>
+    button.dataset.tool && (!index || button.getBoundingClientRect().top >= directTools[index - 1].getBoundingClientRect().bottom)),
+    'Each map tool has a separate button in one column');
+  $('#tools > [data-tool=field]').click();
+  check(app().S.tool === 'field' && !$('#hint').textContent, 'Field is directly selectable without a persistent hint');
   $('[data-tool=elev]').click();
+  check($('#tools [aria-pressed=true]').dataset.tool === 'elev' &&
+    w.document.querySelectorAll('#tools [aria-pressed=true]').length === 1, 'Only the chosen tool is pressed');
+  const level = $('#toolOptions .chips button:nth-child(4)');
+  level.focus();
+  level.click();
+  await Promise.resolve();
+  check(w.document.activeElement === $('#toolOptions .chips [aria-pressed=true]'), 'Rebuilt brush options retain focus');
   $('#view').dispatchEvent(new w.MouseEvent('mousedown', { clientX: 310, clientY: 300, bubbles: true }));
   w.dispatchEvent(new w.MouseEvent('mouseup'));
   check(JSON.stringify(app().doc.hexes) !== hexes, 'Painting changes terrain');
@@ -106,21 +301,148 @@ async function run() {
   check(downloads.length === 1, 'Save works from a form control');
   const saved = await (await fetch(downloads.pop())).json();
   check(saved.fileType === 'map', 'Map file identifies its format');
-  for (const format of ['png', 'pdf']) {
+  const M = w.MM;
+  await savedDraft();
+  const map = app().doc, state = app().S, traceBefore = map.trace, bitmapBefore = state.traceImg;
+  const traceCanvas = w.document.createElement('canvas');
+  traceCanvas.width = traceCanvas.height = 100;
+  const paint = traceCanvas.getContext('2d');
+  paint.fillStyle = '#ff00ff';
+  paint.fillRect(0, 0, 100, 100);
+  map.trace = { ...M.Trace.defaults(), id: 'print-test', x: map.width / 2, y: map.height / 2,
+    w: 100, h: 100, scale: map.width / 400, opacity: 1, grid: false };
+  state.traceImg = { id: map.trace.id, bmp: traceCanvas };
+  const realDraw = M.GeoPanel.draw;
+  M.GeoPanel.draw = ctx => {
+    ctx.fillStyle = '#00ff00';
+    ctx.fillRect(0, 0, map.width, map.height);
+  };
+  $('#btnFit').click();
+  async function exportBytes(format) {
     $('#btnExport').click();
-    $('#exportFormat').value = format;
-    $('#exportScale').value = '72';
+    $('#exportFormat input[value=' + format + ']').click();
+    $('#exportScale input[value="72"]').click();
+    check($('#exportGo').textContent === 'Export ' + format.toUpperCase() &&
+      $('#exportInfo').textContent.includes('72 DPI'), 'Segmented selectors update export details');
     $('#exportGo').click();
     await until(() => downloads.length || alerts.length);
     if (alerts.length) throw Error(alerts.pop());
-    const bytes = await (await fetch(downloads.pop())).arrayBuffer();
+    return (await fetch(downloads.pop())).arrayBuffer();
+  }
+  async function centrePixel(bytes, format) {
+    if (format === 'pdf') {
+      const data = new Uint8Array(bytes);
+      const start = data.findIndex((v, i) => v === 255 && data[i + 1] === 216);
+      bytes = bytes.slice(start, data.lastIndexOf(217) + 1);
+    }
+    const image = await createImageBitmap(new Blob([bytes], { type: format === 'pdf' ? 'image/jpeg' : 'image/png' }));
+    const ctx = w.document.createElement('canvas').getContext('2d');
+    ctx.drawImage(image, -Math.floor(image.width / 2), -Math.floor(image.height / 2));
+    image.close();
+    return ctx.getImageData(0, 0, 1, 1).data;
+  }
+  check([...w.document.querySelectorAll('#exportScale input')].map(r => r.value).join() === '72,100,150,200,300',
+    'All five DPI choices remain available');
+  for (const format of ['png', 'pdf']) {
+    const bytes = await exportBytes(format);
     const view = new DataView(bytes);
     check(format === 'png' ? view.getUint32(16) === 1191 && view.getUint32(20) === 842 && view.getUint32(41) === 2835 :
       new TextDecoder().decode(bytes.slice(0, 1000)).includes('/MediaBox [0 0 1190.551 841.89]'), format + ' sheet dimensions');
+    const [r, g, b] = await centrePixel(bytes, format);
+    check(r > 245 && g < 10 && b > 245, format + ' includes visible trace without World overlay');
   }
-  const M = w.MM;
+  map.trace.visible = false;
+  const [red, green, blue] = await centrePixel(await exportBytes('png'), 'png');
+  check(!(red > 245 && green < 10 && blue > 245) && !(red < 10 && green > 245 && blue < 10),
+    'Hidden trace and World overlay stay off the printed map');
+  M.GeoPanel.draw = realDraw;
+  state.traceImg = bitmapBefore;
+  if (traceBefore === undefined) delete map.trace;
+  else map.trace = traceBefore;
+  $('#btnFit').click();
+  const priorMap = app().doc, priorDraft = (await active()).current;
+  $('#btnMenu').click(); button('Operational map example');
+  check($('#replaceDialog').open && app().doc === priorMap, 'Example waits for confirmation');
+  $('#replaceSave').click();
+  await until(() => downloads.length && !$('#replaceGo').disabled);
+  const copy = await (await fetch(downloads.pop())).json();
+  check(copy.fileType === 'map' && copy.style.look === priorMap.style.look &&
+    $('#replaceDialog').open && app().doc === priorMap, 'Saving downloads the current map and keeps confirmation open');
+  const oldTrace = priorMap.trace;
+  const png = w.document.createElement('canvas').toDataURL();
+  await M.Trace.putBlob('save-test', M.Trace.dataURLToBlob(png));
+  priorMap.trace = { ...M.Trace.defaults(), id: 'save-test', x: 7, y: 8, w: 300, h: 150, scale: 1 };
+  $('#replaceSave').click();
+  await until(() => $('#traceSaveDialog').open);
+  $('#traceSaveCancel').click();
+  await until(() => !$('#replaceGo').disabled);
+  check(!downloads.length && $('#replaceDialog').open && app().doc === priorMap,
+    'Cancelling trace save returns to replacement without downloading');
+  $('#replaceCancel').click();
+  for (const include of [true, false]) {
+    key('s');
+    await until(() => $('#traceSaveDialog').open);
+    check($('#traceSaveInfo').textContent.includes('Estimated file size'), 'Trace save estimates project size');
+    $(include ? '#traceSaveInclude' : '#traceSaveWithout').click();
+    await until(() => downloads.length);
+    const savedTrace = (await (await fetch(downloads.pop())).json()).trace;
+    check(savedTrace.x === 7 && savedTrace.data === (include ? png : undefined) && !priorMap.trace.data,
+      include ? 'Included trace matches original' : 'Omitted trace keeps placement only');
+  }
+  priorMap.trace.id = 'missing-test';
+  key('s');
+  await until(() => $('#traceSaveDialog').open);
+  check($('#traceSaveInclude').disabled, 'Missing trace cannot be embedded');
+  $('#traceSaveCancel').click();
+  if (oldTrace === undefined) delete priorMap.trace;
+  else priorMap.trace = oldTrace;
+  check(!$('#replaceDialog').open && app().doc === priorMap && (await active()).current === priorDraft,
+    'Cancel preserves current map and browser draft');
   await M.Trace.putBlob('check-A', new Blob(['image A']));
-  $('#btnMenu').click(); button('New map'); button('Area map'); $('#newCreate').click();
+  $('#btnMenu').click(); button('Home'); $('#homeNew').click();
+  const choose = id => $('#newForm [data-choice=' + id + ']').click();
+  const next = () => $('#newCreate').click();
+  choose('campaign'); next();
+  const shown = () => [...$('#newLayers').querySelectorAll('input[type=checkbox]')].filter(i => !i.parentElement.hidden).map(i => i.value);
+  check(!$('#newLocation').hidden && !$('#newLayers').hidden && JSON.stringify(shown()) === '["coast"]', 'Point to Point skips the starting point and offers only shorelines');
+  check(!$('#newCoast').hidden && ![...$('#newCoast').querySelectorAll('label')].some(l => l.textContent.startsWith('Alignment')), 'A campaign map\'s shorelines have no hex alignment');
+  $('#newCancel').click();
+  choose('hex'); next(); choose('blank'); next();
+  check($('#newArt canvas') && !$('#newGrid').parentElement.hidden, 'Hex shows the live grid preview');
+  $('#newCancel').click(); choose('random'); next();
+  const oldPreview = $('#newArt canvas');
+  $('#newRoll').click();
+  check(oldPreview !== $('#newArt canvas') && app().doc === priorMap, 'Regenerating previews keeps the original map');
+  $('#newCancel').click(); choose('trace'); next();
+  check($('#newCreate').disabled, 'Trace requires an image');
+  const traces = new w.DataTransfer();
+  traces.items.add(new w.File([await new Promise(resolve => oldPreview.toBlob(resolve))], 'preview.png', { type: 'image/png' }));
+  $('#newImage').files = traces.files;
+  $('#newImage').dispatchEvent(new w.Event('change', { bubbles: true }));
+  await until(() => !$('#newCreate').disabled);
+  $('#newCancel').click(); choose('world'); next();
+  $('#newQ').value = '50.67375, 4.4126';
+  $('#newFind').click();
+  check(w.MM.NewMapPicker.position().lat === 50.67375 && !$('#newLayers').hidden, 'Coordinate search positions the new map');
+  await resizeEditor(375, 700);
+  check($('#newDialog').scrollWidth <= $('#newDialog').clientWidth && rect('#newCanvas').width > 250, 'Narrow wizard fits the location picker');
+  await resizeEditor(1000, 700);
+  $('#newPlus').click();
+  const view = w.MM.NewMapPicker.position();
+  $('#newCancel').click(); next();
+  check(view.mph < 500 && JSON.stringify(w.MM.NewMapPicker.position()) === JSON.stringify(view), 'Back preserves zoom and location');
+  const geo = w.MM, oldElevation = geo.Sources.elevation;
+  geo.Sources.elevation = async () => { throw Error('Offline test'); };
+  next();
+  await until(() => $('#newStatus').textContent.includes('Offline test'));
+  check(app().doc === priorMap && !$('#replaceDialog').open, 'Failed import preserves the map');
+  geo.Sources.elevation = (d, { signal }) => new Promise((resolve, reject) => signal.onabort = () => reject(signal.reason));
+  next(); $('#newCancel').click();
+  check(!$('#newSettings').inert && app().doc === priorMap, 'Cancel stops import without replacing the draft');
+  geo.Sources.elevation = oldElevation;
+  $('#newCancel').click(); $('#newCancel').click();
+  choose('area'); next(); choose('blank'); next(); next();
+  await replaceMap();
   await load();
   check(app().doc.kind === 'area' && await (await w.MM.Trace.getBlob('check-A')).text() === 'image A', 'New map reload preserves other trace images');
   const before = JSON.stringify(app().doc);
@@ -145,6 +467,25 @@ async function run() {
   button('Make areas');
   await until(() => $('#areaProgress').hidden);
   check(app().doc.areas.list.length > 0, 'Area generation commits');
+  {
+    // terrain presets by area: pick two areas, Forest, less cover, Reroll; each one undo step
+    const doc = app().doc, land = doc.areas.list.filter(a => !a.water).slice(0, 2), pre = JSON.stringify(doc);
+    app().S.sel = { type: 'area', obj: land[0], group: land };
+    app().buildSelection();
+    const inPanel = name => [...$('#selection').querySelectorAll('button')].find(b => b.textContent === name);
+    inPanel('Forest').click();
+    const forest = () => Object.values(app().doc.hexes).filter(h => h.t === 'forest').length;
+    const full = forest();
+    check(full > 0 && land.every(a => app().doc.areas.terrain.by[a.id]?.p === 'forest'), 'Forest preset paints the picked areas');
+    const cover = $('#selection input[type=range]');
+    cover.value = '30';
+    cover.dispatchEvent(new w.Event('change'));
+    check(forest() < full, 'Less cover paints less forest');
+    inPanel('Reroll').click();
+    check(land.every(a => app().doc.areas.terrain.by[a.id].s === 1), 'Reroll gives the areas new noise');
+    key('z'); key('z'); key('z');
+    check(pre === JSON.stringify(app().doc), 'Each terrain change is one undo step');
+  }
   key('z');
   check(before === JSON.stringify(app().doc), 'Generation is one undo step');
   button('Make areas');
@@ -153,18 +494,29 @@ async function run() {
   min.dispatchEvent(new w.Event('change'));
   await until(() => $('#areaProgress').hidden);
   check(!app().doc.areas.list.length, 'Changed map discards stale area results');
-  $('#btnMenu').click(); button('Staff map example');
+  $('#btnMenu').click(); button('Home'); $('#homeBrowse').click(); $('#homeNext').click(); $('#homeExample').click();
+  await replaceMap();
   await load();
   check(app().doc.style.look === 'staff', 'Example replacement survives reload');
+  const staff = app().doc.style, previousCheck = staff.staffCheck;
+  staff.staffCheck = false;
+  const plain = new Uint8Array(await exportBytes('png'));
+  staff.staffCheck = true;
+  const checked = new Uint8Array(await exportBytes('png'));
+  check(plain.length !== checked.length || plain.some((v, i) => v !== checked[i]), 'Staff checks change the exported artwork');
+  staff.staffCheck = previousCheck;
+  checkLabels();
   $('#btnMenu').click(); button('Random map');
+  await replaceMap();
   const randomSeed = app().doc.seed;
   await load();
   check(app().doc.seed === randomSeed, 'Random map survives reload');
   const files = new w.DataTransfer();
   files.items.add(new w.File([original], 'original.json'));
-  $('#btnMenu').click(); button('Open…');
+  $('#btnMenu').click(); button('Home'); $('#homeOpen').click();
   $('#fileInput').files = files.files;
   $('#fileInput').dispatchEvent(new w.Event('change'));
+  await replaceMap();
   await until(() => app().doc.style.look === 'watercolour');
   await load();
   check(app().doc.style.look === 'watercolour', 'Open survives reload');
@@ -173,6 +525,9 @@ async function run() {
   await load();
   check(!$('#draftWarning').hidden && !$('#resumeDraft').hidden && app().doc.seed === randomSeed &&
     (await active()).current === '{', 'Unreadable draft opens previous revision without overwriting');
+  check($('#saveState').dataset.state === 'error' && $('#saveState').classList.contains('expanded'), 'Paused autosave stays visible');
+  $('#saveState').click();
+  check($('#resumeDraft').getBoundingClientRect().width > 0, 'Recovery is visible in save options');
   w.confirm = () => true;
   $('#resumeDraft').click();
   await savedDraft();
@@ -185,12 +540,13 @@ async function run() {
   await load();
   check(app().doc.seed === big.seed && app().doc.testData.length === big.testData.length &&
     $('#draftWarning').hidden, 'Oversized draft survives reload');
-  button('Ink plan');
+  button('Staff map');
   await savedDraft();
   await load();
-  check(app().doc.style.look === 'ink', 'Further large map edits survive reload');
+  check(app().doc.style.look === 'staff', 'Further large map edits survive reload');
 
   $('#btnMenu').click(); button('Recover previous draft');
+  await replaceMap();
   check(app().doc.style.look === 'watercolour' && app().doc.seed === big.seed, 'Large draft backup can be recovered');
   await savedDraft();
   const legacy = { current: JSON.stringify(big), previous: original };
@@ -216,9 +572,586 @@ async function run() {
   check(writers.filter(c => c.drafts.unsaved && c.warning.includes('Another tab')).length === 1 &&
     writers.filter(c => !c.drafts.unsaved && JSON.parse(c.drafts.raw()).testData === winner).length === 1,
     'Concurrent transactions preserve one winner and warn the other editor');
+  // Reset only the isolated test database to exercise a first visit.
+  await fixture(store => store.clear());
+  await load(true);
+  $('#homeNext').click();
+  $('#homeExample').click();
+  await until(() => $('#home').hidden);
+  check(!$('#replaceDialog').open && app().doc.style.look === 'staff', 'First example opens without a replacement prompt');
+  await savedDraft();
+  check(JSON.parse((await active()).current).style.look === 'staff', 'First example becomes the editable draft');
+  const api = w.MM;
+  const raster = val => ({ x0: 0, y0: 0, w: 200, h: 150, step: 10, data: new Float32Array(30000).fill(val) });
+  api.Sources.elevation = async () => raster(100);
+  api.Coverage.landCover = async () => raster(10);
+  api.Osm.riversRoads = async () => ({ ways: [
+    { type: 'primary', kind: 'road', pts: new Float32Array([10, 20, 600, 500]) },
+    { type: 'river', kind: 'water', pts: new Float32Array([30, 950, 1500, 100]) },
+  ] });
+  // shorelines (js/coast.js) with the tiles stubbed: the sea east of the map's middle
+  const G = api.Geo, realRead = api.Coast.read;
+  let coastReads = 0;
+  api.Coast.read = async (doc) => {
+    coastReads++;
+    const z = 12, E = 4096, [, lo] = G.centre(doc), X = G.merc.x(lo, z);
+    const tiles = G.merc.tiles(G.bbox(doc, doc.hexSize * 2 * Math.sqrt(3)), z);
+    return { z, extent: E, version: '2026-12-14', tiles: tiles.map(t => {
+      const x0 = Math.max(-64, (X - t.tx) * E);
+      return { ...t, rings: x0 >= E ? [] : [[[x0, -64], [E + 64, -64], [E + 64, E + 64], [x0, E + 64]]] };
+    }) };
+  };
+  const water = d => Object.values(d.hexes).filter(h => h.t === 'water').length;
+  const coastRow = name => [...$('#newCoast').querySelectorAll('label')].find(l => l.textContent.startsWith(name));
+  $('#btnMenu').click(); button('Home'); $('#homeNew').click();
+  choose('hex'); next(); choose('world'); next();
+  check($('#newLayers input[value=coast]').checked && !$('#newCoast').hidden, 'New map: Shorelines is an import layer, on by default');
+  check(['Alignment', 'Detail', 'Water hexes', 'Hexes'].every(coastRow) && coastRow('Alignment').querySelector('select').value === 'natural' &&
+    coastRow('Detail').textContent.includes('Balanced') && coastRow('Water hexes').querySelector('select').value === '0.5' && coastRow('Hexes').querySelector('select').value === 'clear',
+    'New map: shoreline alignment Natural, detail Balanced, water over half, hand-painted terrain kept by default');
+  $('#newLayers input[value=coast]').click(); $('#newLayers input[value=coast]').dispatchEvent(new w.Event('change'));
+  check($('#newCoast').hidden, 'Unticking Shorelines hides its settings');
+  $('#newLayers input[value=coast]').click(); $('#newLayers input[value=coast]').dispatchEvent(new w.Event('change'));
+  $('#newLayers input[value=roads]').click();
+  next(); await replaceMap();
+  await savedDraft();
+  const geoMap = api.Files.readMap((await active()).current);
+  check(geoMap.geo && geoMap.landCover && geoMap.heights && geoMap.rivers.length && geoMap.roads.length,
+    'Real-world map saves all four selected layers as editable data');
+  check(geoMap.coast && geoMap.coast.rings.length && geoMap.coast.align === 'natural' && geoMap.coast.share === 0.5 && water(geoMap) > 0,
+    'Real-world map imports the shorelines too, and the sea\'s hexes are water');
+  // the land cover's woodland reaches the shore on the water hexes there; the game's hexes stay water
+  {
+    const rd = api.Coast.renderDoc(app().doc), wet = Object.keys(app().doc.hexes).filter(k => app().doc.hexes[k].t === 'water');
+    check(wet.some(k => rd.hexes[k] && rd.hexes[k].t === 'forest'), 'A water hex at the shore is drawn with its land cover\'s woodland');
+  }
+  // The Shorelines card (js/coast-panel.js) on that map: the new map's read is in hand, so other settings preview and
+  // apply at once, as one undo step.
+  {
+    const form = $('#geoForm'), btn = t => [...form.querySelectorAll('button')].find(b => b.textContent.startsWith(t));
+    const sel = name => [...form.querySelectorAll('.row')].find(r => r.textContent.startsWith(name))?.querySelector('select');
+    const summaries = [...form.querySelectorAll('summary')].map(s => s.querySelector('.cardTitle')?.textContent);
+    check(summaries.includes('Shorelines') && summaries.indexOf('Shorelines') === summaries.indexOf('Land cover → terrain') + 1, 'The World tab has a Shorelines card, right after Land cover');
+    const card = [...form.querySelectorAll('summary')].find(s => s.textContent.includes('Shorelines'));
+    card.click();
+    await until(() => btn('Shores already match'));
+    const reads = coastReads;
+    check(sel('Alignment').value === 'natural' && sel('Water hexes').value === '0.5' && sel('Hexes').value === 'clear', 'The card shows the settings the shore was applied with');
+    sel('Alignment').value = 'hex'; sel('Alignment').dispatchEvent(new w.Event('change'));
+    await until(() => btn('Apply shores again'));
+    check(coastReads === reads && form.textContent.includes('hex-aligned'), 'Changing the alignment previews it without reading again');
+    const natural = structuredClone(app().doc.coast);
+    btn('Apply shores again').click();
+    await until(() => app().doc.coast.align === 'hex');
+    check(JSON.stringify(app().doc.coast.rings) !== JSON.stringify(natural.rings), 'Hex-aligned shores are applied');
+    key('z');
+    await until(() => app().doc.coast.align === 'natural');
+    check(JSON.stringify(app().doc.coast.rings) === JSON.stringify(natural.rings), 'Undo takes the alignment back in one step');
+    key('y');
+    await until(() => app().doc.coast.align === 'hex');
+    const w0 = water(app().doc);
+    await until(() => sel('Water hexes'));
+    sel('Water hexes').value = '0.75'; sel('Water hexes').dispatchEvent(new w.Event('change'));
+    await until(() => btn('Apply shores again'));
+    btn('Apply shores again').click();
+    await until(() => app().doc.coast.share === 0.75);
+    check(water(app().doc) <= w0 && app().doc.coast.align === 'hex', 'The water share is its own setting: applied again, no more water hexes, alignment kept');
+    await until(() => sel('Hexes'));
+    sel('Hexes').value = 'none'; sel('Hexes').dispatchEvent(new w.Event('change'));
+    sel('Water hexes').value = '0.25'; sel('Water hexes').dispatchEvent(new w.Event('change'));
+    const hexesBefore = JSON.stringify(app().doc.hexes);
+    await until(() => btn('Apply shores again'));
+    btn('Apply shores again').click();
+    await until(() => app().doc.coast.hexRule === 'none');
+    check(JSON.stringify(app().doc.hexes) === hexesBefore, 'Leave the hexes unchanged: the shore changes, no hex does');
+    await savedDraft();
+    const saved = JSON.parse((await active()).current).coast;
+    check(saved?.rings.length === app().doc.coast.rings.length && saved.align === 'hex' && saved.hexRule === 'none', 'The shore and its settings are saved in the browser draft');
+    btn('Remove the shores').click();
+    await until(() => !app().doc.coast);
+    key('z');
+    await until(() => app().doc.coast);
+    card.closest('details').open = false;
+  }
+  // A real-world map with only shorelines: no roads or rivers needed; guided chosen in New map
+  {
+    $('#btnMenu').click(); button('Home'); $('#homeNew').click();
+    choose('hex'); next(); choose('world'); next();
+    for (const v of ['elevation', 'cover', 'rivers', 'roads']) { const i = $('#newLayers input[value=' + v + ']'); if (i.checked) i.click(); }
+    check($('#newLayers input[value=coast]').checked && !$('#newCoast').hidden, 'Shorelines stays ticked with the other layers off');
+    // New map starts from the card's last settings (hexes left unchanged, a quarter): set them here
+    check(coastRow('Hexes').querySelector('select').value === 'none', 'New map starts from the Shorelines settings used last');
+    for (const [name, v] of [['Alignment', 'guided'], ['Water hexes', '0.5'], ['Hexes', 'clear']]) {
+      coastRow(name).querySelector('select').value = v;
+      coastRow(name).querySelector('select').dispatchEvent(new w.Event('change'));
+    }
+    next(); await replaceMap();
+    await savedDraft();
+    const only = api.Files.readMap((await active()).current);
+    check(only.coast && only.coast.align === 'guided' && !only.landCover && !only.heights && !only.rivers.length && !only.roads.length && water(only) > 0,
+      'Shorelines alone: the sea and its water hexes, guided, with no other layer');
+    check(app().doc.coast.align === 'guided' && JSON.stringify(app().doc.coast.rings) === JSON.stringify(only.coast.rings), 'The saved draft opens with the same guided shore');
+    check(JSON.parse(w.localStorage.getItem('hexmap-atelier-geo-layers')).coast.align === 'guided', 'New map remembers the shoreline settings for next time');
+  }
+  api.Coast.read = realRead;
+  // Every registered look renders a kitchen-sink Hex map, an Area map, and a Campaign map cleanly.
+  const parityDoc = api.newDoc({ size: 'custom', w: 140, h: 90, margin: 0, marginColor: '#ffffff' });
+  parityDoc.hexSize = 56;
+  parityDoc.hexes = { '0,0': { e: 1, t: 'forest' }, '1,0': { e: 2, t: 'field' }, '2,0': { e: 0, t: 'marsh' }, '3,0': { e: 0, t: 'water' } };
+  parityDoc.parcels.push({ id: 'p1', tint: 'green', tintStrength: 1, texture: 'orchard', angle: 15, thickness: 0.7, strength: 0.7, pts: [[30, 30], [120, 30], [120, 110], [30, 110]] });
+  parityDoc.roads.push(
+    { id: 'r1', cls: 'main', w: 1.5, pts: [[10, 200], [650, 200]] },
+    { id: 'r2', cls: 'railroad', w: 1, pts: [[10, 290], [650, 290]] },
+  );
+  parityDoc.rivers.push({ id: 'rv1', size: 0.14, canal: true, pts: [[300, 10], [300, 440]] });
+  parityDoc.crossings.push({ id: 'x1', x: 300, y: 200, kind: 'railroad' });
+  parityDoc.works.push({ id: 'w1', pts: [[400, 100], [500, 130]], flip: false, smooth: false });
+  parityDoc.forts.push({ id: 'f1', x: 520, y: 310, shape: 'bastion', sides: 4, size: 1, rot: 0, bastion: 1, ravelins: true, barracks: true });
+  parityDoc.towns.push(api.makeTown(parityDoc, 180, 200, 'Town', { tier: 'town', walls: 'bastion', ground: 'grey' }));
+  parityDoc.houses.push({ id: 'h1', x: 380, y: 185, shape: 'U', size: 1, rot: 0 });
+  parityDoc.markers.push({ id: 'm1', x: 80, y: 340, text: 'A' });
+  const areaParity = api.Areas.setup(api.newDoc({ size: 'custom', w: 120, h: 80, margin: 0, marginColor: '#ffffff' }), { terrain: 6, min: 25, max: 55 });
+  api.Areas.generate(areaParity);
+  const campParity = api.newDoc({ size: 'custom', w: 120, h: 80, margin: 0, marginColor: '#ffffff' });
+  campParity.kind = 'campaign'; campParity.style = api.Kinds.startStyle('campaign', campParity.style, 'hex'); campParity.hexSize = 14;
+  campParity.network = { nodes: [{ id: '1', name: 'Alpha', x: 150, y: 180, key: true }, { id: '2', name: 'Beta', x: 420, y: 220, key: false }], edges: [{ id: 'c1-2', a: '1', b: '2', km: 20, major: true }], show: 'km', params: { spacing: 15, meander: 0.2 }, edits: { removed: [], pinned: [], keys: {}, moved: {}, links: {}, major: {}, shapes: {} } };
+  campParity.roads.push({ id: 'c1-2', net: true, cls: 'main', w: 1.7, pts: [[150, 180], [420, 220]] });
+  const lookHashes = new Set();
+  for (const look of Object.values(api.LOOKS)) {
+    for (const [tag, d] of [['hex', parityDoc], ['area', areaParity], ['campaign', campParity]]) {
+      const copy = structuredClone(d);
+      copy.style.look = look.name;
+      const cv = api.renderMap(copy, 0.35, { once: true });
+      check(cv.width > 0 && cv.height > 0, look.name + ' renders ' + tag + ' map');
+      if (tag === 'hex') lookHashes.add(cv.toDataURL());
+    }
+  }
+  check(lookHashes.size === Object.keys(api.LOOKS).length, 'Every look produces a distinct rendering of the parity map');
+  // Imported sea shores (js/coast.js) in every look: the sea is drawn where the shore says, the water hex out at
+  // sea leaves no lump past it, woods stop at the shore, an island stays land, an inland lake stays a lake.
+  {
+    const sea = api.newDoc({ size: 'custom', w: 120, h: 80, margin: 0, marginColor: '#ffffff' });
+    sea.hexSize = 60; sea.markers = []; sea.title = ''; sea.style.gridMode = 'none';
+    const W = sea.width, H = sea.height, cx = W * 0.55;
+    sea.geo = { lat: 54.7, lon: 18.6, x: W / 2, y: H / 2, mpu: 5 };
+    // the sea: everything east of a wavy shore, with an island
+    const shore = [];
+    for (let y = -70; y <= H + 70; y += 20) shore.push([cx + Math.sin(y / 60) * 25, y]);
+    const island = [[W * 0.8, H * 0.4], [W * 0.8 + 50, H * 0.45], [W * 0.82, H * 0.6], [W * 0.78, H * 0.52]];
+    sea.coast = { v: 1, id: 'test', source: 'test', read: '2026-12-18', osm: '', z: 12, detail: 0.04, hexRule: 'clear', x: W / 2, y: H / 2, lat: 54.7, lon: 18.6, mpu: 5,
+      area: [0, 0, W, H], rings: [[...shore, [W + 70, H + 70], [W + 70, -70]], island] };
+    const hexAt = (x, y) => api.Hex.key(...api.Hex.fromPixel(x, y, sea));
+    const lakeKey = hexAt(W * 0.15, H * 0.5), woodKey = hexAt(cx, H * 0.25), wetKey = hexAt(cx + 40, H * 0.75);
+    sea.hexes[lakeKey] = { t: 'water' }; sea.hexes[woodKey] = { t: 'forest' }; sea.hexes[wetKey] = { t: 'water' };
+    const reopened = api.Files.readMap(api.Files.encode(sea, 'map'));
+    check(JSON.stringify(reopened.coast.rings) === JSON.stringify(sea.coast.rings), 'Imported shores are saved and loaded with the map');
+    const broken = structuredClone(sea); broken.coast.rings = [[[0, 0], [1, 'x']]];
+    check(!api.Files.readMap(api.Files.encode(broken, 'map')).coast, 'A broken shore record is dropped and the map still opens');
+    const [lx, ly] = api.Hex.center(...api.Hex.parse(lakeKey), sea), [wx, wy] = api.Hex.center(...api.Hex.parse(wetKey), sea);
+    const px = (cv, x, y) => { const d = cv.getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data; return [d[0], d[1], d[2]]; };
+    const near = (a, b, tol) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+    for (const look of Object.keys(api.LOOKS)) {
+      const d = structuredClone(sea); d.style.look = look;
+      const a = api.renderMap(d, 1, { once: true }), b = api.renderMap(structuredClone(d), 1, { once: true });
+      const none = structuredClone(d); delete none.coast;
+      const c = api.renderMap(none, 1, { once: true });
+      check(a.toDataURL() === b.toDataURL() && a.toDataURL() !== c.toDataURL(), 'Shores render repeatably and change the map (' + look + ')');
+      if (look === 'imperial') continue; // engraved water is line work, not a flat tint
+      const lake = px(a, lx, ly), open = px(a, W * 0.92, H * 0.15), tol = 46;
+      check(near(open, lake, tol), 'Open sea is painted as water (' + look + ')');
+      // the water hex just past the shore: its land side is land now
+      const landSide = px(a, cx - 70, wy), landNone = px(c, cx - 70, wy);
+      check(!near(landSide, lake, 20) || near(landNone, landSide, 4), 'A water hex at the shore does not poke onto the land (' + look + ')');
+      check(!near(px(a, W * 0.8 + 5, H * 0.48), lake, 20), 'An island in the sea stays land (' + look + ')');
+      check(near(px(a, cx + 60, H * 0.2), open, tol), 'Woods stop at the shore (' + look + ')');
+      void wx;
+    }
+  }
+  // Imperial Survey relief on a lone level-2 hex: repeatable, an open summit, and north-west light.
+  const knoll = api.newDoc({ size: 'custom', w: 120, h: 80, margin: 0, marginColor: '#ffffff' });
+  knoll.hexSize = 70; knoll.orient = 'flat'; knoll.markers = []; knoll.title = ''; knoll.style.gridMode = 'none';
+  knoll.style.look = 'imperial'; knoll.style.impPreset = 'bw'; knoll.hexes = { '2,1': { e: 2 } };
+  const knollA = api.renderMap(knoll, 1, { once: true }), knollB = api.renderMap(structuredClone(knoll), 1, { once: true });
+  check(knollA.toDataURL() === knollB.toDataURL(), 'Imperial relief is repeatable');
+  const knollPx = knollA.getContext('2d').getImageData(0, 0, knollA.width, knollA.height);
+  const knollInk = (x, y, r) => {
+    let sum = 0, n = 0;
+    for (let j = Math.round(y - r); j <= y + r; j++) for (let i = Math.round(x - r); i <= x + r; i++, n++) {
+      const p = (j * knollPx.width + i) * 4;
+      sum += 255 - (0.3 * knollPx.data[p] + 0.59 * knollPx.data[p + 1] + 0.11 * knollPx.data[p + 2]);
+    }
+    return sum / n;
+  };
+  const [kx, ky] = api.Hex.center(2, 1, knoll), kh = knoll.hexSize, ko = 0.95 * kh * Math.SQRT1_2;
+  const paperInk = knollInk(kx + 2.2 * kh, ky, 12), summitInk = knollInk(kx, ky, 0.18 * kh) - paperInk;
+  const seInk = knollInk(kx + ko, ky + ko, 0.22 * kh) - paperInk, nwInk = knollInk(kx - ko, ky - ko, 0.22 * kh) - paperInk;
+  check(summitInk < 3, 'Imperial relief leaves the summit open paper');
+  check(seInk > 15 && seInk > 2.5 * Math.max(nwInk, 1), 'Imperial relief is lit from the north-west');
+  // Imperial woodland styles on a flat seven-hex wood: repeatable, distinct, dense at shared borders, thinner at the
+  // outer fringe than inside, nothing in the open hexes, and a lone hex keeps a dense core.
+  const woodDoc = (hexes) => {
+    const d = api.newDoc({ size: 'custom', w: 140, h: 110, margin: 0, marginColor: '#ffffff' });
+    Object.assign(d, { hexSize: 90, orient: 'flat', seed: 2102, markers: [], title: '', hexes: {} });
+    d.style.look = 'imperial'; d.style.impPreset = 'bw'; d.style.gridMode = 'none';
+    for (const k of hexes) d.hexes[k] = { e: 0, t: 'forest' };
+    return d;
+  };
+  const centre = api.Hex.cover(woodDoc([]), 1).map(([q, r]) => ({ q, r, c: api.Hex.center(q, r, woodDoc([])) }))
+    .reduce((b, h) => (Math.hypot(h.c[0] - 350, h.c[1] - 275) < Math.hypot(b.c[0] - 350, b.c[1] - 275) ? h : b));
+  const ap = 90 * Math.sqrt(3) / 2, ringH = [];
+  for (let k = 0; k < 6; k++) {
+    const a = Math.PI / 6 + k * Math.PI / 3, x = centre.c[0] + 2 * ap * Math.cos(a), y = centre.c[1] + 2 * ap * Math.sin(a);
+    ringH.push(api.Hex.cover(woodDoc([]), 1).map(([q, r]) => ({ q, r, c: api.Hex.center(q, r, woodDoc([])) })).reduce((b, h) => (Math.hypot(h.c[0] - x, h.c[1] - y) < Math.hypot(b.c[0] - x, b.c[1] - y) ? h : b)));
+  }
+  const sevenKeys = [centre, ...ringH].map(h => api.Hex.key(h.q, h.r));
+  const inkOf = (cv) => {
+    const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height), paperL = 0.3 * px.data[0] + 0.59 * px.data[1] + 0.11 * px.data[2];
+    return (x, y, r) => {
+      let sum = 0, n = 0;
+      for (let j = Math.round(y - r); j <= y + r; j++) for (let i = Math.round(x - r); i <= x + r; i++) {
+        if (i < 0 || j < 0 || i >= px.width || j >= px.height) continue;
+        const p = (j * px.width + i) * 4; sum += Math.max(0, paperL - (0.3 * px.data[p] + 0.59 * px.data[p + 1] + 0.11 * px.data[p + 2])); n++;
+      }
+      return sum / n;
+    };
+  };
+  const woodHashes = new Set(), bare = inkOf(api.renderMap(woodDoc([]), 1, { once: true }));
+  for (const v of ['F', 'D', 'E', 'legacy']) {
+    const d = woodDoc(sevenKeys); d.style.impWoodStyle = v;
+    const a = api.renderMap(d, 1, { once: true }), b = api.renderMap(structuredClone(d), 1, { once: true });
+    check(a.toDataURL() === b.toDataURL(), 'Imperial woodland ' + v + ' renders repeatably');
+    woodHashes.add(a.toDataURL());
+    if (v === 'legacy') continue;
+    const ink = inkOf(a), R = 14, avg = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
+    const core = ink(centre.c[0], centre.c[1], R);
+    const seams = ringH.map(h => ink((h.c[0] + centre.c[0]) / 2, (h.c[1] + centre.c[1]) / 2, R));
+    // measured against the same spot on a sheet with no woods, so paper tooth and patina cancel out
+    const out = (f) => ringH.map(h => { const dx = (h.c[0] - centre.c[0]) / (2 * ap), dy = (h.c[1] - centre.c[1]) / (2 * ap), x = h.c[0] + dx * f * ap, y = h.c[1] + dy * f * ap; return ink(x, y, R) - bare(x, y, R); });
+    const fringe = avg(out(0.85)), open = avg(out(1.6).filter(Number.isFinite));
+    check(Math.min(...seams) > 0.7 * core, v + ' stays dense across shared hex borders (' + seams.map(x => x.toFixed(1)).join(' ') + ' vs core ' + core.toFixed(1) + ')');
+    check(fringe < 0.8 * avg(seams) && fringe > 0.05 * core, v + ' thins at the outer fringe without vanishing (' + fringe.toFixed(1) + ')');
+    check(open < 0.06 * core, v + ' leaves the open hexes clear (' + open.toFixed(2) + ')');
+    const lone = woodDoc([sevenKeys[0]]); lone.style.impWoodStyle = v;
+    const loneInk = inkOf(api.renderMap(lone, 1, { once: true }))(centre.c[0], centre.c[1], R);
+    check(loneInk > 0.7 * core, v + ' keeps a dense core in a lone hex (' + loneInk.toFixed(1) + ')');
+  }
+  check(woodHashes.size === 4, 'The four woodland styles render differently');
+  // Imperial field hexes (Pass 03a, Refined C): a three-hex block and a lone field hex print engraved ink in every
+  // preset, repeatably; the open ground beyond stays clear, and a road through the block keeps its own paper.
+  {
+    const near = (x, y) => api.Hex.cover(woodDoc([]), 1).map(([q, r]) => ({ q, r, c: api.Hex.center(q, r, woodDoc([])) })).reduce((b, h) => (Math.hypot(h.c[0] - x, h.c[1] - y) < Math.hypot(b.c[0] - x, b.c[1] - y) ? h : b));
+    const f0 = near(300, 250), f1 = near(300 + 2 * ap * Math.cos(Math.PI / 6), 250 + 2 * ap * Math.sin(Math.PI / 6)), f2 = near(300, 250 + 2 * ap), lone = near(560, 170);
+    const fieldDoc = (preset, withFields = true) => {
+      const d = woodDoc([]); d.style.impPreset = preset;
+      if (withFields) for (const h of [f0, f1, f2, lone]) d.hexes[api.Hex.key(h.q, h.r)] = { e: 0, t: 'field' };
+      d.roads.push({ id: 'fr', cls: 'road', w: 1, pts: [[f0.c[0] - 120, f0.c[1] + ap], [f0.c[0] + 160, f0.c[1] + ap]] });
+      d.parcels.push({ id: 'fp1', seed: 4, texture: 'lines', angle: 30, thickness: 0.6, strength: 0.6, pts: [[60, 560], [150, 550], [160, 630], [55, 640]] });
+      d.parcels.push({ id: 'fp2', seed: 6, texture: 'pale', angle: 0, thickness: 0.6, strength: 0.6, pts: [[200, 560], [280, 556], [285, 630], [205, 630]] });
+      return d;
+    };
+    const R = 18, mid = (a, b) => [(a.c[0] + b.c[0]) / 2, (a.c[1] + b.c[1]) / 2];
+    for (const preset of ['bw', 'tinted', 'chromo']) {
+      const a = api.renderMap(fieldDoc(preset), 1, { once: true }), b = api.renderMap(fieldDoc(preset), 1, { once: true });
+      check(a.toDataURL() === b.toDataURL(), 'Imperial field hexes render repeatably (' + preset + ')');
+      const ink = inkOf(a), base = inkOf(api.renderMap(fieldDoc(preset, false), 1, { once: true }));
+      const at = (x, y) => ink(x, y, R) - base(x, y, R);
+      const block = Math.max(at(...f0.c), at(...mid(f0, f1))), lonely = at(...lone.c), open = at(lone.c[0] + 2.2 * ap, lone.c[1] + 1.2 * ap);
+      check(block > 2 && lonely > 1.5, 'Imperial field hexes print engraved ink (' + preset + ': block ' + block.toFixed(1) + ', lone hex ' + lonely.toFixed(1) + ')');
+      check(Math.abs(open) < 0.3, 'Imperial field hexes leave open ground clear (' + preset + ': ' + open.toFixed(2) + ')');
+      const road = Math.abs(ink(f0.c[0], f0.c[1] + ap, 1.5) - base(f0.c[0], f0.c[1] + ap, 1.5));
+      check(road < 4, 'Imperial field hexes keep off a road through the block (' + preset + ': ' + road.toFixed(1) + ')');
+    }
+  }
+  // Imperial orchards (Pass 03b, A) and a lone marsh hex (Pass 03c, A): repeatable in every preset, engraved ink in
+  // the orchard and in the lone marsh hex, and in Chromolithograph the marsh prints on the blue plate.
+  {
+    const lone = api.Hex.cover(woodDoc([]), 1).map(([q, r]) => ({ q, r, c: api.Hex.center(q, r, woodDoc([])) })).reduce((b, h) => (Math.hypot(h.c[0] - 500, h.c[1] - 300) < Math.hypot(b.c[0] - 500, b.c[1] - 300) ? h : b));
+    const wetDoc = (preset, withMarks = true) => {
+      const d = woodDoc([]); d.style.impPreset = preset;
+      if (withMarks) {
+        d.hexes[api.Hex.key(lone.q, lone.r)] = { e: 0, t: 'marsh' };
+        d.parcels.push({ id: 'op', seed: 9, texture: 'orchard', angle: 10, thickness: 0.6, strength: 0.6, pts: [[60, 80], [230, 70], [240, 200], [70, 210]] });
+      }
+      return d;
+    };
+    const tone = (cv, x, y, r) => {
+      const px = cv.getContext('2d').getImageData(Math.round(x - r), Math.round(y - r), 2 * r + 1, 2 * r + 1).data, s = [0, 0, 0];
+      for (let i = 0; i < px.length; i += 4) { s[0] += px[i]; s[1] += px[i + 1]; s[2] += px[i + 2]; }
+      return s.map((v) => v / (px.length / 4));
+    };
+    for (const preset of ['bw', 'tinted', 'chromo']) {
+      const a = api.renderMap(wetDoc(preset), 1, { once: true }), b = api.renderMap(wetDoc(preset), 1, { once: true }), base = api.renderMap(wetDoc(preset, false), 1, { once: true });
+      check(a.toDataURL() === b.toDataURL(), 'Imperial orchards and marsh render repeatably (' + preset + ')');
+      const ink = inkOf(a), b0 = inkOf(base), orch = ink(150, 140, 50) - b0(150, 140, 50), marsh = ink(...lone.c, 30) - b0(...lone.c, 30);
+      check(orch > 1.5 && marsh > 1.5, 'Imperial orchard rows and a lone marsh hex print engraved ink (' + preset + ': orchard ' + orch.toFixed(1) + ', marsh ' + marsh.toFixed(1) + ')');
+      if (preset === 'chromo') {
+        const t = tone(a, ...lone.c, 30), t0 = tone(base, ...lone.c, 30), dR = t0[0] - t[0], dB = t0[2] - t[2];
+        check(dR > 1.5 * Math.max(dB, 0.5), 'Imperial marsh prints on the blue plate in Chromolithograph (red ' + dR.toFixed(1) + ', blue ' + dB.toFixed(1) + ')');
+      }
+    }
+    // Imperial hydrography and roads (Pass 04): a canal, a brook and a main chaussée print burin ink in every preset,
+    // repeatably; the chaussée's SE edge is heavier than its NW hairline; Chromolithograph puts the canal on the blue
+    // plate and the chaussée core on the vermilion tint, Hand-Tinted washes the water blue and the core warm.
+    const hydroDoc = (preset, withMarks = true) => {
+      const d = woodDoc([]); d.style.impPreset = preset;
+      if (withMarks) {
+        d.rivers.push({ id: 'hc', size: 0.05, canal: true, pts: [[60, 150], [640, 150]] });
+        d.rivers.push({ id: 'hb', size: 0.03, taperStart: true, pts: [[520, 300], [530, 420], [515, 560]] });
+        d.roads.push({ id: 'hm', cls: 'main', w: 1.5, pts: [[40, 420], [380, 420]] });
+      }
+      return d;
+    };
+    for (const preset of ['bw', 'tinted', 'chromo']) {
+      const a = api.renderMap(hydroDoc(preset), 1, { once: true }), b = api.renderMap(hydroDoc(preset), 1, { once: true }), base = api.renderMap(hydroDoc(preset, false), 1, { once: true });
+      check(a.toDataURL() === b.toDataURL(), 'Imperial water and roads render repeatably (' + preset + ')');
+      const ink = inkOf(a), b0 = inkOf(base), d = (x, y, r) => ink(x, y, r) - b0(x, y, r);
+      const canal = d(350, 150, 10), brook = d(527, 430, 6), road = d(210, 420, 9);
+      check(canal > 3 && brook > 1 && road > 3, 'Imperial canal, brook and chaussée print ink (' + preset + ': canal ' + canal.toFixed(1) + ', brook ' + brook.toFixed(1) + ', road ' + road.toFixed(1) + ')');
+      if (preset === 'bw') {
+        let nw = 0, se = 0;
+        for (let x = 80; x < 340; x += 20) { nw += ink(x, 415, 4); se += ink(x, 425, 4); }
+        check(se > 1.3 * nw, 'Imperial chaussée SE edge is heavier than its NW hairline (SE ' + se.toFixed(1) + ', NW ' + nw.toFixed(1) + ')');
+      } else {
+        const tc = tone(a, 350, 150, 8), tc0 = tone(base, 350, 150, 8), tr = tone(a, 210, 420, 1), tr0 = tone(base, 210, 420, 1);
+        const wR = tc0[0] - tc[0], wB = tc0[2] - tc[2], rR = tr0[0] - tr[0], rB = tr0[2] - tr[2];
+        check(wR > 1.3 * Math.max(wB, 0.5), 'Imperial canal prints blue in ' + preset + ' (red ' + wR.toFixed(1) + ', blue ' + wB.toFixed(1) + ')');
+        check(rB > 1.5 * Math.max(rR, 0.5), 'Imperial chaussée core is warm in ' + preset + ' (red ' + rR.toFixed(1) + ', blue ' + rB.toFixed(1) + ')');
+      }
+    }
+    // Imperial settlements and fortifications (Pass 05): a village with yards, a walled town and a bastioned fort
+    // print engraved ink in every preset, repeatably; Hand-Tinted washes the roofs carmine; Chromolithograph puts the
+    // fort's glacis on the sienna plate (the scarp, yards and buildings stay black), Copperplate stays neutral ink.
+    const fortDoc = (preset, withMarks = true) => {
+      const d = woodDoc([]); d.style.impPreset = preset;
+      d.roads.push({ id: 'sm', cls: 'main', w: 1.5, pts: [[20, 200], [680, 200]] });
+      if (withMarks) {
+        d.towns.push(api.makeTown(d, 150, 200, '', { tier: 'village', walls: 'none', ground: 'pale', seed: 41, count: 8 }));
+        d.towns.push(api.makeTown(d, 480, 200, '', { tier: 'town', walls: 'wall', ground: 'grey', seed: 63, count: 14 }));
+        d.forts.push({ id: 'sf', x: 300, y: 420, shape: 'bastion', sides: 4, size: 1, rot: 0, bastion: 1, ravelins: false, barracks: true });
+      }
+      return d;
+    };
+    for (const preset of ['bw', 'tinted', 'chromo']) {
+      const a = api.renderMap(fortDoc(preset), 1, { once: true }), b = api.renderMap(fortDoc(preset), 1, { once: true }), base = api.renderMap(fortDoc(preset, false), 1, { once: true });
+      check(a.toDataURL() === b.toDataURL(), 'Imperial settlements and forts render repeatably (' + preset + ')');
+      const ink = inkOf(a), b0 = inkOf(base), d = (x, y, r) => ink(x, y, r) - b0(x, y, r);
+      const vill = d(150, 215, 30), town = d(480, 200, 40), fort = d(300, 420, 70);
+      check(vill > 4 && town > 4 && fort > 4, 'Imperial village, walled town and fort print ink (' + preset + ': village ' + vill.toFixed(1) + ', town ' + town.toFixed(1) + ', fort ' + fort.toFixed(1) + ')');
+      // the glacis: just beyond each salient of the fort's trace
+      let fR = 0, fB = 0;
+      for (const [px, py] of api.fortGeometry(fortDoc(preset).forts[0], 90).main) {
+        const L = Math.hypot(px - 300, py - 420) || 1, x = px + ((px - 300) / L) * 24, y = py + ((py - 420) / L) * 24, t = tone(a, x, y, 6), t0 = tone(base, x, y, 6);
+        fR += t0[0] - t[0]; fB += t0[2] - t[2];
+      }
+      const tt = tone(a, 480, 200, 40), tt0 = tone(base, 480, 200, 40), tR = tt0[0] - tt[0], tG = tt0[1] - tt[1];
+      if (preset === 'chromo') check(fB > 1.25 * fR, 'Imperial glacis prints on the sienna plate in Chromolithograph (red ' + fR.toFixed(1) + ', blue ' + fB.toFixed(1) + ')');
+      if (preset === 'tinted') check(tG > 1.4 * Math.max(tR, 0.5), 'Imperial roofs are washed carmine in Hand-Tinted (red ' + tR.toFixed(1) + ', green ' + tG.toFixed(1) + ')');
+      if (preset === 'bw') check(Math.abs(fB - fR) < 0.25 * fB && Math.abs(tG - tR) < 0.25 * tG, 'Imperial settlements and forts print neutral ink in Copperplate');
+    }
+    // Imperial hex grid, lettering and spot heights (Pass 06): every grid mode is engraved in the grid colour on the
+    // black plate, alpha 0 or 'none' prints no grid, the ticks leave a gap under a printed name, and spot heights
+    // print a figure on an open summit, repeatably, in every preset.
+    {
+      const g0 = woodDoc([]), S = g0.hexSize, [hq, hr] = api.Hex.fromPixel(350, 275, g0), [hx, hy] = api.Hex.center(hq, hr, g0);
+      const cs = api.Hex.corners(hx, hy, S, g0.orient), e0 = [(cs[0][0] + cs[1][0]) / 2, (cs[0][1] + cs[1][1]) / 2], e3 = [(cs[3][0] + cs[4][0]) / 2, (cs[3][1] + cs[4][1]) / 2];
+      const rot = Math.atan2(cs[1][1] - cs[0][1], cs[1][0] - cs[0][0]) * 180 / Math.PI;
+      const gridDoc = (preset, mode, o = {}) => {
+        const d = woodDoc([]); d.style.impPreset = preset; d.style.gridMode = mode; Object.assign(d.style, o.style || {});
+        if (o.label) d.labels.push({ id: 'gl', text: 'Gapping', x: e0[0], y: e0[1], size: 15, rot, font: 'Cormorant Garamond', weight: 600 });
+        if (o.hill) { d.hexes[api.Hex.key(hq, hr)] = { e: 2 }; d.style.impSpots = o.spots ? 'heights' : 'off'; }
+        return d;
+      };
+      for (const preset of ['bw', 'tinted', 'chromo']) {
+        const none = api.renderMap(gridDoc(preset, 'none'), 1, { once: true }), b0 = inkOf(none), at = {};
+        for (const mode of ['ticks', 'corners', 'lines']) {
+          const a = api.renderMap(gridDoc(preset, mode), 1, { once: true }), ink = inkOf(a);
+          at[mode] = mode === 'corners' ? ink(...cs[0], 3) - b0(...cs[0], 3) : ink(...e3, 3) - b0(...e3, 3);
+          if (mode === 'ticks') {
+            check(a.toDataURL() === api.renderMap(gridDoc(preset, mode), 1, { once: true }).toDataURL(), 'Imperial engraved grid renders repeatably (' + preset + ')');
+            if (preset === 'chromo') { const t = tone(a, ...e3, 2), t0 = tone(none, ...e3, 2), dR = t0[0] - t[0], dB = t0[2] - t[2]; check(dR > 2 && Math.abs(dR - dB) < 0.35 * Math.max(dR, dB), 'Imperial grid prints on the black plate in Chromolithograph (red ' + dR.toFixed(1) + ', blue ' + dB.toFixed(1) + ')'); }
+          }
+        }
+        check(at.ticks > 2 && at.corners > 2 && at.lines > 2, 'Imperial grid engraves ticks, corners and lines (' + preset + ': ' + Object.values(at).map(v => v.toFixed(1)).join(' ') + ')');
+        check(api.renderMap(gridDoc(preset, 'ticks', { style: { gridAlpha: 0 } }), 1, { once: true }).toDataURL() === none.toDataURL(), 'Imperial grid at opacity 0 prints nothing (' + preset + ')');
+        const lab = inkOf(api.renderMap(gridDoc(preset, 'ticks', { label: true }), 1, { once: true })), lab0 = inkOf(api.renderMap(gridDoc(preset, 'none', { label: true }), 1, { once: true }));
+        const under = lab(...e0, 4) - lab0(...e0, 4), beside = lab(...e3, 3) - lab0(...e3, 3);
+        check(Math.abs(under) < 0.6 && beside > 2, 'Imperial grid ticks leave a gap under a printed name (' + preset + ': under ' + under.toFixed(2) + ', open ' + beside.toFixed(1) + ')');
+        const hs = api.renderMap(gridDoc(preset, 'none', { hill: true, spots: true }), 1, { once: true }), h0 = api.renderMap(gridDoc(preset, 'none', { hill: true }), 1, { once: true });
+        const spot = inkOf(hs)(hx, hy, 0.5 * S) - inkOf(h0)(hx, hy, 0.5 * S);
+        check(hs.toDataURL() === api.renderMap(gridDoc(preset, 'none', { hill: true, spots: true }), 1, { once: true }).toDataURL() && spot > 0.15, 'Imperial spot height marks the summit (' + preset + ': ' + spot.toFixed(2) + ')');
+      }
+    }
+  }
+  // the woodland selector in Imperial settings: one undo step, saved in the browser draft, kept on reload
+  [...w.document.querySelectorAll('#styleForm button')].find(b => b.textContent === 'Imperial Survey').click();
+  await until(() => app().doc.style.look === 'imperial');
+  const woodSel = () => [...w.document.querySelectorAll('#styleForm select')].find(s => [...s.options].some(o => o.value === 'legacy'));
+  check(woodSel() && [...woodSel().options].map(o => o.value).join() === 'F,D,E,legacy' && woodSel().value === app().doc.style.impWoodStyle,
+    'Imperial settings offer the woodland styles F, D, E and legacy');
+  const woodBefore = app().doc.style.impWoodStyle, woodNext = woodBefore === 'E' ? 'D' : 'E';
+  woodSel().value = woodNext;
+  woodSel().dispatchEvent(new w.Event('change'));
+  check(app().doc.style.impWoodStyle === woodNext, 'Choosing a woodland style changes the map');
+  key('z');
+  check(app().doc.style.impWoodStyle === woodBefore, 'Woodland style change can be undone');
+  key('y');
+  check(app().doc.style.impWoodStyle === woodNext, 'Woodland style change can be redone');
+  await savedDraft();
+  await load();
+  check(app().doc.style.look === 'imperial' && app().doc.style.impWoodStyle === woodNext && woodSel().value === woodNext,
+    'Woodland style persists through autosave and reload');
+
+  /* Production layout (js/layout.js): Map tab controls with undo, the Exclude hexes tool, the production preview
+     against the exported PNG and PDF, and the layout kept through autosave and reload. */
+  async function layoutChecks() {
+    const M = w.MM, S = () => app().S, doc = () => app().doc;
+    if (M.Kinds.of(doc()) !== 'hex') { $('#btnMenu').click(); button('Operational map example'); if ($('#replaceDialog').open) await replaceMap(); }
+    await until(() => M.Kinds.of(doc()) === 'hex' && S().rendered);
+    {
+      const board = M.newDoc({ size: 'A5', margin: 0 });
+      board.paper.margin = 0;
+      const layout = M.Layout.ensure(board);
+      Object.assign(layout.border, { style: 'single', shape: 'hex', color: '#0000ff', width: 1 });
+      const sample = w.document.createElement('canvas').getContext('2d');
+      M.Layout.paint(sample, board);
+      check(sample.getImageData(80, 1, 1, 1).data[3] > 200, 'A hex-following border stays visible with zero margin');
+    }
+    const mapTab = $('#tab-button-map');
+    mapTab.click();
+    const field = label => [...w.document.querySelectorAll('#mapForm [aria-label]')].find(e => e.getAttribute('aria-label') === label);
+    const segment = (label, value) => field(label).querySelector('button[value="' + value + '"]');
+    const choose = (label, value) => segment(label, value).click();
+    check(field('Hex edges') && field('Background colour') && field('Border') && !field('Margin colour'), 'Map tab has the Layout controls; the background colour moves there');
+    const half = segment('Hex edges', 'half'), before = JSON.stringify(doc());
+    const pixels = () => $('#view').toDataURL();
+    const original = pixels();
+    half.dispatchEvent(new w.PointerEvent('pointerenter', { pointerType: 'mouse' }));
+    check(pixels() !== original && JSON.stringify(doc()) === before, 'Hover previews a layout without changing the map');
+    half.dispatchEvent(new w.PointerEvent('pointerleave', { pointerType: 'mouse' }));
+    check(pixels() === original && !field('Shape'), 'Leaving restores the sheet and inactive border controls stay hidden');
+    choose('Hex edges', 'half');
+    check(doc().layout.edge === 'half', 'Hex edges can be set to half hexes');
+    key('z');
+    check(M.Layout.get(doc()).edge === 'clip', 'Layout edit can be undone');
+    key('y');
+    check(doc().layout.edge === 'half', 'Layout edit can be redone');
+    choose('Border', 'double');
+    choose('Shape', 'rect');
+    const slider = field('Border width slider'), oldWidth = doc().layout.border.width;
+    slider.value = '1.25';
+    slider.dispatchEvent(new w.Event('input'));
+    check(doc().layout.border.width === oldWidth && field('Border line width (mm)').value === '1.25', 'Width slider previews without saving');
+    slider.dispatchEvent(new w.Event('change'));
+    check(doc().layout.border.width === 1.25, 'Releasing the slider saves its width');
+    key('z');
+    check(doc().layout.border.width === oldWidth && doc().layout.border.style === 'double', 'One undo restores the previous width');
+    const bc = field('Border colour'); bc.value = '#0000ff'; bc.dispatchEvent(new w.Event('change'));
+    const bw = field('Border line width (mm)'); bw.value = '2'; bw.dispatchEvent(new w.Event('change'));
+    const bg = field('Background colour'); bg.value = '#00ff00'; bg.dispatchEvent(new w.Event('change'));
+    check(doc().paper.marginColor === '#00ff00' && doc().layout.border.style === 'double' && doc().layout.border.width === 2, 'Background, border style and width are set');
+    choose('Label space', 'space');
+    check(segment('Label space', 'space').getAttribute('aria-pressed') === 'true', 'Rectangle tool is selected');
+    w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    check(!S().reserve && !doc().layout.spaces.length, 'Escape cancels placement without a new space');
+    choose('Label space', 'space');
+    const view = $('#view'), bounds = view.getBoundingClientRect();
+    const position = (x, y) => ({ button: 0, bubbles: true, clientX: bounds.left + x, clientY: bounds.top + y });
+    view.dispatchEvent(new w.MouseEvent('mousedown', position(200, 200)));
+    w.dispatchEvent(new w.MouseEvent('mousemove', position(275, 235)));
+    w.dispatchEvent(new w.MouseEvent('mouseup', position(275, 235)));
+    check(doc().layout.spaces.length === 1 && Math.abs(doc().layout.spaces[0].w * S().view.z * M.PXMM - 75) < 1, 'Dragging reserves a label box at the current zoom');
+    const sp = doc().layout.spaces[0];
+    const setMM = (label, v) => { const f = field(label); f.value = String(v); f.dispatchEvent(new w.Event('change')); };
+    setMM('Space 1 left (mm)', 40); setMM('Space 1 top (mm)', 30); setMM('Space 1 width (mm)', 50); setMM('Space 1 height (mm)', 20);
+    field('Own fill colour').click();
+    const fc = field('Fill colour'); fc.value = '#ff0000'; fc.dispatchEvent(new w.Event('change'));
+    check(sp.id === doc().layout.spaces[0].id && JSON.stringify([doc().layout.spaces[0].x, doc().layout.spaces[0].y, doc().layout.spaces[0].w, doc().layout.spaces[0].h, doc().layout.spaces[0].fill]) === '[40,30,50,20,"#ff0000"]', 'A reserved space is placed and sized in mm with its own fill');
+
+    // the Exclude hexes tool: a click on a hex well inside the board leaves it off
+    const g = M.Layout.geometry(doc()), inner = g.cells.filter(c => c.poly.length === 6)[Math.floor(g.cells.length / 2)];
+    const [hx, hy] = M.Hex.center(inner.q, inner.r, doc());
+    key('Escape');
+    w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+    check(S().tool === 'exclude', 'C picks the Exclude hexes tool');
+    const brushOne = [...w.document.querySelectorAll('#toolOptions button')].find(b => b.title.startsWith('1 hex'));
+    brushOne && brushOne.click();
+    const cv = $('#view'), at = (x, y) => { const r = cv.getBoundingClientRect(); return { clientX: r.left + (x - S().view.x) * S().view.z, clientY: r.top + (y - S().view.y) * S().view.z }; };
+    const hexesBefore = JSON.stringify(doc().hexes);
+    cv.dispatchEvent(new w.MouseEvent('mousedown', { button: 0, bubbles: true, ...at(hx, hy) }));
+    w.dispatchEvent(new w.MouseEvent('mouseup', { button: 0, bubbles: true, ...at(hx, hy) }));
+    check(doc().layout.excluded.length === 1 && doc().layout.excluded[0] === inner.key && JSON.stringify(doc().hexes) === hexesBefore, 'Painting excludes a hex and keeps its terrain');
+    key('z');
+    check(doc().layout.excluded.length === 0, 'Excluding can be undone');
+    key('y');
+    check(doc().layout.excluded[0] === inner.key, 'Excluding can be redone');
+    // rectangle: right-drag restores
+    [...w.document.querySelectorAll('#toolOptions button')].find(b => b.textContent === 'Rectangle').click();
+    cv.dispatchEvent(new w.MouseEvent('mousedown', { button: 2, bubbles: true, ...at(hx - 5, hy - 5) }));
+    w.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, ...at(hx + 5, hy + 5) }));
+    w.dispatchEvent(new w.MouseEvent('mouseup', { button: 2, bubbles: true, ...at(hx + 5, hy + 5) }));
+    check(doc().layout.excluded.length === 0, 'Right-drag of a rectangle restores hexes');
+    key('z');
+    check(doc().layout.excluded[0] === inner.key, 'Rectangle restore can be undone');
+
+    // production preview: guides off, the excluded hex is plain background; the editor marks it
+    const realDraw = M.GeoPanel.draw;
+    let guides = 0;
+    M.GeoPanel.draw = () => { guides++; };
+    const viewPixel = (x, y) => { const p = at(x, y), r = cv.getBoundingClientRect(), d = w.devicePixelRatio || 1; return [...cv.getContext('2d').getImageData(Math.round((p.clientX - r.left) * d), Math.round((p.clientY - r.top) * d), 1, 1).data]; };
+    await until(() => $('#busy').hidden);
+    w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+    check(S().production && $('#btnProduction').getAttribute('aria-pressed') === 'true', 'P turns on the production preview');
+    guides = 0;
+    w.document.body.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, ...at(hx, hy) }));
+    const prodHex = viewPixel(hx, hy), [sx0, sy0, sw, sh] = M.Layout.spaceRect(doc(), doc().layout.spaces[0]), prodSpace = viewPixel(sx0 + sw / 2, sy0 + sh / 2);
+    check(guides === 0, 'Production preview hides the editing overlays');
+    check(prodHex.join() === '0,255,0,255', 'Production preview: an excluded hex shows the background (' + prodHex + ')');
+    check(prodSpace.join() === '255,0,0,255', 'Production preview: a reserved space shows its fill (' + prodSpace + ')');
+    $('#btnProduction').click();
+    w.document.body.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, ...at(hx, hy) }));
+    check(!S().production && guides > 0 && viewPixel(hx, hy).join() !== '0,255,0,255', 'Editing view marks the excluded hex and shows its guides again');
+    M.GeoPanel.draw = realDraw;
+
+    // the export matches: the excluded hex, the reserved space and the border, in PNG and PDF
+    const L = M.Layout, sheet = L.sheet(doc());
+    for (const format of ['png', 'pdf']) {
+      $('#btnExport').click();
+      $('#exportFormat input[value=' + format + ']').click();
+      $('#exportScale input[value="72"]').click();
+      $('#exportGo').click();
+      await until(() => downloads.length || alerts.length);
+      if (alerts.length) throw Error(alerts.pop());
+      let bytes = await (await fetch(downloads.pop())).arrayBuffer();
+      if (format === 'pdf') { const d = new Uint8Array(bytes), st = d.findIndex((v, i) => v === 255 && d[i + 1] === 216); bytes = bytes.slice(st, d.lastIndexOf(217) + 1); }
+      const img = await createImageBitmap(new Blob([bytes], { type: format === 'pdf' ? 'image/jpeg' : 'image/png' }));
+      const c = w.document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const cx = c.getContext('2d'); cx.drawImage(img, 0, 0);
+      const k = img.width / sheet.w, px = (x, y) => [...cx.getImageData(Math.floor((x - sheet.x) * k), Math.floor((y - sheet.y) * k), 1, 1).data];
+      const close = (a, b) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= (format === 'pdf' ? 40 : 0));
+      const bb = M.Layout.geometry(doc()).bbox, bwid = doc().layout.border.width * M.PXMM;
+      const gapIn = px(bb[0] - 0.5 * bwid, (bb[1] + bb[3]) / 2), border = px(bb[0] - 2.5 * bwid, (bb[1] + bb[3]) / 2), gap = px(bb[0] - 1.5 * bwid, (bb[1] + bb[3]) / 2);
+      check(close(px(hx, hy), [0, 255, 0]), format + ': excluded hex prints as background');
+      check(close(px(sx0 + sw / 2, sy0 + sh / 2), [255, 0, 0]), format + ': reserved space prints with its fill');
+      check(close(gapIn, [0, 0, 255]) && close(gap, [0, 255, 0]) && close(border, [0, 0, 255]), format + ': double border prints outside the hexes (' + [gapIn, gap, border].map(p => p.slice(0, 3)).join(' | ') + ')');
+      img.close();
+    }
+
+    // kept through autosave and reload
+    const saved = JSON.stringify(doc().layout);
+    await savedDraft();
+    await load();
+    check(JSON.stringify(app().doc.layout) === saved, 'Layout persists through autosave and reload');
+    // clearing every excluded hex
+    $('#tab-button-map').click();
+    [...w.document.querySelectorAll('#mapForm button')].find(b => b.textContent === 'Restore all').click();
+    check(app().doc.layout.excluded.length === 0, 'Restore all clears the excluded hexes');
+    [...w.document.querySelectorAll('#mapForm button')].find(b => b.textContent === 'Remove space').click();
+    check(app().doc.layout.spaces.length === 0, 'A reserved space can be removed');
+  }
+  await layoutChecks();
   db.close();
   check(!errors.length && !alerts.length, 'No unexpected errors ' + errors.concat(alerts).join(', '));
 }
 run().then(() => { log('Complete'); return fetch('/pass', { method: 'POST' }); })
-  .catch(e => { log('FAIL ' + e.message + '\n' + e.stack); return fetch('/fail', { method: 'POST' }); });
+  .catch(e => { log('FAIL ' + e.message + '\n' + e.stack); console.error('FAIL ' + e.message); return fetch('/fail', { method: 'POST' }); });
 </script>

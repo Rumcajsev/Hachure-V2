@@ -1,7 +1,7 @@
-/* Trace image: a reference picture shown over the map while editing. Never rendered or exported.
+/* Trace image: a user picture shown over the map and exported when visible.
    doc.trace holds placement only: { id, name, w, h, x, y, scale, rot, opacity, visible, locked, gray, contrast, blend, dim, grid }.
    (x, y) is the image centre in map units, scale is map units per image pixel, rot is in degrees.
-   The image bytes live in IndexedDB under trace.id, so localStorage autosave stays small. */
+   The image bytes live in IndexedDB under trace.id, separate from the draft. */
 (function () {
   const MM = window.MM;
   const RAD = Math.PI / 180;

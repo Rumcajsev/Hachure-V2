@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pass 07 · production Imperial Survey renderer</title>
+<link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,500;1,600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<style>body{background:#2a2925;color:#ddd;font:13px system-ui;margin:16px}img{max-width:100%;display:block;margin:6px 0 22px}</style>
+<pre id="log"></pre>
+<script src="../../js/util.js"></script> <script src="../../js/hex.js"></script> <script src="../../js/styles.js"></script> <script src="../../js/kinds.js"></script> <script src="../../js/geo.js"></script> <script src="../../js/sources.js"></script> <script src="../../js/coverage.js"></script> <script src="../../js/mvt.js"></script> <script src="../../js/osm.js"></script> <script src="../../js/places.js"></script> <script src="../../js/import.js"></script> <script src="../../js/import-lines.js"></script> <script src="../../js/campaign.js"></script> <script src="../../js/areas.js"></script> <script src="../../js/area-job.js"></script> <script src="../../js/render.js"></script> <script src="../../js/render-kit.js"></script> <script src="../../js/imperial-engrave.js"></script> <script src="../../js/render-imperial.js"></script> <script src="../../js/render-staff.js"></script> <script src="../../js/forest-mask.js"></script> <script src="../../js/render-operational.js"></script> <script src="../../js/trace.js"></script> <script src="../../js/generator.js"></script> <script src="../../js/files.js"></script> <script src="../../js/history.js"></script> <script src="../../js/drafts.js"></script> <script src="../../js/export.js"></script> 
+<script>
+/* Renders the four reference maps in all three printing presets through MM.renderMap (the app's own path).
+   ?post=1 sends each PNG to the harness server at /save/<name>; ?scale=k sets output px per map unit. */
+(async () => {
+  const q = new URLSearchParams(location.search), post = q.has('post'), k = +(q.get('scale') || 1), only = q.get('only');
+  const log = (m) => { document.getElementById('log').textContent += m + '\n'; if (post) fetch('/log', { method: 'POST', body: m }); };
+  try {
+    await MM.loadFonts();
+    const area = MM.Areas.setup(MM.newDoc({ size: 'A5' }), { terrain: 4 });
+    MM.Areas.generate(area);
+    const docs = {
+      rivoli: MM.generateMap(MM.newDoc(), 1797),
+      staff: MM.staffExample(),
+      area,
+    };
+    // the browser suite's kitchen-sink hex map: every feature in a small sheet
+    const sink = MM.newDoc({ size: 'custom', w: 140, h: 90, margin: 0, marginColor: '#ffffff' });
+    sink.hexSize = 56;
+    sink.hexes = { '0,0': { e: 1, t: 'forest' }, '1,0': { e: 2, t: 'field' }, '2,0': { e: 0, t: 'marsh' }, '3,0': { e: 0, t: 'water' }, '1,1': { e: 2 }, '2,1': { e: 3 }, '2,2': { e: 2, t: 'forest' }, '0,2': { e: 1 } };
+    sink.parcels.push({ id: 'p1', tint: 'green', tintStrength: 1, texture: 'orchard', angle: 15, thickness: 0.7, strength: 0.7, pts: [[30, 30], [120, 30], [120, 110], [30, 110]] });
+    sink.parcels.push({ id: 'p2', tint: 'none', tintStrength: 1, texture: 'lines', angle: 30, thickness: 1, strength: 0.7, pts: [[130, 300], [260, 300], [260, 420], [130, 420]] });
+    sink.roads.push({ id: 'r1', cls: 'main', w: 1.5, pts: [[10, 200], [650, 200]] });
+    sink.rivers.push({ id: 'rv1', size: 0.14, canal: true, pts: [[300, 10], [300, 440]] });
+    sink.crossings.push({ id: 'x1', x: 300, y: 200, kind: 'railroad' });
+    sink.works.push({ id: 'w1', pts: [[400, 100], [500, 130]], flip: false, smooth: false });
+    sink.forts.push({ id: 'f1', x: 520, y: 310, shape: 'bastion', sides: 4, size: 1, rot: 0, bastion: 1, ravelins: true, barracks: true });
+    sink.towns.push(MM.makeTown(sink, 180, 200, 'Vieuxbourg', { tier: 'town', walls: 'bastion', ground: 'grey' }));
+    sink.houses.push({ id: 'h1', x: 380, y: 185, shape: 'U', size: 1, rot: 0 });
+    sink.markers.push({ id: 'm1', x: 80, y: 340, text: 'A' });
+    docs.sink = sink;
+    const camp = MM.newDoc({ size: 'custom', w: 160, h: 110, margin: 0, marginColor: '#ffffff' });
+    camp.kind = 'campaign'; camp.style = MM.Kinds.startStyle('campaign', camp.style, 'hex'); camp.hexSize = 14;
+    for (let q = 0; q < 60; q++) for (let r = -30; r < 50; r++) {
+      const e = Math.max(0, Math.round(2.4 * Math.sin(q / 7) * Math.cos(r / 6) + 1.2));
+      const t = (q + 2 * r) % 23 === 0 || (q > 30 && r > 10 && r < 18) ? 'forest' : null;
+      if (e || t) camp.hexes[q + ',' + r] = t ? { e, t } : { e };
+    }
+    camp.network = { nodes: [{ id: '1', name: 'Alpha', x: 150, y: 180, key: true }, { id: '2', name: 'Beta', x: 420, y: 220, key: false }, { id: '3', name: 'Gamma', x: 600, y: 420, key: false }], edges: [{ id: 'c1-2', a: '1', b: '2', km: 20, major: true }, { id: 'c2-3', a: '2', b: '3', km: 14, major: false }], show: 'km', params: { spacing: 15, meander: 0.2 }, edits: { removed: [], pinned: [], keys: {}, moved: {}, links: {}, major: {}, shapes: {} } };
+    camp.roads.push({ id: 'c1-2', net: true, cls: 'main', w: 1.7, pts: [[150, 180], [420, 220]] }, { id: 'c2-3', net: true, cls: 'minor', w: 1, pts: [[420, 220], [520, 330], [600, 420]] });
+    camp.rivers.push({ id: 'rv', size: 0.3, pts: [[0, 330], [200, 300], [380, 360], [800, 300]] });
+    docs.campaign = camp;
+    for (const [name, doc] of Object.entries(docs)) for (const preset of ['bw', 'tinted', 'chromo']) {
+      if (only && !(name + '-' + preset).includes(only)) continue;
+      doc.style.look = 'imperial'; doc.style.impPreset = preset;
+      if (q.has('neat')) doc.style.impNeatline = true;
+      if (q.has('spots')) doc.style.impSpots = 'metres';
+      const t0 = performance.now();
+      const kk = name === 'sink' ? 3 : name === 'campaign' ? 2.4 : k;
+      const cv = MM.renderMap(doc, kk);
+      const t1 = performance.now();
+      const again = MM.renderMap(doc, kk), t2 = performance.now();
+      const st = cv.stats || {};
+      log(name + '-' + preset + ' ' + cv.width + 'x' + cv.height + ' first ' + Math.round(t1 - t0) + 'ms, cached ' + Math.round(t2 - t1) + 'ms ' + JSON.stringify((again.stats || {}).stages || []));
+      const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+      if (post) await fetch('/save/' + name + '-' + preset + '.png', { method: 'POST', body: blob });
+      else { const im = new Image(); im.src = URL.createObjectURL(blob); document.body.append(name + ' · ' + preset, im); }
+    }
+    log('DONE');
+  } catch (e) { log('ERROR ' + (e.stack || e.message)); }
+  if (post) fetch('/done', { method: 'POST' });
+})();
+</script>

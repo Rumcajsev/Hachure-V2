@@ -1,4 +1,4 @@
-window.MM.createExport = function ({ getDoc, el, download, baseName }) {
+window.MM.createExport = function ({ getDoc, el, download, baseName, drawTrace, traceReady }) {
   const MM = window.MM, $ = s => document.querySelector(s);
   /* Export at a print resolution: the map is rendered at k = dpi / 25.4 / PXMM and placed on a full sheet with margins. */
   const MAX_EXPORT_PX = 40e6; // terrain rendering needs ~50 bytes per pixel
@@ -6,17 +6,26 @@ window.MM.createExport = function ({ getDoc, el, download, baseName }) {
     const ppmm = dpi / 25.4, p = getDoc().paper;
     return { k: ppmm / MM.PXMM, W: Math.round(p.w * ppmm), H: Math.round(p.h * ppmm) };
   }
+  const format = () => $('#exportFormat input:checked').value;
+  const resolution = () => +$('#exportScale input:checked')?.value;
+  const scales = [72, 100, 150, 200, 300].map(dpi => {
+    const label = el('label');
+    const radio = el('input', { type: 'radio', name: 'dpi', value: dpi });
+    label.append(radio, el('span', { textContent: dpi }));
+    $('#exportScale').append(label);
+    return radio;
+  });
   function updateExportOptions() {
-    const sel = $('#exportScale'), keep = sel.value;
-    sel.innerHTML = '';
-    let best = null;
-    for (const dpi of [72, 100, 150, 200, 300]) {
-      const { W, H } = exportSize(dpi), ok = W * H <= MAX_EXPORT_PX;
-      sel.append(el('option', { value: dpi, disabled: !ok, textContent: `${dpi} dpi · ${W}×${H}${ok ? '' : ' (too large)'}` }));
-      if (ok) best = dpi;
+    let best;
+    for (const radio of scales) {
+      const { W, H } = exportSize(+radio.value);
+      radio.disabled = W * H > MAX_EXPORT_PX;
+      radio.title = `${W} × ${H} px` + (radio.disabled ? ' · too large' : '');
+      if (radio.disabled) radio.checked = false;
+      else if (+radio.value <= 200) best = radio;
     }
-    const want = [...sel.options].find((o) => o.value === keep && !o.disabled) || [...sel.options].find((o) => o.value === String(Math.min(best, 200)));
-    if (want) sel.value = want.value;
+    if (!resolution() && best) best.checked = true;
+    updateExportInfo();
   }
   // whether a rendered canvas holds anything: a few pixels across it are not all fully transparent
   function drew(c) {
@@ -67,18 +76,52 @@ window.MM.createExport = function ({ getDoc, el, download, baseName }) {
     put(`${x}trailer${NL}<< /Size 7 /Root 1 0 R /Info 6 0 R >>${NL}startxref${NL}${xref}${NL}%%EOF${NL}`);
     return new Blob(parts, { type: 'application/pdf' });
   }
+  /* The sheet as it prints: the background, the map, the trace image (clipped to the map) and the production layout
+     (js/layout.js). The editor's production preview draws the same things in the same order. A centred layout
+     slides the sheet, so the map sits off the middle of it by the layout's offset. */
+  function paintSheet(sc, doc, map, k, W, H) {
+    const off = MM.Layout.sheet(doc).off;
+    sc.fillStyle = MM.Layout.background(doc);
+    sc.fillRect(0, 0, W, H);
+    sc.save();
+    sc.translate(Math.round((W - map.width) / 2 - off.x * k), Math.round((H - map.height) / 2 - off.y * k));
+    sc.drawImage(map, 0, 0);
+    // Only artwork and the user trace belong on paper. Keep editor overlays off the sheet.
+    sc.save();
+    sc.beginPath();
+    sc.rect(0, 0, map.width, map.height);
+    sc.clip();
+    sc.scale(k, k);
+    drawTrace(sc);
+    sc.restore();
+    sc.scale(k, k);
+    MM.Layout.paint(sc, doc);
+    sc.restore();
+  }
   function updateExportInfo() {
-    const p = getDoc().paper, pdf = $('#exportFormat').value === 'pdf';
-    $('#exportInfo').textContent = `${p.size === 'custom' ? 'Custom' : p.size} sheet · ${p.w} × ${p.h} mm, margins included. ` +
-      (pdf ? 'The PDF page is exactly this size; print at 100% / Actual size. ' : '') + 'Use 150–300 dpi for print.';
+    const p = getDoc().paper, dpi = resolution(), fmt = format();
+    $('#exportGo').disabled = !dpi;
+    $('#exportGo').textContent = 'Export ' + fmt.toUpperCase();
+    const sheet = `${p.size === 'custom' ? 'Custom' : p.size} · ${p.w} × ${p.h} mm including margins`;
+    if (!dpi) {
+      $('#exportInfo').textContent = sheet + '\nSheet exceeds 40 MP at all resolutions. Reduce the paper size.';
+      return;
+    }
+    const { W, H } = exportSize(dpi);
+    $('#exportInfo').textContent = sheet + `\n${W} × ${H} px · ${dpi} DPI\n` +
+      (fmt === 'pdf' ? 'Print at 100% / Actual size. ' : '') + 'Use 150–300 DPI for print.';
   }
   $('#exportScale').onchange = updateExportInfo;
-  $('#exportFormat').onchange = () => { try { localStorage.setItem('hexmap-atelier-export-format', $('#exportFormat').value); } catch (e) {} updateExportInfo(); };
-  try { const f = localStorage.getItem('hexmap-atelier-export-format'); if (f) $('#exportFormat').value = f; } catch (e) {}
-  $('#btnExport').onclick = () => { updateExportOptions(); updateExportInfo(); $('#exportDialog').showModal(); };
+  $('#exportFormat').onchange = () => {
+    try { localStorage.setItem('hexmap-atelier-export-format', format()); } catch (e) {}
+    updateExportInfo();
+  };
+  try { if (localStorage.getItem('hexmap-atelier-export-format') === 'png') $('#exportFormat input[value=png]').checked = true; } catch (e) {}
+  $('#btnExport').onclick = () => { updateExportOptions(); $('#exportDialog').showModal(); };
   $('#exportCancel').onclick = () => $('#exportDialog').close();
   $('#exportGo').onclick = async () => {
-    const dpi = +$('#exportScale').value, fmt = $('#exportFormat').value;
+    const dpi = resolution(), fmt = format();
+    if (!dpi) return;
     $('#exportDialog').close();
     $('#busy').hidden = false;
     $('#busy').textContent = 'Exporting…';
@@ -87,17 +130,17 @@ window.MM.createExport = function ({ getDoc, el, download, baseName }) {
     try {
       await document.fonts.ready;
       if (MM.Campaign.isCampaign(getDoc()) && MM.NetworkPanel) await MM.NetworkPanel.finish(); // roads left straight in graph view get their shapes
+      await traceReady();
       const doc = getDoc();
       const { k, W, H } = exportSize(dpi);
-      map = MM.renderMap(Object.assign({}, doc, { style: Object.assign({}, doc.style, { staffCheck: false }) }), k, { once: true }); // the hex check is preview only
+      if (W * H > MAX_EXPORT_PX) throw Error('Sheet too large. Choose a lower resolution.');
+      map = MM.renderMap(doc, k, { once: true });
       // a browser short of memory hands back a canvas that draws nothing: say so rather than save an empty file
       if (!drew(map)) throw new Error(`the browser ran out of memory for ${W} × ${H} pixels. Try a lower dpi, or close other tabs`);
       sheet = document.createElement('canvas');
       sheet.width = W; sheet.height = H;
       const sc = sheet.getContext('2d');
-      sc.fillStyle = doc.paper.marginColor || '#ffffff';
-      sc.fillRect(0, 0, W, H);
-      sc.drawImage(map, Math.round((W - map.width) / 2), Math.round((H - map.height) / 2));
+      paintSheet(sc, doc, map, k, W, H);
       const name = `${baseName()}-${doc.paper.size === 'custom' ? `${doc.paper.w}x${doc.paper.h}mm` : doc.paper.size}-${dpi}dpi.${fmt}`;
       if (fmt === 'pdf') {
         const { w, h } = doc.paper;
@@ -118,5 +161,5 @@ window.MM.createExport = function ({ getDoc, el, download, baseName }) {
     $('#busy').hidden = true;
   };
 
-  return { updateExportOptions };
+  return { updateExportOptions, paintSheet };
 };

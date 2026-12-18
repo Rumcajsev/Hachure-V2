@@ -1,0 +1,938 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inspector settings</title>
+<style>
+/* Tokens copied from css/app.css so the prototype reads as the editor, plus the inspector's sizing scale. */
+:root {
+  color-scheme: dark;
+  --bg: #1d1c1a; --panel: #262522; --panel2: #2e2d29; --line: #3b3934; --line2: #4c4941;
+  --text: #e6e1d3; --label: #d8d2c3; --muted: #9d978a; --accent: #c9a75a; --accent2: #8f2f27;
+  --warn: #f0c36a; --error: #ef9986; --field: #1b1a18; --well: #191917;
+  /* One control height, two radii, one spacing scale. */
+  --h: 34px; --r: 8px; --r-in: 5px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
+  /* Inspector: label column plus a fixed right-hand control column. */
+  --panelW: 360px; --ctlW: 224px; --gap: 12px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h); padding: 0 12px;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; white-space: nowrap; }
+button:hover:enabled { border-color: #5a564d; background: #36342f; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid #e6c982; outline-offset: 2px; }
+button.primary { background: var(--accent); color: #1d1c1a; border-color: var(--accent); font-weight: 600; }
+button.primary:hover:enabled { background: #d8b86c; border-color: #d8b86c; }
+button.danger { color: #f0a69d; }
+button svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Fields share height, radius and border. */
+select, input[type=text], input[type=number], textarea { width: 100%; min-width: 0; background: var(--field); border: 1px solid var(--line); border-radius: var(--r); }
+select, input[type=text] { height: var(--h); padding: 0 10px; }
+select { appearance: none; -webkit-appearance: none; padding-right: 30px; cursor: pointer; text-overflow: ellipsis;
+  background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5' fill='none' stroke='%239d978a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center / 11px 8px; }
+:is(select, input[type=text], textarea):hover { border-color: var(--line2); }
+:is(select, input[type=text], textarea):focus { border-color: var(--accent); }
+:is(input, textarea):focus-visible { outline: none; }
+[aria-invalid=true]:is(input, textarea) { border-color: var(--error); }
+textarea { display: block; padding: 8px 10px; resize: vertical; min-height: 76px; line-height: 1.45; }
+input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Page layout: map sample left, floating inspector right. Stacks on narrow screens. */
+#app { display: grid; grid-template-columns: minmax(0, 1fr) var(--panelW); gap: var(--gap); padding: var(--gap); min-height: 100vh; align-items: start; }
+.float { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.45); }
+#stage { position: sticky; top: var(--gap); display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+#bar { display: flex; align-items: center; gap: var(--s2); padding: 6px 6px 6px 14px; flex-wrap: wrap; }
+#bar h1 { margin: 0 auto 0 0; font: 700 16px "Zilla Slab", Georgia, serif; color: var(--accent); }
+#bar .history { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 92px; text-align: right; }
+#sheetWrap { position: relative; padding: 18px; display: grid; place-items: center; background:
+  radial-gradient(circle at 30% 20%, #2a2925, #1a1917 75%); border-radius: 12px; border: 1px solid var(--line); }
+#sheet { width: 100%; max-height: calc(100vh - 180px); display: block; filter: drop-shadow(0 8px 18px #0008); touch-action: none; }
+#sheet.placing { cursor: crosshair; }
+#previewTag { position: absolute; top: 10px; left: 12px; padding: 3px 8px; border-radius: var(--r-in); background: rgba(20,19,17,.85); color: var(--accent); font-size: 12px; }
+#hint { min-height: 30px; padding: 6px 12px; background: rgba(20,19,17,.82); border-radius: var(--r); color: #cfc8b8; font-size: 12.5px; }
+#hint:empty { visibility: hidden; }
+
+#panel { display: flex; flex-direction: column; min-height: 0; }
+#tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 var(--s2); }
+#tabs button { flex: 1; height: 44px; background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 2px 0 0; color: var(--muted); font-weight: 600; }
+#tabs button:hover { color: var(--text); background: none; }
+#tabs button[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }
+.tab[hidden] { display: none; }
+
+/* 1. Sections: sentence-case heading, divider between sections, one vertical rhythm inside. */
+section { display: flex; flex-direction: column; gap: var(--s3); padding: 18px var(--s4) 20px; border-bottom: 1px solid var(--line); }
+section:last-child { border-bottom: 0; }
+h3 { margin: 0 0 2px; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text); }
+hr { width: 100%; margin: var(--s1) 0; border: 0; border-top: 1px solid var(--line); }
+
+/* 2. Labelled rows: label column + fixed control column, or stacked full width. */
+.row { display: grid; grid-template-columns: minmax(0, 1fr) var(--ctlW); align-items: center; column-gap: var(--s3); min-height: var(--h); }
+.row .lbl { font-size: 13px; font-weight: 500; color: var(--label); min-width: 0; overflow-wrap: anywhere; }
+.row .ctl { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.row .ctl > * { flex: 1 1 auto; min-width: 0; }
+.row.stack { grid-template-columns: minmax(0, 1fr); row-gap: var(--s2); }
+.rowHead { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 20px; }
+.rowHead .aside { display: flex; align-items: center; gap: 6px; flex: none; }
+.row:has(:disabled:not(.reset, .stepBtn)) .lbl { color: var(--muted); }
+
+/* 3. Toggle switch on a real checkbox; the whole row is the label. */
+label.row.check { grid-template-columns: minmax(0, 1fr) auto; min-height: 36px; margin: -1px calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r); cursor: pointer; }
+label.row.check:hover { background: #ffffff07; }
+.switch { appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 38px; height: 22px; margin: 0; border-radius: 11px;
+  background: #3a3833; border: 1px solid #55514a; cursor: pointer; transition: background .15s, border-color .15s; }
+.switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #d3ccbd;
+  box-shadow: 0 1px 2px #0007; transition: transform .15s; }
+.switch:checked { background: var(--accent); border-color: var(--accent); }
+.switch:checked::before { transform: translateX(16px); background: #1d1c1a; }
+label.check:hover .switch:not(:checked) { border-color: #6a655b; }
+
+/* 4. Segmented buttons: buttons fill the 34px well (32px hit area); the pressed look is inset. */
+.seg { display: flex; width: 100%; height: var(--h); background: var(--well); border: 1px solid #44433e; border-radius: var(--r); }
+.seg button { flex: 1 1 0; min-width: 0; position: relative; height: 100%; padding: 0 4px; gap: 4px; border: 0; border-radius: calc(var(--r) - 1px);
+  background: transparent; color: #c5c2ba; font-size: 12.5px; font-weight: 500; }
+.seg button + button::before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 1px; background: #464540; }
+.seg button[aria-pressed=true]::before, .seg button[aria-pressed=true] + button::before { display: none; }
+.seg button:hover:enabled { background: transparent; box-shadow: inset 0 0 0 2px var(--well), inset 0 0 0 40px #34332f; color: white; border: 0; }
+.seg button[aria-pressed=true] { color: white; box-shadow: inset 0 0 0 2px var(--well), inset 0 0 0 40px #595854, inset 0 3px 0 0 #ffffff1c; }
+.seg button[aria-pressed=true]:hover { box-shadow: inset 0 0 0 2px var(--well), inset 0 0 0 40px #615f5a, inset 0 3px 0 0 #ffffff1c; }
+.seg button span { overflow: hidden; text-overflow: ellipsis; }
+.seg svg { width: 16px; height: 14px; stroke-width: 1.5; }
+.seg .serif { font: 14px Georgia, serif; } .seg .italic { font: italic 14px Georgia, serif; } .seg .sans { font-size: 13.5px; }
+
+/* 6. Colour strip and mixer (js/colours.js) */
+.colourStrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.3fr); gap: 5px; width: 100%; }
+.colourStrip > button { height: var(--h); padding: 0; border: 1px solid #ffffff2e; border-radius: var(--r-in); }
+.colourStrip > button:hover:enabled { border-color: #ffffff60; }
+.colourStrip > button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.colourStrip > button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.colourStrip .tick { width: 14px; height: 14px; stroke-width: 2.2; }
+.colourStrip > button:not([aria-pressed=true]) .tick { display: none; }
+.colourStrip > button.customColour { background: var(--panel2); gap: 3px; }
+.colourStrip .wheel { width: 16px; height: 16px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1.5px #1d1c1acc;
+  background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
+.colourStrip .chev { width: 9px; height: 9px; stroke-width: 2; }
+.colourPop { position: fixed; inset: auto; margin: 0; padding: 14px; width: 236px; background: var(--panel2); color: var(--text); border: 1px solid #555147; border-radius: 10px; box-shadow: 0 8px 24px #0007; }
+.colourPlane { height: 116px; background-image: linear-gradient(transparent,black), linear-gradient(to right,white,transparent); position: relative; border-radius: var(--r-in); cursor: crosshair; touch-action: none; }
+.colourPlane i { position: absolute; width: 14px; height: 14px; border: 2px solid white; box-shadow: 0 0 2px 1px #0009; border-radius: 50%; transform: translate(-50%,-50%); pointer-events: none; }
+.colourPop input[type=range] { appearance: none; -webkit-appearance: none; display: block; padding: 0; margin: 14px 0; height: 14px; width: 100%; background: linear-gradient(to right,red,yellow,lime,cyan,blue,magenta,red); border-radius: 7px; cursor: pointer; }
+.colourPop input::-webkit-slider-thumb { -webkit-appearance: none; height: 20px; width: 10px; border: 2px solid white; box-shadow: 0 0 2px black; border-radius: 4px; background: transparent; }
+.colourPop input::-moz-range-thumb { height: 16px; width: 6px; border: 2px solid white; border-radius: 4px; background: transparent; }
+.colourActions { display: flex; align-items: center; gap: var(--s2); }
+.colourActions span { width: var(--h); height: var(--h); border-radius: var(--r-in); border: 1px solid #ffffff30; flex: none; }
+.colourActions input[type=text] { flex: 1; font: 13px ui-monospace, monospace; background: var(--bg); }
+
+/* 7. Numeric stepper: [ −  12 mm  + ], no native spinners. */
+.stepper { display: flex; align-items: stretch; width: 100%; height: var(--h); background: var(--field); border: 1px solid var(--line); border-radius: var(--r); }
+.stepper:hover { border-color: var(--line2); }
+.stepper:focus-within { border-color: var(--accent); }
+.stepper.invalid { border-color: var(--error); }
+.stepper.compact { width: 132px; flex: none; }
+.stepBtn { flex: 0 0 32px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: calc(var(--r) - 1px); background: transparent; color: var(--text); }
+.stepBtn:hover:enabled { background: #ffffff10; border: 0; }
+.stepBtn:active:enabled { background: #ffffff1c; }
+.stepBtn:disabled { opacity: .3; }
+.stepBtn svg { width: 14px; height: 14px; stroke-width: 1.8; }
+.stepField { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; border-inline: 1px solid var(--line); cursor: text; }
+.stepField input[type=number] { flex: 1 1 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; }
+.stepField abbr { flex: 1 1 0; color: var(--muted); font-size: 12px; text-decoration: none; }
+
+/* 8. Full-width slider: 32px hit area, 4px track with fill, 18px thumb; centred sliders mark their default. */
+.slider { position: relative; display: flex; align-items: center; width: 100%; height: 32px; }
+.slider.centred::before { content: ''; position: absolute; left: 50%; top: 7px; bottom: 7px; width: 2px; margin-left: -1px; border-radius: 1px; background: #807a6d; }
+.range { --a: 0; --b: 0; --track: #46433c; --fill: var(--accent);
+  appearance: none; -webkit-appearance: none; position: relative; z-index: 1; width: 100%; height: 32px; margin: 0; background: transparent; cursor: pointer; }
+.range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--track) calc(9px + var(--a) * (100% - 18px)), var(--fill) 0 calc(9px + var(--b) * (100% - 18px)), var(--track) 0); }
+.range::-moz-range-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--track) calc(9px + var(--a) * (100% - 18px)), var(--fill) 0 calc(9px + var(--b) * (100% - 18px)), var(--track) 0); }
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%;
+  background: #efe7d4; border: 2px solid var(--accent); box-shadow: 0 1px 3px #0009; transition: transform .1s; }
+.range::-moz-range-thumb { box-sizing: border-box; width: 18px; height: 18px; border-radius: 50%; background: #efe7d4; border: 2px solid var(--accent); box-shadow: 0 1px 3px #0009; }
+.range:hover::-webkit-slider-thumb { transform: scale(1.1); }
+.range:focus-visible { outline: none; }
+.range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px #e6c98299, 0 1px 3px #0009; }
+.range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px #e6c98299; }
+.readout { min-width: 52px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
+.readout.changed { color: var(--accent); }
+
+/* 9. Reset to default: a full-size button in a fixed slot, dimmed (never hidden) at the default. */
+.reset { flex: none; width: var(--h); padding: 0; color: var(--accent); background: transparent; border-color: var(--line); }
+.reset:disabled { color: var(--muted); opacity: .35; }
+
+/* 10 + 11. Text fields */
+.counter { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.counter.over { color: var(--error); }
+
+/* 13. Hints and validation */
+.help { margin: -4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.help[hidden] { display: none; }
+.help kbd { background: var(--field); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font: 11px system-ui, sans-serif; }
+.help.warn { color: var(--warn); }
+.help.error { color: var(--error); }
+.help.error::before { content: '⚠ '; }
+
+/* 12. Tool and command buttons */
+.toolBtn { width: 100%; font-weight: 600; }
+.toolBtn[aria-pressed=true], .toolBtn[aria-pressed=true]:hover:enabled { background: var(--accent); border-color: var(--accent); color: #1d1c1a; box-shadow: inset 0 2px 4px #0003; }
+.btnrow { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+
+/* Inventory tab */
+.inventory { list-style: none; padding: 0; margin: 0 calc(-1 * var(--s2)); counter-reset: n; }
+.inventory li { counter-increment: n; }
+.inventory button { width: 100%; height: auto; min-height: 44px; display: grid; grid-template-columns: 24px 1fr; gap: 2px 6px; justify-items: start; text-align: left; white-space: normal; background: none; border: 0; border-radius: var(--r); padding: 7px var(--s2); }
+.inventory button::before { content: counter(n); grid-row: span 2; color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 600; }
+.inventory b { font-weight: 600; }
+.inventory small { color: var(--muted); font-size: 12px; }
+[data-kind].flash { animation: flash 1.2s ease-out; border-radius: var(--r); }
+@keyframes flash { 0%, 40% { box-shadow: 0 0 0 4px #c9a75a40, 0 0 0 2px var(--accent); background: #c9a75a1c; } 100% { box-shadow: 0 0 0 2px transparent; } }
+
+@media (max-width: 760px) {
+  #app { grid-template-columns: 100%; padding: 8px 16px; }
+  #stage { position: static; }
+  #sheet { max-height: 56vh; }
+  #bar { flex-wrap: nowrap; }
+  #bar h1 { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #bar .history { min-width: 0; white-space: nowrap; }
+  #sheetWrap { padding: 10px; }
+  #panel { width: 100%; }
+}
+@media (max-width: 400px) {
+  .row:not(.check, .stack) { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+  #bar .history { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { [data-kind].flash { animation-duration: .01s; } .switch, .switch::before { transition: none; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <main id="stage" aria-label="Map sample">
+    <div id="bar" class="float">
+      <h1>Hachure · settings</h1>
+      <span class="history" id="historyText" aria-live="polite"></span>
+      <button type="button" id="undo" title="Undo (Ctrl+Z)">Undo</button>
+      <button type="button" id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+    </div>
+    <div id="sheetWrap">
+      <span id="previewTag" hidden>Preview · not saved</span>
+      <svg id="sheet" viewBox="0 0 300 212" role="img" aria-labelledby="sheetTitle">
+        <title id="sheetTitle">Live map sample</title>
+      </svg>
+    </div>
+    <div id="hint" role="status"></div>
+  </main>
+
+  <aside id="panel" class="float" aria-label="Inspector">
+    <div id="tabs" role="tablist">
+      <button type="button" role="tab" id="tab-settings" aria-controls="pane-settings" aria-selected="true">Layout</button>
+      <button type="button" role="tab" id="tab-index" aria-controls="pane-index" aria-selected="false" tabindex="-1">Controls</button>
+    </div>
+    <div class="tab" id="pane-settings" role="tabpanel" aria-labelledby="tab-settings"></div>
+    <div class="tab" id="pane-index" role="tabpanel" aria-labelledby="tab-index" hidden>
+      <section>
+        <h3>Thirteen control types</h3>
+        <p class="help">Pick one to jump to its working example.</p>
+        <ol class="inventory" id="inventory"></ol>
+      </section>
+    </div>
+  </aside>
+</div>
+
+<script>
+'use strict';
+/* ---------- document, undo and preview ----------
+   The panel owns document changes. commit() makes one undo step and skips no-op changes; preview() draws a
+   temporary copy and never touches the saved document. Repeated steps of one control (stepper clicks, slider
+   arrow keys) passed with the same `merge` key within a moment become a single undo step. */
+const DEFAULTS = {
+  paper: '#efe4cc', edge: 'half', centre: true, hexSize: 19, lettering: 'serif',
+  border: { style: 'single', shape: 'rect', width: 0.6, color: '#1b1915' },
+  margin: 8, labelScale: 1, showGrid: true, title: 'Vale of Ostrów', notes: 'Fords passable after the second turn.\nWoods block line of sight.',
+  spaces: [],
+};
+const MERGE_MS = 1500;
+const clone = o => JSON.parse(JSON.stringify(o));
+let doc = clone(DEFAULTS);
+const undoStack = [], redoStack = [];
+let lastEntry = null; // the entry the latest commit pushed, the only one a merge may extend
+let previewDoc = null, previewOwner = null;
+let tool = null; // 'space' while placing a label space
+
+function commit(label, fn, { merge } = {}) {
+  const before = JSON.stringify(doc);
+  const next = clone(doc);
+  fn(next);
+  stopPreview();
+  if (JSON.stringify(next) === before) return false; // clicking the selected value adds no undo entry
+  const now = Date.now();
+  if (merge && lastEntry && lastEntry === undoStack.at(-1) && lastEntry.merge === merge && now - lastEntry.t < MERGE_MS) lastEntry.t = now;
+  else undoStack.push(lastEntry = { label, doc: before, merge, t: now });
+  redoStack.length = 0;
+  doc = next;
+  refresh();
+  say(label);
+  return true;
+}
+function preview(owner, fn) {
+  previewDoc = clone(doc); fn(previewDoc); previewOwner = owner; draw();
+}
+function stopPreview(owner) {
+  if (!previewDoc || (owner && owner !== previewOwner)) return;
+  previewDoc = previewOwner = null; draw();
+}
+function step(from, to, verb) {
+  const entry = from.pop();
+  if (!entry) return;
+  lastEntry = null;
+  to.push({ label: entry.label, doc: JSON.stringify(doc) });
+  doc = JSON.parse(entry.doc);
+  refresh();
+  say(verb + ' ' + entry.label.toLowerCase());
+}
+const undo = () => step(undoStack, redoStack, 'Undid');
+const redo = () => step(redoStack, undoStack, 'Redid');
+document.getElementById('undo').onclick = undo;
+document.getElementById('redo').onclick = redo;
+document.addEventListener('keydown', e => {
+  if (e.target.closest('input[type=text], input[type=number], textarea')) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  if (e.key === 'Escape' && tool) { setTool(null); say('Placing cancelled'); }
+});
+let sayTimer;
+function say(text) {
+  const hint = document.getElementById('hint');
+  hint.textContent = text;
+  clearTimeout(sayTimer);
+  if (!tool) sayTimer = setTimeout(() => { hint.textContent = ''; }, 2600);
+}
+
+/* ---------- small DOM helpers (mirroring js/app.js) ---------- */
+let fieldId = 0;
+function el(tag, props = {}, on = {}) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'pressed') e.setAttribute('aria-pressed', String(!!v));
+    else if (k.startsWith('aria') && k !== 'ariaLabel') e.setAttribute('aria-' + k.slice(4).toLowerCase(), v);
+    else if (k === 'ariaLabel') e.setAttribute('aria-label', v);
+    else if (k === 'data') Object.assign(e.dataset, v);
+    else e[k] = v;
+  }
+  for (const k in on) e.addEventListener(k, on[k]);
+  return e;
+}
+const icon = (path, vb = '0 0 18 16') => `<svg aria-hidden="true" viewBox="${vb}"><path d="${path}"/></svg>`;
+const RESET_ICON = icon('M3 8a5 5 0 1 0 1.6-3.7M3 2.5v3h3', '0 0 16 16');
+const MINUS_ICON = icon('M3 8h10', '0 0 16 16'), PLUS_ICON = icon('M3 8h10M8 3v10', '0 0 16 16');
+const FOCUSABLE = 'input, select, textarea, button';
+/* Arrow keys move focus between a group's buttons, like a toolbar. */
+function arrowNav(group) {
+  group.addEventListener('keydown', e => {
+    const list = [...group.querySelectorAll(':scope > button:enabled')], i = list.indexOf(document.activeElement);
+    const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (i < 0 || !d) return;
+    e.preventDefault(); list[(i + d + list.length) % list.length].focus();
+  });
+}
+/* Track fill for .range sliders: from a to b, as fractions of the travel. */
+function fill(input, p, centre = null) {
+  p = Math.max(0, Math.min(1, p));
+  input.style.setProperty('--a', centre == null ? 0 : Math.min(p, centre));
+  input.style.setProperty('--b', centre == null ? p : Math.max(p, centre));
+}
+
+/* 1. Section with heading and optional divider */
+function section(title, kind = 1) {
+  const s = el('section', { data: { kind } });
+  const id = 'sec-' + ++fieldId;
+  s.setAttribute('aria-labelledby', id);
+  s.append(el('h3', { id, textContent: title }));
+  return s;
+}
+/* 2. Labelled row: a single field gets a <label for>; several fields become a named group.
+   Inline rows put the control in the fixed right-hand column; stacked rows put it full width under a header
+   whose right side (`aside`) holds a readout, counter, stepper or reset button. */
+function row(label, ctl, { hint, kind = 2, stack = false, aside = null } = {}) {
+  const d = el('div', { className: 'row' + (stack ? ' stack' : ''), data: { kind } });
+  const c = el('div', { className: 'ctl' });
+  c.append(...[].concat(ctl));
+  const fields = c.querySelectorAll('input, select, textarea');
+  const s = el(fields.length === 1 ? 'label' : 'span', { className: 'lbl', textContent: label, id: 'lbl-' + ++fieldId });
+  if (fields.length === 1) { fields[0].id ||= 'field-' + ++fieldId; s.htmlFor = fields[0].id; }
+  else {
+    const group = c.querySelector('[role=group]') || c;
+    if (group === c) c.setAttribute('role', 'group');
+    group.removeAttribute('aria-label'); group.setAttribute('aria-labelledby', s.id);
+  }
+  if (stack) {
+    const head = el('div', { className: 'rowHead' });
+    head.append(s);
+    if (aside) { const a = el('div', { className: 'aside' }); a.append(...[].concat(aside)); head.append(a); }
+    d.append(head, c);
+  } else d.append(s, c);
+  if (!hint) return d;
+  const frag = document.createDocumentFragment();
+  frag.append(d, hint);
+  return frag;
+}
+/* 13. Hint or validation message, tied to its field with aria-describedby. */
+function hint(text, field, cls = '') {
+  const p = el('p', { className: 'help ' + cls, id: 'hint-' + ++fieldId, data: { kind: 13 } });
+  p.innerHTML = text;
+  if (field) [].concat(field).forEach(f => f.setAttribute('aria-describedby', p.id));
+  return p;
+}
+/* 3. Toggle: a native checkbox drawn as a switch. Input and text share one label, so the whole row toggles it. */
+function checkRow(label, checked, commitFn, { disabled = false } = {}) {
+  const box = el('input', { type: 'checkbox', className: 'switch', checked, disabled, role: 'switch' }, { change: e => commitFn(e.target.checked) });
+  const l = el('label', { className: 'row check', data: { kind: 3 } });
+  l.append(el('span', { className: 'lbl', textContent: label }), box);
+  return l;
+}
+/* 4. Segmented buttons. choices: [value, visible text, svg path | class for a text sample, description].
+   Every choice shows its name; hover previews leave the document alone; arrow keys move. */
+function segmentRow(label, selected, choices, { commit: commitFn, previewFn, kind = 4, text = false }) {
+  const group = el('div', { className: 'seg', role: 'group' });
+  for (const [value, name, art, description] of choices) {
+    const b = el('button', { type: 'button', value, pressed: selected === value, title: description || '',
+      innerHTML: (text ? '' : icon(art)) + `<span${text ? ` class="${art}"` : ''}>${name}</span>` });
+    if (previewFn) {
+      b.onpointerenter = e => { if (e.pointerType === 'mouse' && value !== selected) preview(b, d => previewFn(d, value)); };
+      b.onpointerleave = b.onpointercancel = () => stopPreview(b);
+    }
+    b.onclick = () => { stopPreview(); if (value !== selected) commitFn(value); };
+    group.append(b);
+  }
+  arrowNav(group);
+  return row(label, group, { kind });
+}
+/* 5. Select, preserving numeric values. */
+function selectRow(label, value, options, commitFn, { numeric = false } = {}) {
+  const s = el('select', {}, { change: e => commitFn(numeric ? +e.target.value : e.target.value) });
+  for (const [v, text] of options) s.append(el('option', { value: v, textContent: text, selected: String(v) === String(value) }));
+  return row(label, s, { kind: 5 });
+}
+/* 7. Numeric stepper [ −  12 mm  + ].
+   − and + commit at once (merged into one undo step while clicking) and disable at the bounds.
+   In the field, arrows step (Shift ×10) and preview, typing is checked live and previews valid values,
+   Enter or leaving commits, Escape restores the saved value. */
+function stepper(value, { label, unit = 'mm', unitName = 'millimetres', min, max, step = 0.1, decimals = 2, compact = false,
+  commit: commitFn, previewFn, onInvalid }) {
+  const fmt = v => String(+(+v).toFixed(decimals));
+  const wrap = el('span', { className: 'stepper' + (compact ? ' compact' : ''), data: { kind: 7 } });
+  const input = el('input', { type: 'number', value: fmt(value), min, max, step, inputMode: 'decimal', autocomplete: 'off', ariaLabel: label + ' in ' + unitName });
+  const btn = (dir, html) => {
+    const b = el('button', { type: 'button', className: 'stepBtn', tabIndex: -1, innerHTML: html,
+      ariaLabel: (dir < 0 ? 'Decrease ' : 'Increase ') + label.toLowerCase(), title: (dir < 0 ? '−' : '+') + fmt(step) + ' ' + unit });
+    b.addEventListener('mousedown', e => e.preventDefault()); // keep focus where it is, usually the field
+    b.addEventListener('click', e => { const v = nudge(dir, e.shiftKey); show(v); commitFn(v); });
+    return b;
+  };
+  const dec = btn(-1, MINUS_ICON), inc = btn(1, PLUS_ICON);
+  const field = el('span', { className: 'stepField' }, { mousedown: e => { if (e.target !== input) { e.preventDefault(); input.focus(); } } });
+  field.append(input, el('abbr', { title: unitName, textContent: unit }));
+  wrap.append(dec, field, inc);
+  const parse = () => { const raw = input.value.trim(), v = raw === '' ? NaN : +raw; return Number.isFinite(v) && v >= min - 1e-9 && v <= max + 1e-9 ? +v.toFixed(decimals) : null; };
+  const bounds = v => { dec.disabled = v <= min + 1e-9; inc.disabled = v >= max - 1e-9; };
+  const check = () => {
+    const v = parse();
+    input.setAttribute('aria-invalid', String(v == null));
+    wrap.classList.toggle('invalid', v == null);
+    onInvalid?.(v == null ? `Enter ${fmt(min)}–${fmt(max)} ${unit}. Esc restores ${fmt(value)} ${unit}.` : null);
+    bounds(v ?? value);
+    return v;
+  };
+  const show = v => { input.value = fmt(v); check(); };
+  const snap = v => Math.min(max, Math.max(min, +(Math.round(v / step) * step).toFixed(6)));
+  const nudge = (dir, big) => snap((parse() ?? value) + dir * step * (big ? 10 : 1));
+  const restore = () => { show(value); stopPreview(input); };
+  const live = v => { if (previewFn && v != null) preview(input, d => previewFn(d, v)); else stopPreview(input); };
+  input.addEventListener('input', () => live(check()));
+  input.addEventListener('wheel', e => { if (document.activeElement === input) e.preventDefault(); }, { passive: false });
+  input.addEventListener('keydown', e => {
+    const dir = { ArrowUp: 1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key];
+    if (dir) { e.preventDefault(); const v = nudge(Math.sign(dir), e.shiftKey || Math.abs(dir) > 1); show(v); live(v); }
+    else if (e.key === 'Escape') { e.preventDefault(); restore(); }
+    else if (e.key === 'Enter') { e.preventDefault(); const v = check(); if (v != null) { if (v === value) stopPreview(input); else commitFn(v); } }
+  });
+  input.addEventListener('blur', () => { const v = parse(); if (v == null || v === value) restore(); else commitFn(v); });
+  check();
+  wrap.input = input;
+  wrap.setDisplay = show; // linked controls (the width slider) update the readout without committing
+  return wrap;
+}
+/* 9. Reset to default: full-size button in a fixed slot, enabled once the value differs. */
+function resetButton(label, defText, click) {
+  return el('button', { type: 'button', className: 'reset', innerHTML: RESET_ICON, title: 'Reset to default (' + defText + ')',
+    ariaLabel: 'Reset ' + label.toLowerCase() + ' to default' }, { click });
+}
+/* 8 + 9. Slider with readout and reset (default in the middle of the track, marked on it). */
+function defaultSlider(label, value, { min, max, def, step, fmtVal, commit: commitFn, previewFn }) {
+  const N = 1000, toPos = v => v <= def ? (v - min) / (def - min) / 2 : .5 + (v - def) / (max - def) / 2;
+  const snap = v => +(Math.round(v / step) * step).toFixed(3);
+  const fromPos = p => Math.abs(p - .5) < .012 ? def : snap(p < .5 ? min + (def - min) * p * 2 : def + (max - def) * (p - .5) * 2);
+  const wrap = el('div', { className: 'slider centred' });
+  const inp = el('input', { type: 'range', className: 'range', min: 0, max: N, step: 1, id: 'field-' + ++fieldId, data: { kind: 8 } });
+  wrap.append(inp);
+  const out = el('output', { className: 'readout', htmlFor: inp.id });
+  const reset = resetButton(label, fmtVal(def), () => commitFn(def));
+  reset.dataset.kind = 9;
+  const show = v => {
+    out.textContent = fmtVal(v);
+    inp.setAttribute('aria-valuetext', out.textContent + (v === def ? ', default' : ''));
+    out.classList.toggle('changed', v !== def);
+    fill(inp, toPos(v), .5);
+  };
+  const restore = () => { inp.value = Math.round(toPos(value) * N); show(value); stopPreview(inp); };
+  inp.value = Math.round(toPos(value) * N); show(value); reset.disabled = value === def;
+  inp.addEventListener('input', () => { const v = fromPos(inp.value / N); show(v); previewFn && preview(inp, d => previewFn(d, v)); });
+  inp.addEventListener('change', () => commitFn(fromPos(inp.value / N)));
+  // Keys step by value (the track is in positions, so native steps would stick to the default).
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Escape') return restore();
+    const cur = fromPos(inp.value / N), big = step * 5;
+    const next = { ArrowRight: cur + step, ArrowUp: cur + step, ArrowLeft: cur - step, ArrowDown: cur - step,
+      PageUp: cur + big, PageDown: cur - big, Home: min, End: max }[e.key];
+    if (next == null) return;
+    e.preventDefault();
+    const v = Math.min(max, Math.max(min, snap(next)));
+    inp.value = Math.round(toPos(v) * N); show(v); commitFn(v);
+  });
+  inp.addEventListener('pointercancel', restore);
+  return { slider: wrap, out, reset };
+}
+/* 10 + 11. Text field and multiline: live preview while typing, commit once on Enter or leaving, Escape cancels. */
+function textEdit(value, { multiline = false, max, commit: commitFn, previewFn, counter }) {
+  const f = multiline ? el('textarea', { value, rows: 3, spellcheck: true })
+    : el('input', { type: 'text', value, spellcheck: false, autocomplete: 'off' });
+  f.dataset.kind = multiline ? 11 : 10;
+  let cancelled = false;
+  const count = () => {
+    if (!counter) return;
+    counter.textContent = f.value.length + ' / ' + max;
+    counter.classList.toggle('over', f.value.length > max);
+    f.setAttribute('aria-invalid', String(f.value.length > max));
+  };
+  f.addEventListener('input', () => { count(); preview(f, d => previewFn(d, f.value.slice(0, max))); });
+  f.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); cancelled = true; f.value = value; count(); stopPreview(f); f.blur(); say('Edit cancelled'); }
+    const submit = multiline ? (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) : e.key === 'Enter';
+    if (submit) { e.preventDefault(); f.blur(); }
+  });
+  f.addEventListener('blur', () => {
+    if (cancelled) { cancelled = false; return; }
+    stopPreview(f);
+    if (f.value !== value) commitFn(f.value.slice(0, max));
+  });
+  count();
+  return f;
+}
+/* 6. Colour strip with five swatches and a remembered custom colour (port of js/colours.js). */
+const rememberedColours = new Map();
+const validHex = /^#[0-9a-f]{6}$/i;
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const hexOf = c => '#' + c.map(n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')).join('');
+const isLight = hex => { const [r, g, b] = rgb(hex); return .299 * r + .587 * g + .114 * b > 150; };
+const PAPERS = ['#ffffff', '#f7f3e8', '#efe4cc', '#dccfb7', '#dededb'];
+const INKS = ['#1b1915', '#513728', '#13324a', '#394737', '#8f2f27'];
+const TICK = icon('M3.5 8.5l3 3 6-7', '0 0 16 16').replace('<svg', '<svg class="tick"');
+const CHEV = icon('M2 3.5l2.5 2.5L7 3.5', '0 0 9 9').replace('<svg', '<svg class="chev"');
+function colourStrip(label, value, colours, commitFn, { memory, disabled = false } = {}) {
+  let selected = colours.indexOf(value.toLowerCase());
+  const strip = el('div', { className: 'colourStrip', role: 'group', ariaLabel: label, data: { kind: 6 } });
+  const button = (title, click) => {
+    const b = el('button', { type: 'button', disabled, title, ariaLabel: title }, { click });
+    strip.append(b); return b;
+  };
+  const choose = (next, i) => { if (next === value && i === selected) return; value = next; selected = i; paint(); commitFn(next); };
+  const buttons = colours.map((c, i) => {
+    const b = button(c.toUpperCase(), () => choose(c, i));
+    b.style.backgroundColor = c; b.style.color = isLight(c) ? '#1d1c1a' : '#fff'; b.innerHTML = TICK;
+    return b;
+  });
+  const custom = button('Custom colour', null);
+  custom.className = 'customColour';
+  custom.setAttribute('aria-haspopup', 'dialog');
+  const pop = el('div', { className: 'colourPop', role: 'dialog', ariaLabel: label + ' custom colour' });
+  pop.popover = 'auto';
+  strip.append(pop);
+  custom.popoverTargetElement = pop;
+  pop.addEventListener('beforetoggle', e => {
+    if (e.newState === 'open') mixer(pop, custom, rememberedColours.get(memory) || value, next => choose(next, colours.indexOf(next)));
+  });
+  arrowNav(strip);
+  function paint() {
+    if (selected < 0) rememberedColours.set(memory, value);
+    buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === selected)));
+    custom.setAttribute('aria-pressed', String(selected < 0));
+    custom.style.backgroundColor = selected < 0 ? value : '';
+    custom.style.color = selected < 0 ? (isLight(value) ? '#1d1c1a' : '#fff') : '';
+    custom.innerHTML = '<i class="wheel" aria-hidden="true"></i>' + CHEV;
+    const mem = rememberedColours.get(memory);
+    custom.title = 'Custom colour…' + (mem ? ' ' + mem.toUpperCase() : '');
+    custom.setAttribute('aria-label', custom.title);
+  }
+  paint();
+  return strip;
+}
+function mixer(pop, anchor, initial, commitFn) {
+  pop.innerHTML = `
+    <div class="colourPlane" tabindex="0" role="slider" aria-label="Saturation and brightness. Use arrow keys"><i></i></div>
+    <input type="range" min="0" max="359" step="1" aria-label="Hue">
+    <div class="colourActions"><span aria-hidden="true"></span><input type="text" aria-label="Hex colour" spellcheck="false">
+    <button type="button" class="primary">Apply</button></div>`;
+  const plane = pop.firstElementChild, hue = pop.querySelector('input'), field = pop.querySelector('[type=text]');
+  const sample = pop.querySelector('span'), apply = pop.querySelector('button');
+  let h = 0, s = 0, v = 0;
+  const read = hex => {
+    const [r, g, b] = rgb(hex), max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+    if (d) h = (360 + 60 * (max === r ? (g - b) / d : max === g ? 2 + (b - r) / d : 4 + (r - g) / d)) % 360;
+    s = max ? d / max : 0; v = max / 255; hue.value = h;
+  };
+  const draw = (typing = false) => {
+    const hex = hexOf([5, 3, 1].map(n => { const k = (n + h / 60) % 6; return 255 * v * (1 - s * Math.max(0, Math.min(k, 4 - k, 1))); }));
+    plane.style.backgroundColor = 'hsl(' + h + ' 100% 50%)';
+    plane.firstChild.style.left = s * 100 + '%'; plane.firstChild.style.top = (1 - v) * 100 + '%';
+    plane.setAttribute('aria-valuetext', `saturation ${Math.round(s * 100)}%, brightness ${Math.round(v * 100)}%`);
+    sample.style.background = hex;
+    if (!typing) field.value = hex.toUpperCase();
+    field.setAttribute('aria-invalid', 'false'); apply.disabled = false;
+  };
+  read(initial); draw();
+  hue.oninput = () => { h = +hue.value; draw(); };
+  field.oninput = () => {
+    const hex = '#' + field.value.trim().replace(/^#/, '');
+    if (validHex.test(hex)) { read(hex); draw(true); } else { field.setAttribute('aria-invalid', 'true'); apply.disabled = true; }
+  };
+  const clamp = x => Math.max(0, Math.min(1, x));
+  const move = e => { const r = plane.getBoundingClientRect(); s = clamp((e.clientX - r.left) / r.width); v = clamp(1 - (e.clientY - r.top) / r.height); draw(); };
+  plane.onpointerdown = e => { plane.setPointerCapture(e.pointerId); move(e); };
+  plane.onpointermove = e => { if (plane.hasPointerCapture(e.pointerId)) move(e); };
+  plane.onkeydown = e => {
+    const st = e.shiftKey ? .1 : .01;
+    if (e.key === 'ArrowLeft') s = clamp(s - st); else if (e.key === 'ArrowRight') s = clamp(s + st);
+    else if (e.key === 'ArrowUp') v = clamp(v + st); else if (e.key === 'ArrowDown') v = clamp(v - st); else return;
+    e.preventDefault(); draw();
+  };
+  apply.onclick = () => { const next = '#' + field.value.trim().replace(/^#/, '').toLowerCase(); pop.hidePopover(); anchor.focus({ preventScroll: true }); commitFn(next); };
+  pop.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter' && !apply.disabled) { e.preventDefault(); apply.click(); } };
+  pop.ontoggle = e => {
+    if (e.newState !== 'open') return;
+    const r = anchor.getBoundingClientRect();
+    pop.style.left = Math.max(4, Math.min(r.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 4)) + 'px';
+    pop.style.top = Math.max(4, r.bottom + pop.offsetHeight + 10 <= innerHeight ? r.bottom + 6 : r.top - pop.offsetHeight - 6) + 'px';
+    field.focus({ preventScroll: true }); field.select();
+  };
+}
+const dismissMixer = e => { const p = document.querySelector('.colourPop:popover-open'); if (p && (e.type === 'resize' || e.target.contains?.(p))) p.hidePopover(); };
+addEventListener('resize', dismissMixer);
+document.addEventListener('scroll', dismissMixer, true);
+
+/* 12. Commands and pressed tool buttons stay separate from saved values. */
+function setTool(next) {
+  tool = next;
+  document.getElementById('sheet').classList.toggle('placing', tool === 'space');
+  document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
+  const hintEl = document.getElementById('hint');
+  if (tool === 'space') { clearTimeout(sayTimer); hintEl.textContent = 'Click the sheet to place a 60 × 20 mm label space. Esc cancels.'; }
+  else hintEl.textContent = '';
+}
+
+/* ---------- the inspector ---------- */
+function build() {
+  const pane = document.getElementById('pane-settings');
+  // Remember which control had focus (by row key and position) so the rebuilt panel can return to it.
+  const active = document.activeElement, keyEl = active?.closest?.('#pane-settings [data-key]');
+  const focusKey = keyEl?.dataset.key;
+  const focusIdx = keyEl ? (keyEl.matches(FOCUSABLE) ? 0 : [...keyEl.querySelectorAll(FOCUSABLE)].indexOf(active)) : -1;
+  pane.querySelectorAll('.colourPop:popover-open').forEach(p => p.hidePopover());
+  pane.replaceChildren();
+  const keyed = (node, key) => { (node.dataset ? node : node.firstChild).dataset.key = key; return node; };
+
+  // Sheet
+  const sheet = section('Sheet');
+  sheet.append(keyed(row('Background', colourStrip('Background colour', doc.paper, PAPERS, v => commit('Background colour', d => { d.paper = v; }), { memory: 'paper' })), 'paper'));
+  sheet.append(keyed(selectRow('Hex size', doc.hexSize, [[16, '16 mm · small counters'], [19, '19 mm · standard'], [25, '25 mm · large']],
+    v => commit('Hex size', d => { d.hexSize = v; }), { numeric: true }), 'hexSize'));
+  sheet.append(keyed(segmentRow('Hex edges', doc.edge, [
+    ['clip', 'Clip', 'M14 2v12 M14 4.5H9L7 8l2 3.5h5', 'Clip: hexes are cut at the sheet edge'],
+    ['half', 'Half', 'M12 2v12 M8 8l2-3.5h4l2 3.5-2 3.5h-4z', 'Half: keep hexes whose centre is on the sheet'],
+    ['whole', 'Whole', 'M15 2v12 M3 8l2-3.5h4l2 3.5-2 3.5H5z', 'Whole: only complete hexes'],
+  ], { commit: v => commit('Hex edges', d => { d.edge = v; }), previewFn: (d, v) => { d.edge = v; } }), 'edge'));
+  if (doc.edge !== 'clip') sheet.append(keyed(checkRow('Centre on sheet', doc.centre, v => commit(v ? 'Centre on sheet' : 'Uncentre sheet', d => { d.centre = v; })), 'centre'));
+  sheet.append(keyed(checkRow('Show hex grid', doc.showGrid, v => commit(v ? 'Show grid' : 'Hide grid', d => { d.showGrid = v; })), 'grid'));
+  const marginText = 'Space between the sheet edge and the map. <kbd>↑</kbd> <kbd>↓</kbd> step, <kbd>Enter</kbd> saves.';
+  const marginMsg = hint(marginText);
+  const margin = stepper(doc.margin, { label: 'Margin', min: 0, max: 30, step: 0.5, decimals: 1,
+    commit: v => commit('Margin', d => { d.margin = v; }, { merge: 'margin' }), previewFn: (d, v) => { d.margin = v; },
+    onInvalid: msg => { marginMsg.className = 'help' + (msg ? ' error' : ''); marginMsg.innerHTML = msg || marginText; } });
+  margin.input.setAttribute('aria-describedby', marginMsg.id);
+  sheet.append(keyed(row('Margin', margin, { kind: 7, hint: marginMsg }), 'margin'));
+
+  // Border
+  const border = section('Border');
+  const b = doc.border;
+  border.append(keyed(segmentRow('Style', b.style, [
+    ['none', 'None', 'M5 8a4 4 0 1 0 8 0a4 4 0 1 0-8 0M6.2 10.8l5.6-5.6', 'No border'],
+    ['single', 'Single', 'M3 3h12v10H3z', 'Single line'],
+    ['double', 'Double', 'M2 2h14v12H2z M5 5h8v6H5z', 'Double line'],
+  ], { commit: v => commit('Border style', d => { d.border.style = v; }), previewFn: (d, v) => { d.border.style = v; } }), 'bstyle'));
+  if (b.style !== 'none') {
+    border.append(keyed(segmentRow('Shape', b.shape, [
+      ['rect', 'Rect', 'M3 3h12v10H3z', 'Rectangular frame'],
+      ['hex', 'Hex', 'M2 5l3.5-2.5L9 5l3.5-2.5L16 5v6l-3.5 2.5L9 11l-3.5 2.5L2 11z', 'Frame follows the hex edges'],
+    ], { commit: v => commit('Border shape', d => { d.border.shape = v; }), previewFn: (d, v) => { d.border.shape = v; } }), 'bshape'));
+    // 8. Slider and stepper linked: dragging previews, letting go commits once, typing commits on Enter.
+    const setWidth = v => commit('Border width', d => { d.border.width = v; }, { merge: 'bwidth' });
+    const widthMsg = hint('', null, 'error');
+    widthMsg.hidden = true;
+    const number = stepper(b.width, { label: 'Border width', min: 0.05, max: 4, step: 0.05, compact: true, commit: setWidth,
+      previewFn: (d, v) => { d.border.width = v; },
+      onInvalid: msg => { widthMsg.hidden = !msg; widthMsg.textContent = msg || ''; } });
+    number.input.setAttribute('aria-describedby', widthMsg.id);
+    const sMin = 0.05, sMax = Math.max(2, b.width);
+    const paint = v => { fill(slider, (v - sMin) / (sMax - sMin)); slider.setAttribute('aria-valuetext', +(+v).toFixed(2) + ' millimetres'); };
+    const slider = el('input', { type: 'range', className: 'range', min: sMin, max: sMax, step: 0.05, value: b.width }, {
+      input: () => { number.setDisplay(+slider.value); paint(+slider.value); preview(slider, d => { d.border.width = +slider.value; }); },
+      change: () => setWidth(+(+slider.value).toFixed(2)),
+      keydown: e => { if (e.key === 'Escape') { slider.value = b.width; number.setDisplay(b.width); paint(b.width); stopPreview(slider); } },
+      pointercancel: () => { slider.value = b.width; number.setDisplay(b.width); paint(b.width); stopPreview(slider); },
+    });
+    slider.dataset.kind = 8;
+    paint(b.width);
+    const sliderWrap = el('div', { className: 'slider' });
+    sliderWrap.append(slider);
+    const widthReset = resetButton('Border width', DEFAULTS.border.width + ' mm', () => setWidth(DEFAULTS.border.width));
+    widthReset.disabled = b.width === DEFAULTS.border.width;
+    border.append(keyed(row('Width', sliderWrap, { kind: 8, stack: true, aside: [number, widthReset], hint: widthMsg }), 'bwidth'));
+    border.append(keyed(row('Colour', colourStrip('Border colour', b.color, INKS, v => commit('Border colour', d => { d.border.color = v; }), { memory: 'border' })), 'bcolour'));
+  } else {
+    border.append(hint('Width and colour return when a border is chosen.'));
+  }
+
+  // Labels
+  const labels = section('Title and labels');
+  const titleCount = el('span', { className: 'counter', ariaHidden: 'true' });
+  const titleField = textEdit(doc.title, { max: 40, counter: titleCount,
+    commit: v => commit('Title', d => { d.title = v; }), previewFn: (d, v) => { d.title = v; } });
+  const titleHelp = hint('Shown in the cartouche. <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels. 40 characters.', titleField);
+  labels.append(keyed(row('Title', titleField, { kind: 10, stack: true, aside: titleCount }), 'title'), titleHelp);
+  const notesCount = el('span', { className: 'counter', ariaHidden: 'true' });
+  const notes = textEdit(doc.notes, { multiline: true, max: 140, counter: notesCount,
+    commit: v => commit('Notes', d => { d.notes = v; }), previewFn: (d, v) => { d.notes = v; } });
+  const notesHelp = hint('Printed under the title. <kbd>⌘/Ctrl Enter</kbd> saves, <kbd>Esc</kbd> cancels. 140 characters.', notes);
+  labels.append(keyed(row('Notes', notes, { kind: 11, stack: true, aside: notesCount }), 'notes'), notesHelp);
+  labels.append(el('hr'));
+  labels.append(keyed(segmentRow('Lettering', doc.lettering, [
+    ['serif', 'Serif', 'serif', 'Upright serif'],
+    ['italic', 'Italic', 'italic', 'Italic serif'],
+    ['sans', 'Sans', 'sans', 'Sans serif'],
+  ], { text: true, commit: v => commit('Lettering', d => { d.lettering = v; }), previewFn: (d, v) => { d.lettering = v; } }), 'lettering'));
+  const size = defaultSlider('Label size', doc.labelScale, { min: 0.5, max: 2, def: 1, step: 0.05,
+    fmtVal: v => v.toFixed(2) + '×', commit: v => commit(v === 1 ? 'Reset label size' : 'Label size', d => { d.labelScale = v; }, { merge: 'labelScale' }),
+    previewFn: (d, v) => { d.labelScale = v; } });
+  labels.append(keyed(row('Label size', size.slider, { kind: 8, stack: true, aside: [size.out, size.reset] }), 'labelSize'));
+
+  // Tools and commands
+  const tools = section('Label space');
+  const toolRow = el('div', { className: 'row stack', data: { kind: 12, key: 'tool' } });
+  toolRow.append(el('button', { type: 'button', className: 'toolBtn', pressed: tool === 'space', data: { tool: 'space' },
+    title: 'Click the sheet to place a 60 × 20 mm label space. Esc cancels.',
+    innerHTML: icon('M2 6V3h3 M7.5 3h3 M13 3h3v3 M16 10v3h-3 M10.5 13h-3 M5 13H2v-3', '0 0 18 16') + '<span>Place label space</span>' },
+    { click: () => setTool(tool === 'space' ? null : 'space') }));
+  const cmds = el('div', { className: 'btnrow', data: { kind: 12, key: 'cmds' } });
+  cmds.append(
+    el('button', { type: 'button', textContent: 'Clear spaces (' + doc.spaces.length + ')', disabled: !doc.spaces.length },
+      { click: () => commit('Clear label spaces', d => { d.spaces = []; }) }),
+    el('button', { type: 'button', textContent: 'Reset layout', className: 'danger' },
+      { click: () => commit('Reset layout', d => { Object.assign(d, clone(DEFAULTS), { spaces: d.spaces }); }) }),
+  );
+  tools.append(toolRow, cmds, hint('A pressed tool stays on until used or cancelled. Commands act once and are never saved as settings.'));
+
+  pane.append(sheet, border, labels, tools);
+  if (focusKey) {
+    const target = pane.querySelector(`[data-key="${focusKey}"]`);
+    const list = !target ? [] : target.matches(FOCUSABLE) ? [target] : [...target.querySelectorAll(FOCUSABLE)];
+    const usable = f => f && !f.disabled && f.tabIndex >= 0;
+    const f = [list[focusIdx]].find(usable) || list.find(n => usable(n) && n.matches('[aria-pressed=true]')) || list.find(usable);
+    f?.focus({ preventScroll: true });
+  }
+}
+
+/* ---------- live map sample (SVG, sizes in mm on a 300 × 212 sheet) ---------- */
+const NS = 'http://www.w3.org/2000/svg';
+function s(tag, attrs, parent) {
+  const n = document.createElementNS(NS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  parent?.appendChild(n);
+  return n;
+}
+const FONTS = { serif: ['Georgia, serif', 'normal'], italic: ['Georgia, serif', 'italic'], sans: ['system-ui, sans-serif', 'normal'] };
+function draw() {
+  const d = previewDoc || doc, svg = document.getElementById('sheet');
+  document.getElementById('previewTag').hidden = !previewDoc;
+  [...svg.childNodes].forEach(n => { if (n.nodeName !== 'title') n.remove(); });
+  const W = 300, H = 212, m = d.margin, ink = d.border.color;
+  s('rect', { x: 0, y: 0, width: W, height: H, fill: d.paper }, svg);
+  const area = { x: m, y: m, w: W - 2 * m, h: H - 2 * m };
+  const defs = s('defs', {}, svg);
+  const clip = s('clipPath', { id: 'mapClip' }, defs);
+  s('rect', { x: area.x, y: area.y, width: area.w, height: area.h }, clip);
+  const pat = s('pattern', { id: 'woods', width: 4, height: 4, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(35)' }, defs);
+  s('line', { x1: 0, y1: 0, x2: 0, y2: 4, stroke: '#394737', 'stroke-width': .8, opacity: .55 }, pat);
+
+  // hexes (flat-top), r = hexSize / 2 across flats -> circumradius
+  const R = d.hexSize / Math.sqrt(3), dx = R * 1.5, dy = d.hexSize;
+  const hexes = [];
+  for (let c = -1; c * dx < area.w + R; c++) for (let r = -1; r * dy < area.h + dy; r++) {
+    const cx = c * dx, cy = r * dy + (c & 1 ? dy / 2 : 0);
+    const pts = [...Array(6)].map((_, i) => [cx + R * Math.cos(i * Math.PI / 3), cy + R * Math.sin(i * Math.PI / 3)]);
+    hexes.push({ cx, cy, pts });
+  }
+  let shown = hexes, offset = [area.x, area.y];
+  const inside = p => p[0] >= -.01 && p[0] <= area.w + .01 && p[1] >= -.01 && p[1] <= area.h + .01;
+  if (d.edge === 'whole') shown = hexes.filter(h => h.pts.every(inside));
+  if (d.edge === 'half') shown = hexes.filter(h => inside([h.cx, h.cy]));
+  if (d.edge !== 'clip' && d.centre && shown.length) {
+    const xs = shown.flatMap(h => h.pts.map(p => p[0])), ys = shown.flatMap(h => h.pts.map(p => p[1]));
+    const bx = d.edge === 'half' ? [Math.max(0, Math.min(...xs)), Math.min(area.w, Math.max(...xs))] : [Math.min(...xs), Math.max(...xs)];
+    const by = d.edge === 'half' ? [Math.max(0, Math.min(...ys)), Math.min(area.h, Math.max(...ys))] : [Math.min(...ys), Math.max(...ys)];
+    offset = [area.x + (area.w - (bx[1] - bx[0])) / 2 - bx[0], area.y + (area.h - (by[1] - by[0])) / 2 - by[0]];
+  }
+  // clipPathUnits default to the referencing element's own coordinates, so each clip is drawn in its group's space.
+  const mapG = s('g', d.edge === 'whole' ? {} : { 'clip-path': 'url(#mapClip)' }, svg);
+  const g = s('g', { transform: `translate(${offset[0]} ${offset[1]})` }, mapG);
+  const terrainClip = s('clipPath', { id: 'hexClip' }, defs);
+  shown.forEach(h => s('polygon', { points: h.pts.map(p => p.join(',')).join(' ') }, terrainClip));
+  const t = s('g', { 'clip-path': 'url(#hexClip)' }, g);
+  s('path', { d: 'M40 30C70 10 110 40 95 70S40 95 30 70 20 45 40 30Z', fill: '#9aa77d', opacity: .55 }, t);
+  s('path', { d: 'M40 30C70 10 110 40 95 70S40 95 30 70 20 45 40 30Z', fill: 'url(#woods)', stroke: '#394737', 'stroke-width': .5 }, t);
+  s('path', { d: 'M180 120C200 105 240 115 245 140S215 175 190 165 165 135 180 120Z', fill: '#9aa77d', opacity: .5 }, t);
+  s('path', { d: 'M-5 150C40 140 70 115 110 120S170 160 210 95 260 60 310 40', fill: 'none', stroke: '#13324a', 'stroke-width': 2.4, 'stroke-linecap': 'round', opacity: .8 }, t);
+  s('path', { d: 'M20 190L90 150L150 155L230 30', fill: 'none', stroke: '#8f2f27', 'stroke-width': 1, 'stroke-dasharray': '3 1.5' }, t);
+  if (d.showGrid) shown.forEach(h => s('polygon', { points: h.pts.map(p => p.join(',')).join(' '), fill: 'none', stroke: ink, 'stroke-width': .25, opacity: .45 }, g));
+
+  // labels
+  const [family, style] = FONTS[d.lettering], k = d.labelScale;
+  const label = (x, y, text, size, extra = {}) => {
+    const n = s('text', { x, y, 'font-family': family, 'font-style': style, 'font-size': size * k, fill: ink, 'text-anchor': 'middle', ...extra }, g);
+    n.textContent = text; return n;
+  };
+  label(70, 58, 'Las Grabowy', 5.5, { 'letter-spacing': .6 });
+  label(212, 145, 'Olszyna', 4.6);
+  label(150, 128, 'R. Warta', 4, { fill: '#13324a', 'font-style': 'italic', transform: 'rotate(-10 150 128)' });
+
+  // label spaces
+  d.spaces.forEach(sp => s('rect', { x: sp.x, y: sp.y, width: 60, height: 20, fill: d.paper, stroke: ink, 'stroke-width': .4, 'stroke-dasharray': '2 1.2' }, svg));
+
+  // cartouche
+  const cw = 92, ch = d.notes ? 32 : 18, cx = W - m - cw - 6, cy = H - m - ch - 6;
+  s('rect', { x: cx, y: cy, width: cw, height: ch, fill: d.paper, stroke: ink, 'stroke-width': .5 }, svg);
+  const title = s('text', { x: cx + cw / 2, y: cy + 10, 'text-anchor': 'middle', 'font-family': family, 'font-style': style, 'font-size': 6.4, 'font-weight': 600, fill: ink }, svg);
+  title.textContent = d.title || 'Untitled';
+  if (d.notes) d.notes.split('\n').slice(0, 3).forEach((line, i) => {
+    const n = s('text', { x: cx + 5, y: cy + 17 + i * 4.6, 'font-family': family, 'font-style': style, 'font-size': 3.3, fill: ink, opacity: .85 }, svg);
+    n.textContent = line.length > 52 ? line.slice(0, 51) + '…' : line;
+  });
+
+  // border
+  const bd = d.border;
+  if (bd.style !== 'none') {
+    const w = bd.width, gap = Math.max(1.2, w * 2.2);
+    const frame = inset => {
+      const x0 = area.x - inset, y0 = area.y - inset, x1 = area.x + area.w + inset, y1 = area.y + area.h + inset;
+      if (bd.shape === 'rect') return `M${x0} ${y0}H${x1}V${y1}H${x0}Z`;
+      const n = Math.max(2, Math.round((x1 - x0) / (d.hexSize * 1.2))), stp = (x1 - x0) / n, a = Math.min(4, d.hexSize / 5);
+      let p = `M${x0} ${y0 + a}`;
+      for (let i = 0; i < n; i++) p += `L${x0 + stp * (i + .5)} ${y0}L${x0 + stp * (i + 1)} ${y0 + a}`;
+      p += `V${y1 - a}`;
+      for (let i = n - 1; i >= 0; i--) p += `L${x0 + stp * (i + .5)} ${y1}L${x0 + stp * i} ${y1 - a}`;
+      return p + 'Z';
+    };
+    s('path', { d: frame(0), fill: 'none', stroke: ink, 'stroke-width': w, 'stroke-linejoin': 'miter' }, svg);
+    if (bd.style === 'double') s('path', { d: frame(gap), fill: 'none', stroke: ink, 'stroke-width': w * .6 }, svg);
+  }
+}
+document.getElementById('sheet').addEventListener('click', e => {
+  if (tool !== 'space') return;
+  const svg = e.currentTarget, pt = svg.createSVGPoint();
+  pt.x = e.clientX; pt.y = e.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const x = Math.round(Math.max(0, Math.min(240, p.x - 30))), y = Math.round(Math.max(0, Math.min(192, p.y - 10)));
+  setTool(null);
+  commit('Place label space', d => { d.spaces.push({ x, y }); });
+});
+
+/* ---------- inventory tab ---------- */
+const KINDS = [
+  ['Section', 'Sentence-case heading; dividers split sections.'],
+  ['Labelled row', 'Label column plus a fixed control column, or stacked.'],
+  ['Toggle', 'Switch on a native checkbox; the whole row toggles it.'],
+  ['Segmented buttons', 'Named choices with icons. Hover previews, arrows move.'],
+  ['Select', 'A longer list. Hex size keeps numeric values.'],
+  ['Colour', 'Five swatches plus a remembered custom mixer.'],
+  ['Number stepper', '− / + buttons, arrows step, Enter saves, Esc restores.'],
+  ['Slider with readout', 'Full-width track. Drag previews, release commits once.'],
+  ['Reset to default', 'Full-size button in a fixed slot; live once changed.'],
+  ['Text field', 'Live preview while typing; one undo step on commit.'],
+  ['Multiline input', 'Notes with a character budget and ⌘/Ctrl Enter.'],
+  ['Command and tool button', 'Commands act once; a pressed tool stays on.'],
+  ['Hint and validation', 'Messages tied to fields, saying how to fix input.'],
+];
+const inv = document.getElementById('inventory');
+KINDS.forEach(([name, text], i) => {
+  const li = el('li');
+  const btn = el('button', { type: 'button' }, { click: () => {
+    selectTab('settings');
+    const target = document.querySelector(`#pane-settings [data-kind="${i + 1}"]`);
+    if (!target) return;
+    const flashEl = target.matches('section') ? target : target.closest('.row') || target;
+    flashEl.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    flashEl.classList.remove('flash'); void flashEl.offsetWidth; flashEl.classList.add('flash');
+    const list = target.matches(FOCUSABLE) ? [target] : [...target.querySelectorAll(FOCUSABLE)];
+    list.find(f => !f.disabled && f.tabIndex >= 0)?.focus({ preventScroll: true });
+  } });
+  btn.append(el('b', { textContent: name }), el('small', { textContent: text }));
+  li.append(btn); inv.append(li);
+});
+function selectTab(name) {
+  for (const t of ['settings', 'index']) {
+    const on = t === name, tab = document.getElementById('tab-' + t);
+    tab.setAttribute('aria-selected', String(on)); tab.tabIndex = on ? 0 : -1;
+    document.getElementById('pane-' + t).hidden = !on;
+  }
+}
+document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('[role=tab]'); if (b) selectTab(b.id.slice(4)); });
+document.getElementById('tabs').addEventListener('keydown', e => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const next = document.getElementById('tab-settings').getAttribute('aria-selected') === 'true' ? 'index' : 'settings';
+  selectTab(next); document.getElementById('tab-' + next).focus();
+});
+
+let rebuildQueued = false;
+function refresh() {
+  draw();
+  if (rebuildQueued) return;
+  rebuildQueued = true;
+  setTimeout(rebuildUI); // after blur/change finish, so build() can return focus to the control the user moved to
+}
+function rebuildUI() {
+  rebuildQueued = false;
+  build();
+  document.getElementById('undo').disabled = !undoStack.length;
+  document.getElementById('redo').disabled = !redoStack.length;
+  document.getElementById('undo').title = undoStack.length ? 'Undo ' + undoStack.at(-1).label.toLowerCase() + ' (Ctrl+Z)' : 'Nothing to undo';
+  document.getElementById('redo').title = redoStack.length ? 'Redo ' + redoStack.at(-1).label.toLowerCase() + ' (Ctrl+Shift+Z)' : 'Nothing to redo';
+  document.getElementById('historyText').textContent = undoStack.length + (undoStack.length === 1 ? ' change' : ' changes');
+  if (tool) setTool(tool);
+}
+build(); refresh();
+</script>
+</body>
+</html>

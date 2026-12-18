@@ -428,7 +428,7 @@
     }
     // a source: an end on the map, away from its edge and from every other line
     const edge = across * 0.05;
-    const source = (l, x, y) => x > edge && y > edge && x < W - edge && y < H - edge && !kept.some((k) => k !== l && distTo(k.p, x, y) < S * 0.3);
+    const source = (l, x, y) => l.type !== 'canal' && x > edge && y > edge && x < W - edge && y < H - edge && !kept.some((k) => k !== l && distTo(k.p, x, y) < S * 0.3);
 
     const rivers = [];
     if (mode === 'real') {
@@ -461,7 +461,7 @@
         const meet = (c) => { for (const r of placed) if (r.corners.has(c)) return nearestOnDense(r.dense, G.xy[c * 2], G.xy[c * 2 + 1]); return null; };
         const centreOf = (x, y) => Hex.center(...Hex.fromPixel(x, y, doc), doc);
         const pts = swayed(corners, p, freedom, S, meet(path[0]), meet(path[path.length - 1]), centreOf).map(([x, y]) => [+x.toFixed(2), +y.toFixed(2)]);
-        placed.push({ p, path, corners: new Set(path), dense: MM.smoothPath(pts, S * 0.06) });
+        placed.push({ p, path, corners: new Set(path), dense: MM.riverPath(doc, { pts, type: l.type }, S * 0.06) });
         rivers.push({ pts, size: l.size, taperStart: a0 < 0 && source(l, p[0], p[1]), taperEnd: false, type: l.type, name: l.name });
       }
     }
@@ -498,14 +498,14 @@
     const counts = {};
     for (const r of out) counts[r.type] = (counts[r.type] || 0) + 1;
     // Replace when the map already has exactly these rivers: nothing to do
-    const look = (r) => JSON.stringify([r.pts, r.size, !!r.taperStart, !!r.taperEnd]);
+    const look = (r) => JSON.stringify([r.pts, r.size, !!r.taperStart, !!r.taperEnd, !!r.canal || r.type === 'canal']);
     const same = only === 'all' && doc.rivers.length === out.length && doc.rivers.every((r, i) => look(r) === look(out[i]));
     return { rivers: same ? [] : out, counts, replaced: only === 'all' && !same ? doc.rivers.length : 0, skipped, same };
   }
   // put the planned rivers on the map; 'all' replaces the rivers already there
   function applyRivers(doc, plan, only) {
     if (only === 'all') doc.rivers = [];
-    for (const r of plan.rivers) doc.rivers.push({ id: MM.uid(), pts: r.pts.map((q) => q.slice()), size: r.size, taperStart: r.taperStart, taperEnd: r.taperEnd });
+    for (const r of plan.rivers) doc.rivers.push({ id: MM.uid(), pts: r.pts.map((q) => q.slice()), size: r.size, taperStart: r.taperStart, taperEnd: r.taperEnd, ...(r.type === 'canal' ? { canal: true } : {}) });
   }
 
   MM.ImportLines = { WATER, SIZES, RANK, FREEDOM, readLines, linesRecord, countKinds, riversPlan, applyRivers, join, simplify, clip, length };

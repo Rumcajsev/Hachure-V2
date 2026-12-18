@@ -1,6 +1,6 @@
 /* Kinds of map: a hex battle map, a campaign map (js/campaign.js) or an area map (js/areas.js).
 
-   Every kind is drawn by the same renderers (MM.renderMap, MM.renderInk) with the same style, so a new look or style
+   Every kind is drawn by the same renderers (MM.renderMap) with the same style, so a new look or style
    setting reaches all of them. What differs by kind is kept here:
      - whether the hexes are the game's grid or only hidden terrain detail (hiddenGrid);
      - how mark sizes are read (markScale, renderDoc): on a map with hidden hexes, the sizes of marks (dots, slope
@@ -12,13 +12,14 @@
   const MM = window.MM;
   const SQ3 = Math.sqrt(3);
 
+  const names = { hex: 'Hex (Battle)', area: 'Area', campaign: 'Point to Point (Campaign)' };
   const KINDS = ['hex', 'campaign', 'area'];
   const of = (doc) => (doc && KINDS.includes(doc.kind) ? doc.kind : 'hex');
   const hiddenGrid = (doc) => of(doc) !== 'hex';
 
   const REF_HEX_MM = 25;
   const MARK_KEYS = ['hillSlope', 'slopeDotSpacing', 'slopeDotSize', 'forestDotSpacing', 'forestDotSize', 'marshSpacing', 'roadWidth',
-    'roadClearance', 'labelSize', 'gridWidth', 'inkHachLength'];
+    'roadClearance', 'labelSize', 'gridWidth'];
   // the hex radius marks are sized by, in map units
   const markScale = (doc) => (hiddenGrid(doc) ? (REF_HEX_MM * (MM.PXMM || 5)) / SQ3 : doc.hexSize);
   // the doc as the renderers should see it: on a map with hidden hexes, the mark sizes converted for its hexes
@@ -48,22 +49,21 @@
      size themselves by the hex, so they wait until they are sized on paper for maps with hidden hexes. */
   const NO_TOOLS = {
     hex: ['key'],
-    campaign: ['field', 'works', 'town', 'house', 'fort', 'marker', 'key'],
-    area: ['field', 'works', 'town', 'house', 'fort', 'marker'],
+    campaign: ['field', 'works', 'town', 'house', 'fort', 'marker', 'key', 'exclude'],
+    area: ['field', 'works', 'town', 'house', 'fort', 'marker', 'exclude'],
   };
   const hasTool = (doc, t) => !NO_TOOLS[of(doc)].includes(t);
   // style groups a kind has nothing to style with; groups tagged with a kind show only on that kind
   const NO_STYLE = {
     hex: [],
-    campaign: ['Field parcels', 'Fieldworks', 'Hex grid & markers'],
-    area: ['Field parcels', 'Fieldworks', 'Hex grid & markers'],
+    campaign: ['Field parcels', 'Fieldworks', 'Settlements', 'Hex grid & markers'],
+    area: ['Field parcels', 'Fieldworks', 'Settlements', 'Hex grid & markers'],
   };
   const showsStyle = (doc, group, tag) => (KINDS.includes(tag) ? of(doc) === tag : !NO_STYLE[of(doc)].includes(group));
 
-  // looks that draw only some kinds (the staff and operational maps are hex battle maps); another kind draws a map
-  // whose style names one of them in watercolour
+  // looks that draw only some kinds (if look.kinds is set); otherwise every look draws every map kind
   const hasLook = (doc, look) => !look.kinds || look.kinds.includes(of(doc));
   const lookFor = (doc) => { const look = MM.lookOf(doc.style); return hasLook(doc, look) ? look : MM.LOOKS.watercolour; };
 
-  MM.Kinds = { KINDS, of, hiddenGrid, REF_HEX_MM, MARK_KEYS, markScale, renderDoc, STYLE, startStyle, NO_TOOLS, hasTool, NO_STYLE, showsStyle, hasLook, lookFor };
+  MM.Kinds = { KINDS, names, of, hiddenGrid, REF_HEX_MM, MARK_KEYS, markScale, renderDoc, STYLE, startStyle, NO_TOOLS, hasTool, NO_STYLE, showsStyle, hasLook, lookFor };
 })();

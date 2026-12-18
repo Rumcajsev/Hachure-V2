@@ -1,0 +1,125 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Imperial Survey · Pass 04 Roads, Parcels, Settlements & Fortifications</title>
+<style>
+body{margin:auto;max-width:1180px;font:14px system-ui;color:var(--foreground,#302d24);padding:0 12px 32px}
+header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:14px 0 8px}
+strong{font:21px Georgia}main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+canvas{display:block;width:100%;background:#fcfae9;border:1px solid var(--border,#d9d1bc)}
+b{font:17px Georgia}small{display:block;opacity:.8;margin:4px 0 8px}
+label,button,select{cursor:pointer}button{background:none;color:inherit;text-align:left;border:0;padding:0}
+button[aria-pressed=true] b{text-decoration:underline;text-underline-offset:3px}
+section{overflow:auto}section canvas{width:680px;max-width:none}
+.controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+#crops canvas{width:100%;max-width:340px}
+@media(max-width:640px){main{gap:6px}b{font-size:14px}small{font-size:11px}}
+</style>
+<header>
+  <strong>04 · Roads, parcels, settlements &amp; fortifications</strong>
+  <div class="controls">
+    <select id="scene"></select>
+    <label><input id="grid" type="checkbox"> Source geometry</label>
+  </div>
+</header>
+<main id="heads"></main>
+<header id="sceneHead">Full plate · A / B</header>
+<main id="plates"></main>
+<header>1:1 detail crop · 310 × 220 px</header>
+<main id="crops"></main>
+<header><span id="title"></span><small style="margin:0">Click a heading above to inspect at 1:1</small></header>
+<section><canvas id="full"></canvas></section>
+<header>All four specimens · active treatment</header>
+<main id="strip" style="grid-template-columns:repeat(4,minmax(0,1fr));gap:8px"></main>
+<small>Pass 04 draws Hachure's own road classes, crossings, parcels, settlements, lone buildings, works and forts over the Pass 01B relief, Pass 02C Fine woodland and Pass 03B hydrography. Roads are layered across every road at once (halos, SE shadow, dark edges, paper ribbons) so junctions open with no seams; crossings replace the road over water. The overlay shows parcel polygons, road centrelines, crossing markers, fort and wall traces, building footprints and hexes.</small>
+<script src="../../js/util.js"></script>
+<script src="../../js/hex.js"></script>
+<script src="../../js/styles.js"></script>
+<script src="../../js/kinds.js"></script>
+<script src="../../js/render.js"></script>
+<script src="../../js/generator.js"></script>
+<script src="water.js"></script>
+<script src="features.js"></script>
+<script>
+const el = id => document.getElementById(id);
+const variants = [0, 1];
+const names = features.VARIANTS;
+const subs = [
+  'Lighter shadowed chaussée, broken tracks, whisper furrows, hatched town blocks, airy glacis',
+  'Sharper SE shadow, solid + dashed tracks, bold solid blocks, crisp parapets & Vauban glacis'
+];
+const cropBox = [
+  [190, 80, 310, 220],  // 01: crossroads village, yards, orchard & patchwork
+  [330, 40, 310, 220],  // 02: bastioned town, gate, stone bridge & railroad bridge
+  [118, 68, 310, 220],  // 03: Vauban fort, ravelins, glacis & entrenchment
+  [196, 16, 310, 220]   // 04: Rivoli · Garda, its bridge & the Gazzoli junction
+];
+let current = 1, activeScene = 0;
+
+features.SCENES.forEach((label, i) => {
+  const opt = document.createElement('option');
+  opt.textContent = label;
+  opt.value = i;
+  if (i === activeScene) opt.selected = true;
+  el('scene').append(opt);
+});
+
+const plates = [0, 1].map(i => {
+  const btn = document.createElement('button');
+  btn.innerHTML = '<b>' + names[i] + '</b><small>' + subs[i] + '</small>';
+  btn.onclick = () => { current = i; inspect(); drawStrip(); };
+  el('heads').append(btn);
+  return document.createElement('canvas');
+});
+
+function inspect() {
+  for (let i = 0; i < 2; i++) el('heads').children[i].setAttribute('aria-pressed', String(i === current));
+  el('title').textContent = names[current] + ' · ' + features.SCENES[activeScene] + ' · 1:1';
+  const c = el('full'); c.width = 680; c.height = 390;
+  c.getContext('2d').drawImage(plates[current], 0, 0);
+}
+
+function drawStrip() {
+  el('strip').replaceChildren();
+  const ov = el('grid').checked;
+  features.SCENES.forEach((label, idx) => {
+    const wrap = document.createElement('button');
+    wrap.style.textAlign = 'left';
+    const c = document.createElement('canvas');
+    if (idx === activeScene) { c.width = 680; c.height = 390; c.getContext('2d').drawImage(plates[current], 0, 0); }
+    else features(c, idx, variants[current], ov);
+    const cap = document.createElement('small');
+    cap.textContent = label;
+    if (idx === activeScene) cap.style.fontWeight = '700';
+    wrap.append(c, cap);
+    wrap.onclick = () => { activeScene = idx; el('scene').value = idx; draw(); };
+    el('strip').append(wrap);
+  });
+}
+
+function draw() {
+  const ov = el('grid').checked;
+  el('sceneHead').textContent = features.SCENES[activeScene] + ' · A / B';
+  el('plates').replaceChildren();
+  el('crops').replaceChildren();
+  const [cx, cy, cw, ch] = cropBox[activeScene];
+  for (let i = 0; i < 2; i++) {
+    features(plates[i], activeScene, variants[i], ov);
+    const thumb = document.createElement('canvas');
+    thumb.width = 680; thumb.height = 390;
+    thumb.getContext('2d').drawImage(plates[i], 0, 0);
+    el('plates').append(thumb);
+
+    const crop = document.createElement('canvas');
+    crop.width = cw; crop.height = ch;
+    crop.getContext('2d').drawImage(plates[i], -cx, -cy);
+    el('crops').append(crop);
+  }
+  inspect();
+  drawStrip();
+}
+
+el('scene').onchange = () => { activeScene = +el('scene').value; draw(); };
+el('grid').onchange = draw;
+draw();
+</script>

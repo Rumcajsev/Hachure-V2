@@ -14,7 +14,8 @@
      at: { q, r, lat, lon }, mph, orient,   // where the hex grid lay on the ground when it was read (see stale())
      area: [x0, y0, x1, y1],                // the map area it was read for, in map units (see grown())
      hexes: { 'q,r': [main, code, pct, code, pct, ...] },  // main type, then each class present, largest first
-   }
+     land: { 'q,r': code },                 // hexes with water in them: the main type of their land alone (the
+   }                                        // water left out), drawn on a water hex's land side (see landMain)
    Elevation:
      1. raw: the Terrarium height grid (MM.Sources.elevation), view-only, not saved;
      2. heights by hex (doc.heights): each hex's median height and how steep it is inside (the heights 10% and 90%
@@ -99,11 +100,28 @@
       for (const F of FEATURES) { let s = 0; for (const c of F.codes) s += share(k, c); if (s > bs) { bs = s; best = F.main; } }
       return best;
     };
+    // the main type of the land alone: the same rules over the shares with the water left out
+    const decideLand = (k, adj) => {
+      const land = total[k] - count[k * K + SLOT[80]];
+      if (land <= 0) return 0;
+      const ls = (code) => (code === 80 ? 0 : count[k * K + SLOT[code]] / land);
+      for (const F of FEATURES) {
+        if (F.main === 80) continue;
+        let s = 0;
+        for (const c of F.codes) s += ls(c);
+        if (s + adj(F.main) >= F.need) return F.main;
+      }
+      let best = 0, bs = -Infinity;
+      for (const c of OPEN) { const s = ls(c); if (s > 0 && s + adj(c) > bs) { bs = s + adj(c); best = c; } }
+      if (best) return best;
+      for (const F of FEATURES) { if (F.main === 80) continue; let s = 0; for (const c of F.codes) s += ls(c); if (s > bs) { bs = s; best = F.main; } }
+      return best;
+    };
     const raw = new Uint8Array(n), none = () => 0;
     for (let k = 0; k < n; k++) if (total[k]) raw[k] = decide(k, none);
     await rest();
     // one cleanup pass, read from the first answers so the order does not matter
-    const out = {}, counts = {};
+    const out = {}, counts = {}, landOut = {};
     for (let k = 0; k < n; k++) {
       if (!total[k]) continue;
       const [q, r] = list[k], tally = new Map();
@@ -120,8 +138,10 @@
       for (const [c, p] of cls) rec.push(c, p);
       out[Hex.key(q, r)] = rec;
       counts[main] = (counts[main] || 0) + 1;
+      // a hex with water in it also keeps the main type of its land, whatever share the water has
+      if (count[k * K + SLOT[80]] && count[k * K + SLOT[80]] < total[k]) { const lm = decideLand(k, adj); if (lm) landOut[Hex.key(q, r)] = lm; }
     }
-    return { hexes: out, counts };
+    return { hexes: out, counts, land: landOut };
   }
 
   // a middle layer as saved with the map: its hexes plus where the hex grid lay on the ground when it was read
@@ -140,7 +160,28 @@
     const a = rec && rec.area, tol = doc.hexSize * 0.5;
     return !!a && (a[0] > tol || a[1] > tol || a[2] < doc.width - tol || a[3] < doc.height - tol);
   }
-  const coverRecord = (doc, read) => record(doc, 'ESA WorldCover 2021 v200', { hexes: read.hexes });
+  const coverRecord = (doc, read) => record(doc, 'ESA WorldCover 2021 v200', { hexes: read.hexes, land: read.land || {} });
+  // a hex's land-cover share of one class (0..1), from its saved record
+  function classShare(rec, code) { if (!rec) return 0; for (let i = 1; i + 1 < rec.length; i += 2) if (rec[i] === code) return rec[i + 1] / 100; return 0; }
+  /* The main type of a hex's land alone, the water left out: saved by readCover; for a map read before that, worked
+     out from the saved shares (the same rules, without the neighbours). 0 when the hex is all water or not covered. */
+  function landMain(lc, key) {
+    const rec = lc && lc.hexes[key];
+    if (!rec) return 0;
+    if (lc.land && lc.land[key]) return lc.land[key];
+    const w = classShare(rec, 80);
+    if (!w) return rec[0];
+    if (lc.land) return 0; // read with land types: none saved means no land in it
+    const land = 1 - w;
+    if (land <= 0.005) return 0;
+    const ls = (code) => (code === 80 ? 0 : classShare(rec, code) / land);
+    for (const F of FEATURES) { if (F.main === 80) continue; let s = 0; for (const c of F.codes) s += ls(c); if (s >= F.need) return F.main; }
+    let best = 0, bs = 0;
+    for (const c of OPEN) if (ls(c) > bs) { bs = ls(c); best = c; }
+    if (best) return best;
+    for (const F of FEATURES) { if (F.main === 80) continue; let s = 0; for (const c of F.codes) s += ls(c); if (s > bs) { bs = s; best = F.main; } }
+    return best;
+  }
   /* Why a saved middle layer (land cover by default) no longer fits the map, or '' when it does: the location, the
      scale or the hex grid changed after it was read (a sub-metre drift is fine). */
   function stale(doc, lc = doc.landCover) {
@@ -163,12 +204,16 @@
      terrain yet; a hex painted clear by hand counts as empty). Returns { result: {'q,r': terrain|null} for every
      hex it applies to, changes: [['q,r', terrain|null]], counts: {terrain|'clear': hexes} }.
      o.fields false: cropland stays clear (a campaign map, where field hatching would cover most of the sheet). */
+  /* With imported shores on the map (doc.coast, js/coast.js), the sea decides which hexes are water: o.sea, or the
+     map's own (MM.Coast.gameSea; null when the shores leave the hexes alone). A hex the sea covers to its share
+     (sea.need) is water; one it only reaches takes the terrain of its land (see seaTerrain). */
   function terrainPlan(doc, lc, only = 'all', o = {}) {
     const result = {}, changes = [], counts = {}, fields = o.fields !== false;
+    const sea = o.sea !== undefined ? o.sea : MM.Coast && MM.Coast.gameSea ? MM.Coast.gameSea(doc) : null;
     for (const key in lc.hexes) {
       const cur = (doc.hexes[key] && doc.hexes[key].t) || null;
       if (only === 'empty' && cur) continue;
-      let t = terrainOf(lc.hexes[key][0]);
+      let t = sea ? seaTerrain(lc, key, sea.at(key), sea.need) : terrainOf(lc.hexes[key][0]);
       if (t === 'field' && !fields) t = null;
       result[key] = t;
       counts[t || 'clear'] = (counts[t || 'clear'] || 0) + 1;
@@ -176,6 +221,19 @@
     }
     return { result, changes, counts };
   }
+  /* The terrain of hex `key` with share s (0..1) of it at sea, need the share that makes a hex water: water when the
+     sea reaches need, or when inland water (the land cover's water beyond the sea) still fills half the hex; otherwise
+     the main type of its land alone (landMain), whatever share of it is sea. */
+  function seaTerrain(lc, key, s, need = 0.5) {
+    const rec = lc.hexes[key];
+    if (!rec) return s >= need ? 'water' : null;
+    if (s >= need) return 'water';
+    if (!(s > 0)) return terrainOf(rec[0]);
+    if (classShare(rec, 80) - s >= 0.5) return 'water';
+    return terrainOf(landMain(lc, key));
+  }
+  // what a hex's land side is drawn as (a water hex at the shore): the main type of its land alone, or null
+  const landTerrain = (lc, key, fields = true) => { const t = terrainOf(landMain(lc, key)); return t === 'water' || (t === 'field' && !fields) ? null : t; };
   function applyTerrain(doc, changes) {
     for (const [key, t] of changes) {
       const h = doc.hexes[key] || {};
@@ -278,6 +336,7 @@
   MM.Import = {
     CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, STEPS, AUTO_TOP, breather, record,
     readCover, coverRecord, stale, grown, countMains, terrainOf, terrainPlan, applyTerrain,
+    classShare, landMain, landTerrain, seaTerrain,
     readHeights, heightsRecord, autoStep, medianRange, levelBase, topLevel, levelsPlan, applyLevels,
   };
 })();

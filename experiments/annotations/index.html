@@ -1,0 +1,1635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Annotations · Hachure</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  --bg: #1d1c1a; --panel: #262522; --panel2: #2e2d29; --line: #3b3934;
+  --text: #e6e1d3; --muted: #9d978a; --accent: #c9a75a; --field: #1b1a18;
+  --gap: 12px; --panelW: 312px; --barH: 40px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+button, input { font: inherit; color: inherit; }
+button { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: #5a564d; background: #36342f; }
+button:disabled { opacity: .35; cursor: default; }
+:focus-visible { outline: 2px solid #e6c982; outline-offset: 2px; }
+input[type=text] { background: var(--field); border: 1px solid var(--line); border-radius: 4px; padding: 4px 7px; width: 100%; }
+input[type=text]:focus { border-color: #6a6457; outline: none; }
+.float { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.45); }
+button.icon { width: 30px; height: 28px; padding: 0; display: inline-grid; place-items: center; font-size: 16px; line-height: 1; }
+button.icon svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Map */
+#viewport { position: absolute; inset: 0; overflow: hidden; background: #151413; }
+#stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+#stage.panning { cursor: grabbing; }
+#stage.armed, #stage.armed [data-id] { cursor: crosshair; }
+#stage [data-id] { cursor: move; }
+#stage [data-handle] { cursor: pointer; }
+#stage [data-handle=rot] { cursor: grab; }
+#sheet { filter: drop-shadow(0 6px 24px rgba(0,0,0,.5)); }
+
+/* Left: brand and the single tool */
+#leftbar { position: absolute; left: var(--gap); top: var(--gap); bottom: var(--gap); pointer-events: none; z-index: 5; }
+#leftbar > * { pointer-events: auto; }
+#brandbar { height: var(--barH); display: flex; align-items: center; padding: 0 12px; }
+#brandbar .brand { font-family: Rockwell, "Zilla Slab", Georgia, serif; font-weight: 700; font-size: 16px; letter-spacing: .5px; color: var(--accent); }
+#tools { position: absolute; top: 50%; transform: translateY(-50%); padding: 5px; }
+#tools button { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: var(--accent); color: #1d1c1a; border-color: var(--accent); }
+#tools svg { width: 21px; height: 21px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Top right: Look */
+#viewActions { position: absolute; top: var(--gap); right: var(--gap); z-index: 5; }
+.seg { display: inline-flex; background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 2px; gap: 2px; }
+.seg button { border: 1px solid transparent; background: none; border-radius: 4px; padding: 3px 8px; color: var(--muted); min-width: 30px; height: 26px; display: inline-grid; place-items: center; }
+.seg button:hover { color: var(--text); background: #2b2a26; border-color: transparent; }
+.seg button.on { background: #3a3832; color: var(--text); border-color: #4c4941; }
+.seg svg { width: 22px; height: 16px; display: block; overflow: visible; }
+#look { height: var(--barH); align-items: center; padding: 0 5px; gap: 6px; border-radius: 10px; }
+#look .lbl { color: var(--muted); padding-left: 7px; }
+#look .seg button { padding: 3px 11px; }
+
+/* Inspector */
+#panel { position: absolute; right: var(--gap); top: calc(var(--gap) + var(--barH) + 8px); width: var(--panelW);
+  max-height: calc(100% - 2 * var(--gap) - var(--barH) - 8px); display: flex; flex-direction: column; overflow: hidden; z-index: 5; }
+#panel .scroll { overflow-y: auto; min-height: 0; }
+#panel h3 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); font-weight: 600; }
+#panelHead { display: flex; align-items: center; justify-content: space-between; padding: 11px 12px 0; }
+#tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 6px; margin-top: 4px; }
+#tabs button { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 9px 0 7px; color: var(--muted); font-weight: 600; letter-spacing: .3px; }
+#tabs button:hover { color: var(--text); }
+#tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
+#panel section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+#panel section:last-child { border-bottom: 0; }
+#swatches { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.swatch { position: relative; padding: 0; border-radius: 6px; overflow: hidden; background: var(--field); border: 1px solid var(--line); text-align: left; }
+.swatch:hover { background: var(--field); border-color: #625d52; }
+.swatch svg { display: block; width: 100%; aspect-ratio: 5 / 2; }
+.swatch .name { display: block; padding: 4px 7px 5px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swatch.current { border-color: #7d776a; }
+.swatch.current .name { color: var(--text); }
+.swatch.armed { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.swatch.armed .name { color: var(--accent); }
+.swatch .x { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; padding: 0; border-radius: 50%; font-size: 12px; line-height: 1; display: none; place-items: center; background: rgba(29,28,26,.85); border-color: transparent; color: var(--muted); }
+.swatch:hover .x { display: grid; }
+.swatch .x:hover { color: #f0a69d; }
+#tip { margin: 9px 0 0; color: var(--muted); font-size: 12px; min-height: 16px; }
+#selection[hidden] { display: none; }
+.selHead { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.selHead .of { color: var(--muted); font-size: 12px; }
+.selHead .of b { color: var(--text); font-weight: 500; }
+.selHead .reset { margin-left: auto; background: none; border: none; padding: 0; color: var(--accent); font-size: 12px; }
+.selHead .reset:hover { text-decoration: underline; background: none; }
+.row { display: grid; grid-template-columns: 50px 1fr; align-items: center; gap: 8px; margin: 7px 0; }
+.row > span { color: var(--muted); font-size: 12px; position: relative; }
+.row.changed > span { color: var(--text); }
+.row.changed > span::after { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 4px; margin-top: -2px; border-radius: 50%; background: var(--accent); }
+.row .seg { justify-self: start; }
+.inks { display: flex; gap: 8px; }
+.inks button { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(255,255,255,.16); }
+.inks button.on { border-color: var(--text); }
+.inks button:hover { border-color: #7d776a; }
+.inks button.on:hover { border-color: var(--text); }
+.actions { display: flex; gap: 6px; margin-top: 12px; }
+.actions .grow { flex: 1; }
+.actions form { display: flex; gap: 6px; flex: 1; }
+.actions form input { flex: 1; min-width: 0; }
+button.primary { background: var(--accent); color: #1d1c1a; border-color: var(--accent); font-weight: 600; }
+button.primary:hover { background: #d8b86c; }
+button.danger:hover { color: #f0a69d; }
+
+/* Bottom */
+#viewctl { position: absolute; left: 50%; transform: translateX(-50%); bottom: var(--gap); z-index: 6; display: flex; align-items: center; gap: 4px; padding: 5px 7px; height: var(--barH); }
+#viewctl button:not(:hover) { background: none; border-color: transparent; }
+#zoomCtl { display: flex; align-items: center; border-left: 1px solid var(--line); padding-left: 6px; margin-left: 2px; }
+#zoomLevel { width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+#hint { position: absolute; left: 76px; bottom: calc(var(--gap) + var(--barH) + 8px); max-width: calc(100% - var(--panelW) - 110px); padding: 5px 10px; background: rgba(20,19,17,.82); border-radius: 5px; color: #cfc8b8; font-size: 12px; pointer-events: none; z-index: 4; transition: color .2s; }
+#hint:empty { display: none; }
+#hint.flash { color: var(--accent); }
+kbd { font: 11px system-ui, sans-serif; background: #1b1a18; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+
+/* Inline text editing on the map */
+#editor { position: absolute; z-index: 3; white-space: pre; text-align: center; line-height: 1.2; outline: none;
+  padding: 2px 6px; border-radius: 3px; background: rgba(255,252,240,.55); box-shadow: 0 0 0 1px rgba(201,167,90,.9); transform-origin: 50% 50%; min-width: 1em; }
+#editor[hidden] { display: none; }
+
+/* Symbols builder */
+#symbolUI[hidden], #styles[hidden] { display: none; }
+#symbolUI { padding: 10px 12px 12px; }
+.symHead { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.symHead .thumb { width: 60px; height: 40px; flex: none; border-radius: 5px; overflow: hidden; border: 1px solid var(--line); background: var(--field); }
+.symHead .thumb svg { display: block; width: 100%; height: 100%; }
+.symHead .t { flex: 1; min-width: 0; line-height: 1.25; }
+.symHead .t b { display: block; font-weight: 600; font-size: 12.5px; }
+.symHead .t small { color: var(--muted); font-size: 11.5px; }
+.symHead .link { background: none; border: none; padding: 0; color: var(--accent); font-size: 11.5px; }
+.symHead .link:hover { background: none; text-decoration: underline; }
+#symbolUI .row { grid-template-columns: 50px 1fr; margin: 6px 0; }
+.seg.tight { gap: 1px; padding: 2px; }
+.seg.tight button { min-width: 0; width: 26px; height: 25px; padding: 0; }
+.seg.tight svg { width: 18px; height: 18px; }
+.seg.wide button { padding: 0 7px; }
+#symbolUI input[type=text] { padding: 3px 7px; }
+.inks.sm { gap: 6px; align-items: center; }
+.inks.sm button { width: 19px; height: 19px; }
+.inks .auto { width: auto !important; height: 19px !important; border-radius: 10px !important; padding: 0 6px !important; font-size: 10.5px; color: var(--muted); background: var(--field) !important; box-shadow: inset 0 0 0 1px var(--line) !important; }
+.inks .auto.on { color: var(--text); }
+.sizeRow { display: flex; align-items: center; gap: 7px; }
+.sizeRow input[type=range] { flex: 1; min-width: 0; }
+.sizeRow output { width: 34px; text-align: right; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+button.toggle { height: 25px; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); background: var(--field); }
+button.toggle svg { width: 14px; height: 14px; }
+button.toggle.on { color: var(--accent); border-color: #7a6a43; background: #33302a; }
+input[type=range] { accent-color: var(--accent); height: 18px; margin: 0; }
+details.more { margin: 4px 0 2px; }
+details.more summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; }
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary::before { content: "▸"; font-size: 10px; transition: transform .15s; }
+details.more[open] summary::before { transform: rotate(90deg); }
+details.more summary:hover { color: var(--text); }
+details.more .inner { padding: 2px 0 0; }
+.placeRow { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.placeRow .primary { flex: 1; height: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.placeRow .primary.stop { background: #3a3832; color: var(--accent); border-color: var(--accent); }
+.placeRow label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; cursor: pointer; white-space: nowrap; }
+.placeRow label input { accent-color: var(--accent); margin: 0; }
+.saved { display: flex; align-items: center; gap: 5px; margin-top: 9px; flex-wrap: wrap; }
+.saved > span { color: var(--muted); font-size: 12px; width: 44px; }
+.chip { position: relative; width: 30px; height: 30px; padding: 0; border-radius: 6px; overflow: visible; background: var(--field); }
+.chip svg { display: block; width: 100%; height: 100%; border-radius: 5px; }
+.chip .x { position: absolute; top: -6px; right: -6px; width: 16px; height: 16px; padding: 0; border-radius: 50%; font-size: 11px; line-height: 1; display: none; place-items: center; background: #1d1c1a; border-color: var(--line); color: var(--muted); }
+.chip:hover .x { display: grid; }
+.chip .x:hover { color: #f0a69d; }
+.chip.add { color: var(--muted); font-size: 17px; line-height: 1; }
+.saved form { display: flex; gap: 5px; flex: 1; }
+.saved form input { flex: 1; min-width: 0; }
+.imgRow { display: flex; align-items: center; gap: 7px; }
+.imgRow img { width: 25px; height: 25px; object-fit: contain; background: #f1e8c9; border-radius: 3px; }
+.imgRow button { height: 25px; padding: 0 8px; font-size: 12px; }
+</style>
+</head>
+<body>
+<main id="viewport">
+  <svg id="stage" aria-label="Map">
+    <defs id="defs">
+      <filter id="wobble" x="-5%" y="-5%" width="110%" height="110%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="7"/>
+        <feDisplacementMap in="SourceGraphic" scale="3.2" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="bleed" x="-10%" y="-10%" width="120%" height="120%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="3" seed="3"/>
+        <feDisplacementMap in="SourceGraphic" scale="7" xChannelSelector="R" yChannelSelector="G"/>
+        <feGaussianBlur stdDeviation="1.6"/>
+      </filter>
+      <filter id="wobbleS" x="-10%" y="-10%" width="120%" height="120%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.08" numOctaves="2" seed="11"/>
+        <feDisplacementMap in="SourceGraphic" scale="1.6" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="soft" x="-20%" y="-40%" width="140%" height="180%"><feGaussianBlur stdDeviation="1.3"/></filter>
+      <clipPath id="sheetClip"><rect width="2400" height="1662"/></clipPath>
+      <filter id="pool" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="4"/></filter>
+    </defs>
+    <g id="world">
+      <g id="sheet"><image id="baseImg" width="2400" height="1662" preserveAspectRatio="none"/></g>
+      <g clip-path="url(#sheetClip)"><g id="baseVec"></g><g id="ann"></g><g id="draft"></g></g>
+    </g>
+    <g id="overlay"></g>
+  </svg>
+  <svg id="measure" aria-hidden="true" style="position:absolute;left:-9999px;top:0;width:10px;height:10px;overflow:hidden"></svg>
+  <div id="editor" contenteditable="plaintext-only" spellcheck="false" hidden></div>
+</main>
+
+<div id="leftbar">
+  <div id="brandbar" class="float"><div class="brand">Hachure</div></div>
+  <nav id="tools" class="float" aria-label="Map tools">
+    <button title="Annotations" aria-pressed="true" aria-label="Annotations">
+      <svg viewBox="0 0 24 24"><path d="M4 19c3-1 5-4 7-7s4-6 9-7"/><path d="m16 4.5 4 .5-1 3.8"/><path d="M5 6h6M8 6v6"/></svg>
+    </button>
+  </nav>
+</div>
+
+<div id="viewActions">
+  <div id="look" class="float seg" role="group" aria-label="Look">
+    <span class="lbl">Look</span>
+    <div class="seg" id="lookSeg"></div>
+  </div>
+</div>
+
+<aside id="panel" class="float" aria-label="Annotations inspector">
+  <div id="panelHead"><h3>Annotations</h3></div>
+  <div id="tabs" role="tablist"></div>
+  <div class="scroll">
+    <section id="styles"><div id="swatches"></div><p id="tip"></p></section>
+    <section id="selection" hidden></section>
+    <section id="symbolUI" hidden></section>
+  </div>
+  <input type="file" id="symFile" accept="image/png,image/svg+xml,.png,.svg" hidden>
+</aside>
+
+<div id="hint" role="status"></div>
+
+<div id="viewctl" class="float" role="group" aria-label="History and zoom">
+  <button id="btnUndo" class="icon" title="Undo (⌘Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M8 4 3 9l5 5M3 9h12a5.5 5.5 0 0 1 0 11h-4"/></svg></button>
+  <button id="btnRedo" class="icon" title="Redo (⇧⌘Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m16 4 5 5-5 5M21 9H9a5.5 5.5 0 0 0 0 11h4"/></svg></button>
+  <div id="zoomCtl">
+    <button id="zoomOut" class="icon" title="Zoom out" aria-label="Zoom out">−</button>
+    <span id="zoomLevel"></span>
+    <button id="zoomIn" class="icon" title="Zoom in" aria-label="Zoom in">+</button>
+    <button id="btnFit" class="icon" title="Fit map to window (F)" aria-label="Fit map"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* ------------------------------------------------------------------ *
+ *  Hachure · Annotations prototype
+ *  One SVG document over the map image. Objects store a preset id plus
+ *  explicit overrides; everything else (type, ink pigment, weights,
+ *  hatching, halo) comes from the active Look.
+ * ------------------------------------------------------------------ */
+const W = 2400, H = 1662, NS = 'http://www.w3.org/2000/svg';
+const $ = s => document.querySelector(s);
+const stage = $('#stage'), world = $('#world'), ann = $('#ann'), draft = $('#draft'), overlay = $('#overlay'), defs = $('#defs');
+
+/* ---------- Looks ---------------------------------------------------- */
+const LOOKS = {
+  watercolour: {
+    name: 'Watercolour', image: 'rivoli-watercolour.jpg', paper: '#f1e8c9',
+    ink: { black: '#2a2318', red: '#a12d1f', blue: '#1d4677', ochre: '#b98a24', green: '#3d6a37' },
+    inkName: { black: 'Sepia', red: 'Vermilion', blue: 'Indigo', ochre: 'Ochre', green: 'Sap green' },
+    sym: { outline: 'none', weight: 1.5, paper: '#ece7da', paperOpacity: .92, inkOpacity: .86, hatch: { gap: 3.6, width: .9, angle: -38 } },
+    fonts: {
+      place:   { family: 'Rockwell, "Zilla Slab", "American Typewriter", Georgia, serif', weight: 700, caps: true,  track: .09, size: 20 },
+      feature: { family: '"Iowan Old Style", Palatino, Georgia, serif', weight: 400, italic: true, track: .05, size: 31 },
+      note:    { family: '"Iowan Old Style", Palatino, Georgia, serif', weight: 400, track: .01, size: 19 },
+      key:     { family: 'Rockwell, Georgia, serif', weight: 700, track: 0, size: 20 },
+    },
+    halo: { color: '#efe6c4', opacity: .82, k: .24, blur: true },
+    box: { fill: '#f2eacd', fillOpacity: .93, outer: 1.5, inner: .7, inset: 3.2 },
+    w: { stroke: 3.4, boundary: 2.6, broad: 28, bar: 10, edge: 2.2 },
+    hatch: { gap: 10, width: 2.1, angle: -38, opacity: .85 },
+    stipple: { gap: 12, r: 2.1, opacity: .75 },
+    wash: { fill: .2, pool: .34 },
+    rough: true, swatchAt: [380, 1430],
+  },
+  engraved: {
+    name: 'Engraved', image: 'rivoli-engraved.jpg', paper: '#f3ecda',
+    ink: { black: '#1b1814', red: '#a3311f', blue: '#2b4a6c', ochre: '#94701c', green: '#38563a' },
+    inkName: { black: 'Black', red: 'Carmine', blue: 'Prussian', ochre: 'Ochre', green: 'Green' },
+    sym: { outline: 'double', weight: 1.25, paper: '#f6f0df', paperOpacity: 1, inkOpacity: 1, hatch: { gap: 2.7, width: .55, angle: 45 } },
+    fonts: {
+      place:   { family: 'Didot, "Bodoni 72", "Big Caslon", serif', weight: 400, caps: true, track: .17, size: 20 },
+      feature: { family: 'Baskerville, "Big Caslon", "Hoefler Text", serif', weight: 400, italic: true, track: .09, size: 31 },
+      note:    { family: 'Baskerville, "Hoefler Text", Georgia, serif', weight: 400, track: .02, size: 19 },
+      key:     { family: 'Didot, "Bodoni 72", serif', weight: 400, track: 0, size: 22 },
+    },
+    halo: { color: '#f3ecda', opacity: .96, k: .22, blur: false },
+    box: { fill: '#f6f0df', fillOpacity: 1, outer: 1.3, inner: .55, inset: 3.6 },
+    w: { stroke: 2.3, boundary: 1.8, broad: 24, bar: 7.5, edge: 1.4 },
+    hatch: { gap: 6.5, width: 1.05, angle: 45, opacity: 1 },
+    stipple: { gap: 8, r: 1.15, opacity: 1 },
+    wash: { fill: .08, band: 11, bandOpacity: .26 },
+    rough: false, swatchAt: [130, 640],
+  },
+};
+const SIZES = { S: .78, M: 1, L: 1.4 };
+
+/* ---------- Presets ------------------------------------------------- */
+const BUILTIN = [
+  { id: 'place',    type: 'label', name: 'Place',    sample: 'Rivoli',   style: { role: 'place',   frame: 'halo',   size: 'M', ink: 'black' } },
+  { id: 'feature',  type: 'label', name: 'Feature',  sample: 'Monte Baldo', style: { role: 'feature', frame: 'halo', size: 'M', ink: 'black' } },
+  { id: 'note',     type: 'label', name: 'Note',     sample: 'Dawn, 14 Jan.', style: { role: 'note', frame: 'box',    size: 'M', ink: 'black' } },
+  { id: 'key',      type: 'label', name: 'Key',      sample: '1',        style: { role: 'key',     frame: 'circle', size: 'M', ink: 'red' } },
+  { id: 'advance',  type: 'line',  name: 'Advance',  style: { kind: 'broad',  dash: 'solid',   ends: 'end',  ink: 'red' } },
+  { id: 'march',    type: 'line',  name: 'March',    style: { kind: 'stroke', dash: 'dash',    ends: 'end',  ink: 'blue' } },
+  { id: 'boundary', type: 'line',  name: 'Boundary', style: { kind: 'stroke', dash: 'dashdot', ends: 'none', ink: 'black' } },
+  { id: 'front',    type: 'line',  name: 'Front',    style: { kind: 'bar',    dash: 'solid',   ends: 'none', ink: 'blue' } },
+  { id: 'hatched',  type: 'shape', name: 'Hatched',  style: { fill: 'hatch',   edge: 'solid', ink: 'red' } },
+  { id: 'wash',     type: 'shape', name: 'Wash',     style: { fill: 'wash',    edge: 'solid', ink: 'blue' } },
+  { id: 'outline',  type: 'shape', name: 'Outline',  style: { fill: 'none',    edge: 'dash',  ink: 'black' } },
+  { id: 'stipple',  type: 'shape', name: 'Stipple',  style: { fill: 'stipple', edge: 'none',  ink: 'black' } },
+];
+const STORE = 'hachure-annotation-presets-v1', LOOKSTORE = 'hachure-annotation-look-v1';
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+};
+let userPresets = store.get(STORE, []).filter(p => p && p.id && p.type && p.style);
+const presets = () => BUILTIN.concat(userPresets);
+const presetById = id => presets().find(p => p.id === id);
+const TAB = { label: 'Labels', symbol: 'Symbols', line: 'Lines', shape: 'Areas' };
+
+/* ---------- Hex grid: measured from the plate ------------------------
+ * Pointy-top hexes, 187.06 apart across, rows 162 apart. Checked against the
+ * plate's own A, B and C markers (Rivoli, above Gazzoli, the woods). */
+const HEX = { R: 108, w: 187.06, x0: 93.53, y0: 108.2 };
+HEX.h = HEX.R * 1.5;
+const hexCenter = (q, r) => [HEX.x0 + HEX.w * (q + r / 2), HEX.y0 + HEX.h * r];
+function hexAt(p) {
+  const fr = (p[1] - HEX.y0) / HEX.h, fq = (p[0] - HEX.x0) / HEX.w - fr / 2, fs = -fq - fr;
+  let q = Math.round(fq), r = Math.round(fr), s2 = Math.round(fs);
+  const dq = Math.abs(q - fq), dr = Math.abs(r - fr), ds = Math.abs(s2 - fs);
+  if (dq > dr && dq > ds) q = -r - s2; else if (dr > ds) r = -q - s2;
+  return [q, r];
+}
+const nearestHex = p => hexCenter(...hexAt(p));
+const hexCorners = (c, R = HEX.R) => [0, 1, 2, 3, 4, 5].map(k => { const a = (-90 + 60 * k) * Math.PI / 180; return [c[0] + R * Math.cos(a), c[1] + R * Math.sin(a)]; });
+
+/* ---------- Document ------------------------------------------------- */
+let uid = 1;
+const newId = () => 'a' + (uid++) + Date.now().toString(36);
+function seed() {
+  return [
+    { id: 's1', type: 'shape', preset: 'hatched', over: {}, pts: [[600,1092],[656,1050],[742,1042],[806,1076],[874,1058],[948,1090],[974,1150],[928,1204],[820,1222],[700,1214],[626,1170]] },
+    { id: 's2', type: 'shape', preset: 'wash', over: {}, pts: [[1884,196],[1950,124],[2060,104],[2150,150],[2258,150],[2310,250],[2250,338],[2120,350],[2010,388],[1922,330]] },
+    { id: 'l1', type: 'line', preset: 'advance', over: {}, pts: [[1676,1586],[1652,1384],[1582,1212],[1462,1080]] },
+    { id: 'l2', type: 'line', preset: 'march', over: {}, pts: [[2262,420],[2140,520],[2004,580],[1858,600]] },
+    { id: 'l3', type: 'line', preset: 'front', over: {}, pts: [[1548,690],[1614,800],[1640,930]] },
+    { id: 't1', type: 'label', preset: 'feature', over: {}, x: 1300, y: 1092, rot: -48, text: 'Adige' },
+    { id: 't2', type: 'label', preset: 'place', over: { size: 'L' }, x: 700, y: 808, rot: -4, text: 'Plateau de Rivoli' },
+    { id: 't3', type: 'label', preset: 'note', over: {}, x: 1470, y: 1588, rot: 0, text: 'Masséna from Verona, 9 a.m.' },
+    { id: 't4', type: 'label', preset: 'key', over: {}, x: 800, y: 1128, rot: 0, text: '1' },
+    // Symbols: an editable objective in open terrain; a unit marker on the
+    // Gazzoli road; Castion's hex marked as an objective with a victory star.
+    sym('m1', hexCenter(4, 3), 'hex', { kind: 'text', text: 'A' }, {}, { size: .55 }),
+    sym('m2', [1694, 414], 'rect', { kind: 'text', text: '116 Pz' }, { ink: 'blue', fill: 'tint', outline: 'single' }, { size: .2 }),
+    sym('m3', hexCenter(9, 4), 'hex', { kind: 'none' }, { ink: 'ochre', fill: 'clear', outline: 'single', weight: 3.2 }, { fit: true }),
+    sym('m4', [hexCenter(9, 4)[0] + 2, hexCenter(9, 4)[1] - 62], 'none', { kind: 'glyph', glyph: 'star' }, { ink: 'red' }, { size: .17 }),
+  ];
+}
+function sym(id, at, shape, content, style, extra) {
+  return Object.assign({ id, type: 'symbol', x: +at[0].toFixed(2), y: +at[1].toFixed(2), rot: 0, shape, content, style, size: .24, fit: false }, extra);
+}
+let doc = { objects: seed() };
+const find = id => doc.objects.find(o => o.id === id);
+const styleOf = o => Object.assign({}, (presetById(o.preset) || {}).style, o.over);
+
+/* ---------- App state ------------------------------------------------ */
+const state = {
+  look: LOOKS[store.get(LOOKSTORE, 'watercolour')] ? store.get(LOOKSTORE, 'watercolour') : 'watercolour',
+  tab: 'symbol', armed: null, sel: 'm1', saving: false,
+  // Symbols: the brush is what the next stamp looks like when nothing is selected
+  brush: sym('brush', [0, 0], 'hex', { kind: 'text', text: 'A' }, {}, { size: .25 }),
+  stamping: false, hover: null, snap: store.get('hachure-symbol-snap-v1', true), more: false,
+  view: { k: .4, tx: 0, ty: 0 }, fitK: .4,
+};
+const L = () => LOOKS[state.look];
+const geom = new Map();   // label id -> {w,h} measured local box
+
+/* ---------- History -------------------------------------------------- */
+const past = [], future = [];
+const snap = () => JSON.stringify({ o: doc.objects, s: state.sel });
+function pushHistory(before) { if (before === snap()) return; past.push(before); if (past.length > 200) past.shift(); future.length = 0; syncHistory(); }
+function restore(s) { const d = JSON.parse(s); doc.objects = d.o; state.sel = d.s && find(d.s) ? d.s : null; renderAll(); }
+function undo() { if (!past.length) return; endEdit(true); future.push(snap()); restore(past.pop()); syncHistory(); }
+function redo() { if (!future.length) return; endEdit(true); past.push(snap()); restore(future.pop()); syncHistory(); }
+function syncHistory() { $('#btnUndo').disabled = !past.length; $('#btnRedo').disabled = !future.length; }
+
+/* ---------- Geometry ------------------------------------------------- */
+const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+const lerp = (a, b, t) => a + (b - a) * t;
+function spline(pts, closed, steps = 16) {
+  const n = pts.length;
+  if (n < 2) return pts.map(p => p.slice());
+  if (n === 2 && !closed) { const out = []; for (let i = 0; i <= steps; i++) out.push([lerp(pts[0][0], pts[1][0], i / steps), lerp(pts[0][1], pts[1][1], i / steps)]); return out; }
+  const P = i => {
+    if (closed) return pts[(i % n + n) % n];
+    if (i < 0) return [2 * pts[0][0] - pts[1][0], 2 * pts[0][1] - pts[1][1]];
+    if (i >= n) return [2 * pts[n - 1][0] - pts[n - 2][0], 2 * pts[n - 1][1] - pts[n - 2][1]];
+    return pts[i];
+  };
+  const out = [], segs = closed ? n : n - 1;
+  for (let i = 0; i < segs; i++) {
+    const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+    const t0 = 0, t1 = t0 + Math.max(Math.sqrt(dist(p0, p1)), 1e-4), t2 = t1 + Math.max(Math.sqrt(dist(p1, p2)), 1e-4), t3 = t2 + Math.max(Math.sqrt(dist(p2, p3)), 1e-4);
+    for (let j = 0; j < steps; j++) {
+      const t = lerp(t1, t2, j / steps), r = [];
+      for (let d = 0; d < 2; d++) {
+        const A1 = (t1 - t) / (t1 - t0) * p0[d] + (t - t0) / (t1 - t0) * p1[d];
+        const A2 = (t2 - t) / (t2 - t1) * p1[d] + (t - t1) / (t2 - t1) * p2[d];
+        const A3 = (t3 - t) / (t3 - t2) * p2[d] + (t - t2) / (t3 - t2) * p3[d];
+        const B1 = (t2 - t) / (t2 - t0) * A1 + (t - t0) / (t2 - t0) * A2;
+        const B2 = (t3 - t) / (t3 - t1) * A2 + (t - t1) / (t3 - t1) * A3;
+        r.push((t2 - t) / (t2 - t1) * B1 + (t - t1) / (t2 - t1) * B2);
+      }
+      out.push(r);
+    }
+  }
+  out.push(closed ? out[0].slice() : pts[n - 1].slice());
+  return out;
+}
+function cumul(S) { const c = [0]; for (let i = 1; i < S.length; i++) c.push(c[i - 1] + dist(S[i - 1], S[i])); return c; }
+function at(S, C, s) {
+  s = Math.max(0, Math.min(C[C.length - 1], s));
+  let i = 1; while (i < C.length - 1 && C[i] < s) i++;
+  const seg = C[i] - C[i - 1] || 1, t = (s - C[i - 1]) / seg;
+  return [lerp(S[i - 1][0], S[i][0], t), lerp(S[i - 1][1], S[i][1], t)];
+}
+function slice(S, C, a, b) {   // polyline between arclengths a..b
+  const out = [at(S, C, a)];
+  for (let i = 0; i < S.length; i++) if (C[i] > a && C[i] < b) out.push(S[i]);
+  out.push(at(S, C, b));
+  return out;
+}
+function normals(S) {
+  return S.map((p, i) => {
+    const a = S[Math.max(0, i - 1)], b = S[Math.min(S.length - 1, i + 1)];
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+    return [-dy / l, dx / l];
+  });
+}
+function offset(S, d) { const N = normals(S); return S.map((p, i) => [p[0] + N[i][0] * d, p[1] + N[i][1] * d]); }
+const unit = (a, b) => { const l = dist(a, b) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+const poly = (P, close) => P.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('') + (close ? 'Z' : '');
+function rdp(P, eps) {
+  if (P.length < 3) return P.slice();
+  let dmax = 0, idx = 0; const a = P[0], b = P[P.length - 1];
+  for (let i = 1; i < P.length - 1; i++) {
+    const p = P[i], L2 = dist(a, b);
+    const d = L2 ? Math.abs((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) / L2 : dist(a, p);
+    if (d > dmax) { dmax = d; idx = i; }
+  }
+  if (dmax <= eps) return [a, b];
+  return rdp(P.slice(0, idx + 1), eps).slice(0, -1).concat(rdp(P.slice(idx), eps));
+}
+function polyArea(P) { let a = 0; for (let i = 0; i < P.length; i++) { const p = P[i], q = P[(i + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1]; } return Math.abs(a / 2); }
+
+/* ---------- SVG helpers ---------------------------------------------- */
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  if (attrs) for (const k in attrs) if (attrs[k] != null) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const patternCache = new Set();
+function pattern(kind, color, look) {
+  const id = `p-${kind}-${look.name}-${color.slice(1)}`;
+  if (patternCache.has(id)) return `url(#${id})`;
+  patternCache.add(id);
+  if (kind === 'hatch') {
+    const h = look.hatch, p = el('pattern', { id, patternUnits: 'userSpaceOnUse', width: h.gap, height: h.gap, patternTransform: `rotate(${h.angle})` }, defs);
+    el('line', { x1: -1, y1: h.gap / 2, x2: h.gap + 1, y2: h.gap / 2, stroke: color, 'stroke-width': h.width, 'stroke-opacity': h.opacity }, p);
+  } else if (kind === 'hatch-fine') {
+    const g = look.hatch.gap * .62, p = el('pattern', { id, patternUnits: 'userSpaceOnUse', width: g, height: g, patternTransform: 'rotate(90)' }, defs);
+    el('line', { x1: -1, y1: g / 2, x2: g + 1, y2: g / 2, stroke: color, 'stroke-width': look.hatch.width * .85 }, p);
+  } else if (kind === 'stipple') {
+    const s = look.stipple, p = el('pattern', { id, patternUnits: 'userSpaceOnUse', width: s.gap, height: s.gap * .87, patternTransform: 'rotate(8)' }, defs);
+    el('circle', { cx: s.gap * .25, cy: s.gap * .22, r: s.r, fill: color, 'fill-opacity': s.opacity }, p);
+    el('circle', { cx: s.gap * .75, cy: s.gap * .65, r: s.r * .8, fill: color, 'fill-opacity': s.opacity }, p);
+  } else if (kind === 'trees') {
+    const p = el('pattern', { id, patternUnits: 'userSpaceOnUse', width: 26, height: 22 }, defs);
+    for (const [x, y] of [[6, 6], [19, 17]]) {
+      el('circle', { cx: x, cy: y, r: 3.6, fill: '#f3ecda', stroke: color, 'stroke-width': .8 }, p);
+      el('path', { d: `M${x - 3.2} ${y + 1.8}a3.6 3.6 0 0 0 6.4 0`, fill: 'none', stroke: color, 'stroke-width': 1.5 }, p);
+    }
+  }
+  return `url(#${id})`;
+}
+let clipN = 0;
+function clipTo(d, parent) {
+  const id = 'c' + (clipN++);
+  el('path', { d }, el('clipPath', { id }, parent));
+  return `url(#${id})`;
+}
+
+/* ---------- Renderers (shared by map and swatches) -------------------- */
+function labelFont(st, look) {
+  const f = look.fonts[st.role] || look.fonts.place;
+  return Object.assign({}, f, { px: f.size * (SIZES[st.size] || 1) });
+}
+function drawLabel(g, o, st, look) {
+  const f = labelFont(st, look), ink = look.ink[st.ink] || look.ink.black;
+  const lines = String(o.text || ' ').split('\n');
+  const text = s => f.caps ? s.toUpperCase() : s;
+  const mk = parent => {
+    const t = el('text', { 'font-family': f.family, 'font-weight': f.weight, 'font-style': f.italic ? 'italic' : 'normal', 'font-size': f.px.toFixed(2),
+      'letter-spacing': (f.track * f.px).toFixed(2), 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: ink }, parent);
+    lines.forEach((s, i) => { const ts = el('tspan', { x: 0, dy: i ? '1.2em' : (-(lines.length - 1) * .6) + 'em' }, t); ts.textContent = text(s) || ' '; });
+    return t;
+  };
+  const hit = el('rect', { fill: 'transparent' }, g);
+  const frameLayer = el('g', null, g);
+  const main = mk(g);
+  // letter-spacing adds trailing space after the last glyph: recentre
+  const bb = main.getBBox(), shift = (f.track * f.px) / 2;
+  main.setAttribute('transform', `translate(${shift.toFixed(2)} 0)`);
+  const w = bb.width - f.track * f.px, h = bb.height, cy = bb.y + h / 2;
+  if (st.frame === 'halo') {
+    const halo = mk(frameLayer);
+    halo.setAttribute('transform', `translate(${shift.toFixed(2)} 0)`);
+    halo.setAttribute('fill', look.halo.color); halo.setAttribute('stroke', look.halo.color);
+    halo.setAttribute('stroke-width', (f.px * look.halo.k * 2).toFixed(2)); halo.setAttribute('stroke-linejoin', 'round');
+    halo.setAttribute('opacity', look.halo.opacity);
+    if (look.halo.blur) halo.setAttribute('filter', 'url(#soft)');
+  } else if (st.frame === 'box') {
+    const b = look.box, px = f.px * .7, py = f.px * .42, x = -w / 2 - px, y = cy - h / 2 - py, bw = w + 2 * px, bh = h + 2 * py;
+    el('rect', { x, y, width: bw, height: bh, fill: b.fill, 'fill-opacity': b.fillOpacity, stroke: ink, 'stroke-width': b.outer }, frameLayer);
+    el('rect', { x: x + b.inset, y: y + b.inset, width: bw - 2 * b.inset, height: bh - 2 * b.inset, fill: 'none', stroke: ink, 'stroke-width': b.inner }, frameLayer);
+  } else if (st.frame === 'circle') {
+    const b = look.box, r = Math.max(w, h * .78) / 2 + f.px * .5;
+    el('circle', { cx: 0, cy, r, fill: b.fill, 'fill-opacity': b.fillOpacity, stroke: ink, 'stroke-width': b.outer }, frameLayer);
+    if (look === LOOKS.engraved) el('circle', { cx: 0, cy, r: r - b.inset, fill: 'none', stroke: ink, 'stroke-width': b.inner }, frameLayer);
+  }
+  const fb = frameLayer.childNodes.length && st.frame !== 'halo' ? frameLayer.getBBox() : { x: -w / 2, y: cy - h / 2, width: w, height: h };
+  const pad = 4;
+  hit.setAttribute('x', fb.x - pad); hit.setAttribute('y', fb.y - pad); hit.setAttribute('width', fb.width + 2 * pad); hit.setAttribute('height', fb.height + 2 * pad);
+  return { x: fb.x, y: fb.y, w: fb.width, h: fb.height };
+}
+
+function arrowHead(tip, dir, len, half) {
+  const n = [-dir[1], dir[0]], b = [tip[0] - dir[0] * len, tip[1] - dir[1] * len], notch = [tip[0] - dir[0] * len * .74, tip[1] - dir[1] * len * .74];
+  return [tip, [b[0] + n[0] * half, b[1] + n[1] * half], notch, [b[0] - n[0] * half, b[1] - n[1] * half]];
+}
+function dashArray(dash, w) {
+  if (dash === 'dash') return `${w * 4.2} ${w * 2.6}`;
+  if (dash === 'dot') return `0.01 ${w * 2.3}`;
+  if (dash === 'dashdot') return `${w * 5.5} ${w * 2.2} 0.01 ${w * 2.2}`;
+  return null;
+}
+function drawLine(g, o, st, look, hitW) {
+  const ink = look.ink[st.ink] || look.ink.black, S = spline(o.pts, false), C = cumul(S), Ltot = C[C.length - 1];
+  const rough = look.rough ? 'url(#wobble)' : null;
+  if (hitW) el('path', { d: poly(S), fill: 'none', stroke: 'transparent', 'stroke-width': hitW, 'stroke-linecap': 'round' }, g);
+  if (Ltot < 1) return;
+  if (st.kind === 'broad') {
+    const w = look.w.broad, both = st.ends === 'both', head = st.ends !== 'none';
+    const hl = Math.min(w * 2.1, Ltot * .42), hh = w * 1.18, back = w * .32;
+    const s0 = both ? hl : 0, s1 = head ? Ltot - hl : Ltot;
+    const body = slice(S, C, s0, s1), N = normals(body), BC = cumul(body), bl = BC[BC.length - 1] || 1;
+    const hw = i => { const u = BC[i] / bl; return both ? w * .4 : w * lerp(.2, .44, Math.pow(u, .7)); };
+    const left = body.map((p, i) => [p[0] + N[i][0] * hw(i), p[1] + N[i][1] * hw(i)]);
+    const right = body.map((p, i) => [p[0] - N[i][0] * hw(i), p[1] - N[i][1] * hw(i)]).reverse();
+    const headAt = (base, dir, bodyHalf) => {
+      const n = [-dir[1], dir[0]], tip = [base[0] + dir[0] * hl, base[1] + dir[1] * hl], sh = [base[0] - dir[0] * back, base[1] - dir[1] * back];
+      return [[base[0] + n[0] * bodyHalf, base[1] + n[1] * bodyHalf], [sh[0] + n[0] * hh, sh[1] + n[1] * hh], tip, [sh[0] - n[0] * hh, sh[1] - n[1] * hh], [base[0] - n[0] * bodyHalf, base[1] - n[1] * bodyHalf]];
+    };
+    let P = left.slice(0, -1);
+    if (head) P = P.concat(headAt(body[body.length - 1], unit(body[body.length - 1], S[S.length - 1]), hw(body.length - 1)));
+    else P.push(left[left.length - 1], right[0]);
+    P = P.concat(right.slice(1, -1));
+    if (both) P = P.concat(headAt(body[0], unit(body[0], S[0]), hw(0)));
+    else {
+      const d0 = unit(body[0], body[Math.min(3, body.length - 1)]);
+      P.push(right[right.length - 1], [body[0][0] + d0[0] * w * .22, body[0][1] + d0[1] * w * .22]);
+    }
+    const d = poly(P, true);
+    if (look.rough) {
+      const gg = el('g', { filter: rough, style: 'mix-blend-mode:multiply' }, g);
+      el('path', { d, fill: ink, 'fill-opacity': .74 }, gg);
+      el('path', { d, fill: 'none', stroke: ink, 'stroke-width': 4, 'stroke-opacity': .35, filter: 'url(#soft)', 'clip-path': clipTo(d, gg) }, gg);
+      el('path', { d, fill: 'none', stroke: ink, 'stroke-width': 1, 'stroke-opacity': .55 }, gg);
+    } else {
+      el('path', { d, fill: look.paper, 'fill-opacity': .55 }, g);
+      el('path', { d, fill: pattern('hatch-fine', ink, look) }, g);
+      el('path', { d, fill: 'none', stroke: ink, 'stroke-width': 1.25, 'stroke-linejoin': 'miter' }, g);
+    }
+    return;
+  }
+  const w = st.kind === 'bar' ? look.w.bar : (st.dash === 'dashdot' ? look.w.boundary : look.w.stroke);
+  const hasEnd = st.kind !== 'bar' && st.ends !== 'none', hasStart = st.kind !== 'bar' && st.ends === 'both';
+  const hl = Math.min(Math.max(14, w * 6), Ltot * .4), hh = hl * .4;
+  const a = hasStart ? hl * .7 : 0, b = hasEnd ? Ltot - hl * .7 : Ltot;
+  const body = slice(S, C, a, b);
+  const gg = el('g', { filter: rough, opacity: look.rough ? .92 : 1 }, g);
+  if (st.kind === 'bar' && !look.rough) {
+    el('path', { d: poly(body), fill: 'none', stroke: ink, 'stroke-width': w, 'stroke-dasharray': dashArray(st.dash, w * .5), 'stroke-linejoin': 'round' }, gg);
+    el('path', { d: poly(body), fill: 'none', stroke: look.paper, 'stroke-width': w * .34, 'stroke-dasharray': dashArray(st.dash, w * .5), 'stroke-linejoin': 'round' }, gg);
+  } else {
+    const dash = dashArray(st.dash, st.kind === 'bar' ? w * .5 : w);
+    el('path', { d: poly(body), fill: 'none', stroke: ink, 'stroke-width': w, 'stroke-dasharray': dash,
+      'stroke-linecap': st.dash === 'dot' || st.dash === 'dashdot' ? 'round' : 'butt', 'stroke-linejoin': 'round' }, gg);
+  }
+  const tipDir = (from, to) => unit(at(S, C, from), at(S, C, to));
+  if (hasEnd) el('path', { d: poly(arrowHead(S[S.length - 1], tipDir(Ltot - hl, Ltot), hl, hh), true), fill: ink }, gg);
+  if (hasStart) el('path', { d: poly(arrowHead(S[0], tipDir(hl, 0), hl, hh), true), fill: ink }, gg);
+}
+
+function drawShape(g, o, st, look, hitFill) {
+  const ink = look.ink[st.ink] || look.ink.black, S = spline(o.pts, true), d = poly(S, true);
+  const rough = look.rough ? 'url(#wobble)' : null;
+  el('path', { d, fill: hitFill ? 'transparent' : 'none', stroke: 'transparent', 'stroke-width': 14 }, g);
+  if (st.fill === 'wash') {
+    if (look.rough) {
+      const gg = el('g', { style: 'mix-blend-mode:multiply' }, g);
+      el('path', { d, fill: ink, 'fill-opacity': look.wash.fill, filter: 'url(#bleed)' }, gg);
+      el('path', { d, fill: 'none', stroke: ink, 'stroke-width': 14, 'stroke-opacity': look.wash.pool, filter: 'url(#pool)', 'clip-path': clipTo(d, gg) }, gg);
+    } else {
+      const gg = el('g', { style: 'mix-blend-mode:multiply' }, g);
+      el('path', { d, fill: ink, 'fill-opacity': look.wash.fill }, gg);
+      el('path', { d, fill: 'none', stroke: ink, 'stroke-width': look.wash.band * 2, 'stroke-opacity': look.wash.bandOpacity, 'clip-path': clipTo(d, gg) }, gg);
+    }
+  } else if (st.fill === 'hatch' || st.fill === 'stipple') {
+    el('path', { d, fill: pattern(st.fill, ink, look), filter: rough, style: look.rough ? 'mix-blend-mode:multiply' : null }, g);
+  }
+  if (st.edge !== 'none') {
+    const w = look.w.edge;
+    el('path', { d, fill: 'none', stroke: ink, 'stroke-width': w, 'stroke-dasharray': st.edge === 'dash' ? `${w * 5} ${w * 3}` : null, 'stroke-linejoin': 'round', filter: rough, opacity: look.rough ? .9 : 1 }, g);
+  }
+}
+
+function drawObject(parent, o, look, interactive) {
+  const g = el('g', interactive ? { 'data-id': o.id } : null, parent), st = styleOf(o);
+  if (o.type === 'label') {
+    g.setAttribute('transform', `translate(${o.x.toFixed(1)} ${o.y.toFixed(1)}) rotate(${o.rot || 0})`);
+    const box = drawLabel(g, o, st, look);
+    if (interactive) geom.set(o.id, box);
+  } else if (o.type === 'symbol') {
+    g.setAttribute('transform', `translate(${o.x.toFixed(1)} ${o.y.toFixed(1)}) rotate(${o.rot || 0})`);
+    drawSymbol(g, o, look, interactive);
+  } else if (o.type === 'line') drawLine(g, o, st, look, interactive ? 16 : 0);
+  else drawShape(g, o, st, look, interactive);
+  return g;
+}
+
+/* ---------- Symbols: interchangeable shape + inside -------------------
+ * A symbol is a shape (or none) around one piece of content (short text, a
+ * glyph, an imported picture, or nothing). Content is fitted to the shape's
+ * inner box. Ink names resolve through the Look, so pigments, paper, type and
+ * line weights follow Watercolour or Engraved; explicit choices stay put. */
+const star5 = (R, r, cx = 0, cy = 0) => Array.from({ length: 10 }, (_, i) => { const a = (-90 + 36 * i) * Math.PI / 180, k = i % 2 ? r : R; return [cx + k * Math.cos(a), cy + k * Math.sin(a)]; });
+const SHAPES = {   // unit radius; inner = [width, height, centre y] for content
+  circle:   { name: 'Circle', inner: [1.42, 1.3, 0], ext: [1, 1] },
+  square:   { name: 'Square', pts: [[-.84, -.84], [.84, -.84], [.84, .84], [-.84, .84]], inner: [1.5, 1.38, 0] },
+  hex:      { name: 'Hex', pts: hexCorners([0, 0], 1), inner: [1.48, 1.18, 0] },
+  triangle: { name: 'Triangle', pts: [[0, -1.18], [1.097, .72], [-1.097, .72]], inner: [1.0, .74, .24] },
+  diamond:  { name: 'Diamond', pts: [[0, -1.18], [1.18, 0], [0, 1.18], [-1.18, 0]], inner: [1.06, .96, 0] },
+  rect:     { name: 'Rectangle', pts: [[-1.34, -.8], [1.34, -.8], [1.34, .8], [-1.34, .8]], inner: [2.38, 1.3, 0] },
+  star:     { name: 'Star', pts: star5(1.24, .55), inner: [.82, .7, .08] },
+  none:     { name: 'No shape', inner: [1.9, 1.9, 0], ext: [1, 1] },
+};
+for (const k in SHAPES) {
+  const sh = SHAPES[k];
+  if (sh.pts) sh.ext = [Math.max(...sh.pts.map(p => Math.abs(p[0]))), Math.max(...sh.pts.map(p => Math.abs(p[1])))];
+  // largest scale that keeps the shape inside one grid hex (pointy-top, unit radius)
+  const P = sh.pts || Array.from({ length: 72 }, (_, i) => [Math.cos(i * Math.PI / 36), Math.sin(i * Math.PI / 36)]);
+  let worst = 0;
+  for (const p of P) for (let t = 0; t < 6; t++) { const a = t * Math.PI / 3; worst = Math.max(worst, p[0] * Math.cos(a) + p[1] * Math.sin(a)); }
+  sh.fit = k === 'hex' ? 1 : (Math.sqrt(3) / 2) / worst;
+}
+const SHAPE_ORDER = ['circle', 'square', 'hex', 'triangle', 'diamond', 'rect', 'star', 'none'];
+const GLYPHS = {   // 24-unit box
+  star:   { name: 'Star', d: poly(star5(11.4, 4.7, 12, 12.9), true) },
+  cross:  { name: 'Cross', d: 'M9.7 3h4.6v6.7H21v4.6h-6.7V21H9.7v-6.7H3V9.7h6.7z' },
+  flag:   { name: 'Flag', d: 'M5 2.5h2.1v19H5zM7.1 3.6h12.6l-3.3 4.3 3.3 4.3H7.1z' },
+  arrow:  { name: 'Arrow', d: 'M2.5 9.7h11.3V4.6L21.6 12l-7.8 7.4v-5.1H2.5z' },
+  anchor: { name: 'Anchor', stroke: 2.1, d: 'M12 7.1V21.2M7.4 10.4h9.2M4 13.6c.3 4.4 3.8 7.6 8 7.6s7.7-3.2 8-7.6M2.4 15.6 4 13.3l2.3 1.4M21.6 15.6 20 13.3l-2.3 1.4M12 2.3a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 1 1 0-4.8z' },
+};
+const GLYPH_ORDER = ['star', 'cross', 'flag', 'arrow', 'anchor'];
+const INKS = ['black', 'red', 'blue', 'ochre', 'green'];
+
+const images = new Map();   // id -> { src, w, h, name }; documents refer by id so history stays small
+function registerImage(src, w, h, name) {
+  let hsh = 0; for (let i = 0; i < src.length; i += Math.max(1, src.length >> 12)) hsh = (hsh * 31 + src.charCodeAt(i)) | 0;
+  const id = 'img' + (hsh >>> 0).toString(36) + src.length.toString(36);
+  if (!images.has(id)) images.set(id, { src, w, h, name: name || 'Picture' });
+  return id;
+}
+
+function symStyle(o, look) {
+  const s = o.style || {};
+  const ink = INKS.includes(s.ink) ? s.ink : 'black';
+  return {
+    ink, fill: s.fill || 'paper', outline: s.outline || look.sym.outline,
+    lineInk: s.lineInk || ink, fillInk: s.fillInk || ink,
+    weight: s.weight || look.sym.weight, scale: s.scale || 1, tint: !!s.tint,
+  };
+}
+const symRadius = o => (o.fit ? SHAPES[o.shape].fit : (o.size || .24)) * HEX.R;
+const symExtent = o => { const sh = SHAPES[o.shape] || SHAPES.circle, r = symRadius(o); return [sh.ext[0] * r, sh.ext[1] * r]; };
+function shapePath(shape, r) {
+  const sh = SHAPES[shape];
+  if (!sh || shape === 'none') return null;
+  if (!sh.pts) return `M${-r} 0a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+  return poly(sh.pts.map(p => [p[0] * r, p[1] * r]), true);
+}
+const measureCache = new Map();
+function textWidth(family, weight, text) {   // width at 100px
+  const key = family + '|' + weight + '|' + text;
+  if (measureCache.has(key)) return measureCache.get(key);
+  const t = el('text', { 'font-family': family, 'font-weight': weight, 'font-size': 100 }, $('#measure'));
+  t.textContent = text; const w = t.getComputedTextLength() || text.length * 60; t.remove();
+  measureCache.set(key, w); return w;
+}
+const tintCache = new Set();
+function tintFilter(color) {
+  const id = 'tint-' + color.slice(1);
+  if (!tintCache.has(id)) {
+    tintCache.add(id);
+    const f = el('filter', { id, x: 0, y: 0, width: 1, height: 1, 'color-interpolation-filters': 'sRGB' }, defs);
+    el('feFlood', { 'flood-color': color }, f);
+    el('feComposite', { in2: 'SourceAlpha', operator: 'in' }, f);
+  }
+  return `url(#${id})`;
+}
+function symHatch(color, look) {
+  const h = look.sym.hatch, id = `sh-${look.name}-${color.slice(1)}`;
+  if (!patternCache.has(id)) {
+    patternCache.add(id);
+    const p = el('pattern', { id, patternUnits: 'userSpaceOnUse', width: h.gap, height: h.gap, patternTransform: `rotate(${h.angle})` }, defs);
+    el('line', { x1: -1, y1: h.gap / 2, x2: h.gap + 1, y2: h.gap / 2, stroke: color, 'stroke-width': h.width }, p);
+  }
+  return `url(#${id})`;
+}
+function drawSymbol(g, o, look, hit) {
+  const st = symStyle(o, look), S = look.sym, sh = SHAPES[o.shape] || SHAPES.circle, r = symRadius(o);
+  const ink = look.ink[st.ink], lineC = look.ink[st.lineInk], fillC = look.ink[st.fillInk];
+  const d = shapePath(o.shape, r), soft = look.rough ? 'url(#wobbleS)' : null;
+  const w = st.weight * Math.pow(Math.min(2.4, Math.max(.6, r / 27)), .55);
+  if (hit) el('path', { d: d || shapePath('circle', r), fill: 'transparent', stroke: 'transparent', 'stroke-width': 10 }, g);
+  if (d) {
+    const body = el('g', null, g);
+    if (st.fill === 'paper' || st.fill === 'tint' || st.fill === 'hatch') el('path', { d, fill: S.paper, 'fill-opacity': st.fill === 'hatch' ? S.paperOpacity * .7 : S.paperOpacity }, body);
+    if (st.fill === 'tint') el('path', { d, fill: fillC, 'fill-opacity': look.rough ? .24 : .16, style: look.rough ? 'mix-blend-mode:multiply' : null }, body);
+    if (st.fill === 'solid') el('path', { d, fill: fillC, 'fill-opacity': S.inkOpacity, filter: soft, style: look.rough ? 'mix-blend-mode:multiply' : null }, body);
+    if (st.fill === 'hatch') el('path', { d, fill: symHatch(fillC, look), filter: soft }, body);
+    if (st.outline !== 'none') {
+      const lg = el('g', { filter: soft, fill: 'none', stroke: lineC, 'stroke-linejoin': o.shape === 'star' ? 'miter' : 'round', opacity: look.rough ? .92 : 1 }, body);
+      el('path', { d, 'stroke-width': w }, lg);
+      if (st.outline === 'double') {
+        const ins = (o.shape === 'star' || o.shape === 'triangle' ? 3.4 : 2.3) * w;
+        el('path', { d: shapePath(o.shape, Math.max(r * .4, r - ins)), 'stroke-width': w * .5 }, lg);
+      }
+    }
+  }
+  // content
+  const c = o.content || { kind: 'none' }, k = st.scale, cy = sh.inner[2] * r;
+  const iw = sh.inner[0] * r * k, ih = sh.inner[1] * r * k;
+  const onInk = st.fill === 'solid' && d ? S.paper : ink;
+  const halo = !d ? { stroke: S.paper, 'stroke-opacity': look.rough ? .8 : .95, 'paint-order': 'stroke', 'stroke-linejoin': 'round' } : {};
+  if (c.kind === 'text' && c.text) {
+    const f = look.fonts.key, tw = textWidth(f.family, f.weight, c.text) / 100;
+    const fs = Math.min(ih * .64 / .7, iw * .94 / tw);
+    const t = el('text', Object.assign({ 'font-family': f.family, 'font-weight': f.weight, 'font-size': fs.toFixed(2), 'text-anchor': 'middle', y: (cy + fs * .35).toFixed(2), fill: onInk,
+      'fill-opacity': look.rough ? .9 : 1 }, d ? {} : Object.assign({ 'stroke-width': (fs * .22).toFixed(2) }, halo)), g);
+    t.textContent = c.text;
+  } else if (c.kind === 'glyph' && GLYPHS[c.glyph]) {
+    const G = GLYPHS[c.glyph], s = Math.min(iw, ih) * .96 / 24;
+    const gg = el('g', { transform: `translate(${(-12 * s).toFixed(2)} ${(cy - 12 * s).toFixed(2)}) scale(${s.toFixed(4)})` }, g);
+    if (!d) el('path', { d: G.d, fill: G.stroke ? 'none' : S.paper, stroke: S.paper, 'stroke-width': (G.stroke || 0) + 3.2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', opacity: halo['stroke-opacity'] }, gg);
+    el('path', G.stroke ? { d: G.d, fill: 'none', stroke: onInk, 'stroke-width': G.stroke, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' } : { d: G.d, fill: onInk }, gg);
+  } else if (c.kind === 'image' && images.has(c.img)) {
+    const im = images.get(c.img), a = im.w / im.h;
+    let bw = iw * .96, bh = bw / a; if (bh > ih * .96) { bh = ih * .96; bw = bh * a; }
+    el('image', { href: im.src, x: (-bw / 2).toFixed(2), y: (cy - bh / 2).toFixed(2), width: bw.toFixed(2), height: bh.toFixed(2), preserveAspectRatio: 'xMidYMid meet',
+      filter: st.tint ? tintFilter(onInk) : null, style: look.rough && !st.tint ? 'mix-blend-mode:multiply' : null }, g);
+  }
+}
+/* A symbol drawn alone into a small SVG (chips, the inspector thumbnail) */
+function symbolSVG(o, look, opts = {}) {
+  const [ex, ey] = symExtent(o), pad = opts.pad || 1.25;
+  let hw = Math.max(ex, ey) * pad, hh = hw;
+  if (opts.aspect) { hh = Math.max(ey * pad, hw / opts.aspect); hw = hh * opts.aspect; }
+  const cx = opts.at ? opts.at[0] : 0, cy = opts.at ? opts.at[1] : 0;
+  const svg = el('svg', { viewBox: `${cx - hw} ${cy - hh} ${2 * hw} ${2 * hh}`, 'aria-hidden': 'true' });
+  el('rect', { x: cx - hw, y: cy - hh, width: 2 * hw, height: 2 * hh, fill: look.paper }, svg);
+  if (opts.map) el('image', { href: look.image, width: W, height: H, preserveAspectRatio: 'none' }, svg);
+  const g = el('g', { transform: `translate(${cx} ${cy}) rotate(${o.rot || 0})` }, svg);
+  drawSymbol(g, o, look, false);
+  return svg;
+}
+
+/* ---------- Engraved base: the plate's river, roads and villages ------ */
+const BASE = {
+  river: [[1180,0],[1040,60],[970,150],[974,250],[1010,340],[1080,430],[1180,524],[1320,544],[1424,600],[1474,720],[1456,840],[1380,930],[1260,1010],[1170,1120],[1070,1240],[960,1330],[840,1380],[730,1370],[660,1300],[590,1190],[510,1090],[400,1010],[260,970],[120,930],[0,964]],
+  roads: [
+    [[0,1270],[170,1260],[200,1230],[204,940],[206,660],[206,580],[260,536],[500,390],[720,270],[960,260],[1200,276],[1470,250]],
+    [[1504,0],[1496,140],[1476,250]],
+    [[1476,250],[1600,320],[1800,430],[1920,530],[2020,640],[2150,760],[2000,840],[1870,950],[1760,1090],[1768,1240],[1784,1460],[1810,1662]],
+  ],
+  villages: [
+    { name: 'Rivoli', at: [200, 1244], lab: [214, 1306] }, { name: 'Affi', at: [224, 576], lab: [220, 660] },
+    { name: 'Garda', at: [770, 266], lab: [760, 326] }, { name: 'Gazzoli', at: [1470, 250], lab: [1466, 310] },
+    { name: 'Castion', at: [2126, 776], lab: [2146, 886] }, { name: 'Incanale', at: [1756, 1096], lab: [1750, 1140] },
+  ],
+  woods: [[1890,1030],[2020,1040],[2120,1160],[2150,1280],[2080,1380],[2120,1480],[2150,1600],[2080,1662],[1980,1662],[1920,1520],[1880,1380],[1940,1280],[1890,1160]],
+};
+function drawBase() {
+  const g = $('#baseVec'); g.textContent = '';
+  if (state.look !== 'engraved') return;
+  const look = LOOKS.engraved, ink = look.ink.black, paper = look.paper;
+  // the same hex grid as the watercolour plate, as fine engraved ticks
+  let ticks = '';
+  for (let r = -1; r <= 11; r++) for (let q = -7; q <= 14; q++) {
+    const c = hexCenter(q, r); if (c[0] < -120 || c[0] > W + 120) continue;
+    const V = hexCorners(c);
+    for (let e = 0; e < 3; e++) { const a = V[e], b = V[e + 1]; ticks += poly([[lerp(a[0], b[0], .31), lerp(a[1], b[1], .31)], [lerp(a[0], b[0], .69), lerp(a[1], b[1], .69)]]); }
+  }
+  el('path', { d: ticks, fill: 'none', stroke: ink, 'stroke-width': 1.3, 'stroke-opacity': .42 }, g);
+  const wd = poly(spline(BASE.woods, true), true);
+  el('path', { d: wd, fill: pattern('trees', ink, look), opacity: .9 }, g);
+  const R = spline(BASE.river, false, 12), rd = poly(R);
+  el('path', { d: rd, fill: 'none', stroke: ink, 'stroke-width': 56, 'stroke-linecap': 'butt' }, g);
+  el('path', { d: rd, fill: 'none', stroke: '#e2e6df', 'stroke-width': 52.6 }, g);
+  for (const off of [-20, -15, -10.5, 10.5, 15, 20]) el('path', { d: poly(offset(R, off)), fill: 'none', stroke: '#2b4a6c', 'stroke-width': Math.abs(off) > 18 ? .9 : .6, 'stroke-opacity': Math.abs(off) > 18 ? .7 : .45 }, g);
+  for (const r of BASE.roads) {
+    const d = poly(spline(r, false, 10));
+    el('path', { d, fill: 'none', stroke: ink, 'stroke-width': 9, 'stroke-linejoin': 'round' }, g);
+    el('path', { d, fill: 'none', stroke: paper, 'stroke-width': 6.4, 'stroke-linejoin': 'round' }, g);
+  }
+  const blocks = [[-24,-14,16,8,-4],[0,-16,13,8,6],[-20,2,8,13,0],[6,2,14,8,10]];
+  for (const v of BASE.villages) {
+    for (const [x, y, w, h, r] of blocks) el('rect', { x: v.at[0] + x, y: v.at[1] + y, width: w, height: h, fill: ink, transform: `rotate(${r} ${v.at[0] + x} ${v.at[1] + y})` }, g);
+    const t = drawObject(g, { type: 'label', x: v.lab[0], y: v.lab[1], rot: 0, text: v.name, preset: 'place', over: { size: 'S' } }, look, false);
+    t.setAttribute('opacity', .92);
+  }
+  const title = el('g', { transform: 'translate(70 92)' }, g);
+  const t1 = el('text', { 'font-family': look.fonts.place.family, 'font-size': 50, 'letter-spacing': 12, fill: ink }, title); t1.textContent = 'RIVOLI';
+  el('line', { x1: 2, x2: 236, y1: 22, y2: 22, stroke: ink, 'stroke-width': .8 }, title);
+  const t2 = el('text', { 'font-family': look.fonts.feature.family, 'font-style': 'italic', 'font-size': 23, y: 54, x: 2, fill: ink }, title); t2.textContent = 'le 14 janvier 1797';
+}
+
+/* ---------- View ----------------------------------------------------- */
+function applyView() {
+  const v = state.view;
+  world.setAttribute('transform', `translate(${v.tx} ${v.ty}) scale(${v.k})`);
+  $('#zoomLevel').textContent = Math.round(v.k / state.fitK * 100) + '%';
+  drawOverlay(); placeEditor();
+}
+function fit() {
+  const r = stage.getBoundingClientRect(), left = 76, right = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--panelW')) + 36, top = 64, bottom = 64;
+  const aw = Math.max(200, r.width - left - right), ah = Math.max(200, r.height - top - bottom);
+  const k = Math.min(aw / W, ah / H);
+  state.fitK = k; state.view = { k, tx: left + (aw - W * k) / 2, ty: top + (ah - H * k) / 2 };
+  applyView();
+}
+function zoomAt(f, sx, sy) {
+  const v = state.view, k = Math.max(state.fitK * .6, Math.min(state.fitK * 8, v.k * f)), m = toMap(sx, sy);
+  v.k = k; v.tx = sx - m[0] * k; v.ty = sy - m[1] * k; applyView();
+}
+function toMap(sx, sy) { const v = state.view; return [(sx - v.tx) / v.k, (sy - v.ty) / v.k]; }
+function toScreen(p) { const v = state.view; return [p[0] * v.k + v.tx, p[1] * v.k + v.ty]; }
+function evtPt(e) { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+
+/* ---------- Render --------------------------------------------------- */
+function drawObjects() {
+  ann.textContent = ''; geom.clear();
+  for (const o of doc.objects) {
+    const g = drawObject(ann, o, L(), true);
+    if (editing && editing.id === o.id) g.setAttribute('visibility', 'hidden');
+  }
+}
+function labelCorners(o) {
+  const b = geom.get(o.id); if (!b) return null;
+  const pad = 5, r = (o.rot || 0) * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+  return [[b.x - pad, b.y - pad], [b.x + b.w + pad, b.y - pad], [b.x + b.w + pad, b.y + b.h + pad], [b.x - pad, b.y + b.h + pad]]
+    .map(([x, y]) => [o.x + x * c - y * s, o.y + x * s + y * c]);
+}
+function hexOutline(c) {
+  el('path', { d: poly(hexCorners(c).map(toScreen), true), fill: 'rgba(201,167,90,.10)', stroke: '#c9a75a', 'stroke-width': 1.5, 'stroke-dasharray': '5 3', 'pointer-events': 'none' }, overlay);
+}
+function drawOverlay() {
+  overlay.textContent = '';
+  if (state.stamping && state.hover && state.hover.snapped) hexOutline(state.hover.at);
+  const o = state.sel && find(state.sel);
+  if (!o || (editing && editing.id === o.id)) return;
+  const ac = '#c9a75a';
+  if (o.type === 'symbol') {
+    if (drag && drag.mode === 'move' && drag.snapped) hexOutline([o.x, o.y]);
+    const [ex, ey] = symExtent(o), pad = 5 / state.view.k + 3, r = (o.rot || 0) * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+    const P = [[-ex - pad, -ey - pad], [ex + pad, -ey - pad], [ex + pad, ey + pad], [-ex - pad, ey + pad]].map(([x, y]) => toScreen([o.x + x * c - y * s, o.y + x * s + y * c]));
+    el('path', { d: poly(P, true), fill: 'none', stroke: ac, 'stroke-width': 1.25, 'stroke-dasharray': '4 3', 'pointer-events': 'none' }, overlay);
+    return;
+  }
+  if (o.type === 'label') {
+    const P = labelCorners(o); if (!P) return;
+    const S = P.map(toScreen);
+    el('path', { d: poly(S, true), fill: 'none', stroke: ac, 'stroke-width': 1.25, 'stroke-dasharray': '4 3', 'pointer-events': 'none' }, overlay);
+    const top = [(S[0][0] + S[1][0]) / 2, (S[0][1] + S[1][1]) / 2], r = (o.rot || 0) * Math.PI / 180;
+    const up = [Math.sin(r), -Math.cos(r)], hp = [top[0] + up[0] * 20, top[1] + up[1] * 20];
+    el('line', { x1: top[0], y1: top[1], x2: hp[0], y2: hp[1], stroke: ac, 'stroke-width': 1.25, 'pointer-events': 'none' }, overlay);
+    el('circle', { cx: hp[0], cy: hp[1], r: 5.5, fill: '#f4efe2', stroke: ac, 'stroke-width': 1.5, 'data-handle': 'rot' }, overlay).appendChild(titleEl('Drag to rotate'));
+  } else {
+    const S = o.pts.map(toScreen);
+    el('path', { d: poly(spline(o.pts, o.type === 'shape').map(toScreen), o.type === 'shape'), fill: 'none', stroke: ac, 'stroke-width': 1, 'stroke-opacity': .7, 'pointer-events': 'none' }, overlay);
+    S.forEach((p, i) => el('rect', { x: p[0] - 4.5, y: p[1] - 4.5, width: 9, height: 9, rx: 1.5, fill: '#f4efe2', stroke: ac, 'stroke-width': 1.5, 'data-handle': i }, overlay));
+  }
+}
+function titleEl(t) { const e = el('title'); e.textContent = t; return e; }
+function renderAll() { drawObjects(); drawOverlay(); renderInspector(); updateHint(); }
+
+/* ---------- Inspector ------------------------------------------------ */
+const ICON = {
+  frame: {
+    none: '<text x="11" y="12.5" text-anchor="middle" font-family="Georgia,serif" font-size="13" fill="currentColor">A</text>',
+    halo: '<text x="11" y="12.5" text-anchor="middle" font-family="Georgia,serif" font-size="13" fill="currentColor" stroke="currentColor" stroke-opacity=".35" stroke-width="4" paint-order="stroke" stroke-linejoin="round">A</text>',
+    box: '<rect x="2.5" y="1.5" width="17" height="13" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="4.5" y="3.5" width="13" height="9" fill="none" stroke="currentColor" stroke-width=".6"/>',
+    circle: '<circle cx="11" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.2"/><text x="11" y="11.3" text-anchor="middle" font-family="Georgia,serif" font-size="9" fill="currentColor">1</text>',
+  },
+  dash: {
+    solid: '<line x1="1" y1="8" x2="21" y2="8" stroke="currentColor" stroke-width="2"/>',
+    dash: '<line x1="1" y1="8" x2="21" y2="8" stroke="currentColor" stroke-width="2" stroke-dasharray="5 3"/>',
+    dot: '<line x1="2" y1="8" x2="21" y2="8" stroke="currentColor" stroke-width="2.2" stroke-dasharray="0.01 4" stroke-linecap="round"/>',
+    dashdot: '<line x1="1" y1="8" x2="21" y2="8" stroke="currentColor" stroke-width="1.8" stroke-dasharray="6 2.5 0.01 2.5" stroke-linecap="round"/>',
+  },
+  ends: {
+    none: '<line x1="2" y1="8" x2="20" y2="8" stroke="currentColor" stroke-width="1.8"/>',
+    end: '<line x1="2" y1="8" x2="16" y2="8" stroke="currentColor" stroke-width="1.8"/><path d="M21 8l-7-4 1.8 4-1.8 4z" fill="currentColor"/>',
+    both: '<line x1="6" y1="8" x2="16" y2="8" stroke="currentColor" stroke-width="1.8"/><path d="M21 8l-7-4 1.8 4-1.8 4zM1 8l7-4-1.8 4 1.8 4z" fill="currentColor"/>',
+  },
+  fill: {
+    none: '<rect x="3" y="2" width="16" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+    wash: '<rect x="3" y="2" width="16" height="12" rx="1" fill="currentColor" fill-opacity=".35" stroke="currentColor" stroke-width="1.2"/>',
+    hatch: '<clipPath id="ih"><rect x="3" y="2" width="16" height="12"/></clipPath><g clip-path="url(#ih)" stroke="currentColor" stroke-width="1"><path d="M0 10l8-8M3 15L16 2M8 17L21 4M13 18l8-8"/></g><rect x="3" y="2" width="16" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+    stipple: '<g fill="currentColor"><circle cx="7" cy="5.5" r="1"/><circle cx="12" cy="5.5" r="1"/><circle cx="17" cy="5.5" r="1"/><circle cx="9.5" cy="9" r="1"/><circle cx="14.5" cy="9" r="1"/><circle cx="7" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="17" cy="12" r="1"/></g><rect x="3" y="2" width="16" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity=".4"/>',
+  },
+  edge: {
+    solid: '<rect x="3" y="2" width="16" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/>',
+    dash: '<rect x="3" y="2" width="16" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="3.5 2.5"/>',
+    none: '<rect x="3" y="2" width="16" height="12" rx="1" fill="currentColor" fill-opacity=".25"/>',
+  },
+};
+const OPT_TITLES = { none: 'None', halo: 'Halo', box: 'Cartouche', circle: 'Ring', solid: 'Solid', dash: 'Dashed', dot: 'Dotted', dashdot: 'Dash-dot', end: 'Arrow', both: 'Both ends', wash: 'Wash', hatch: 'Hatching', stipple: 'Stipple' };
+function controlsFor(o) {
+  const st = styleOf(o);
+  if (o.type === 'label') return [['frame', 'Frame', ['none', 'halo', 'box', 'circle']], ['size', 'Size', ['S', 'M', 'L']], ['ink', 'Ink']];
+  if (o.type === 'line') {
+    if (st.kind === 'broad') return [['ends', 'Ends', ['none', 'end', 'both']], ['ink', 'Ink']];
+    if (st.kind === 'bar') return [['dash', 'Line', ['solid', 'dash']], ['ink', 'Ink']];
+    return [['dash', 'Line', ['solid', 'dash', 'dot', 'dashdot']], ['ends', 'Ends', ['none', 'end', 'both']], ['ink', 'Ink']];
+  }
+  return [['fill', 'Fill', ['none', 'wash', 'hatch', 'stipple']], ['edge', 'Edge', ['solid', 'dash', 'none']], ['ink', 'Ink']];
+}
+function swatchSVG(p) {
+  const look = L(), [x0, y0] = look.swatchAt, vw = 250, vh = 100;
+  const svg = el('svg', { viewBox: `${x0} ${y0} ${vw} ${vh}`, 'aria-hidden': 'true' });
+  el('rect', { x: x0, y: y0, width: vw, height: vh, fill: look.paper }, svg);
+  el('image', { href: look.image, width: W, height: H, preserveAspectRatio: 'none', opacity: look.rough ? .62 : .42 }, svg);
+  return [svg, (cx, cy) => {
+    const fake = { id: 'sw', type: p.type, preset: p.id, over: {} };
+    if (p.type === 'label') Object.assign(fake, { x: x0 + vw / 2, y: y0 + vh / 2, rot: 0, text: p.sample || p.name });
+    if (p.type === 'line') fake.pts = [[x0 + 26, y0 + 74], [x0 + 112, y0 + 44], [x0 + 222, y0 + 32]];
+    if (p.type === 'shape') fake.pts = [[x0 + 50, y0 + 26], [x0 + 140, y0 + 16], [x0 + 212, y0 + 40], [x0 + 196, y0 + 82], [x0 + 104, y0 + 86], [x0 + 38, y0 + 64]];
+    drawObject(svg, fake, look, false);
+  }];
+}
+function renderInspector() {
+  const tabs = $('#tabs');
+  tabs.innerHTML = Object.entries(TAB).map(([k, v]) => `<button role="tab" data-tab="${k}" class="${state.tab === k ? 'on' : ''}" aria-selected="${state.tab === k}">${v}</button>`).join('');
+  const symMode = state.tab === 'symbol';
+  $('#styles').hidden = symMode; $('#symbolUI').hidden = !symMode;
+  if (symMode) { $('#selection').hidden = true; renderSymbolUI(); return; }
+  $('#symbolUI').textContent = '';
+  const sel = state.sel && find(state.sel);
+  const box = $('#swatches'); box.textContent = '';
+  for (const p of presets().filter(p => p.type === state.tab)) {
+    const b = document.createElement('button');
+    b.className = 'swatch' + (state.armed === p.id ? ' armed' : '') + (sel && sel.preset === p.id ? ' current' : '');
+    b.dataset.preset = p.id;
+    b.title = sel && sel.type === p.type ? `Apply ${p.name} to the selection` : (p.type === 'label' ? `Click the map to place ${p.name}` : `Drag on the map to draw ${p.name}`);
+    const [svg, paint] = swatchSVG(p);
+    b.appendChild(svg);
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = p.name; b.appendChild(n);
+    if (p.user) { const x = document.createElement('button'); x.className = 'x'; x.dataset.unpreset = p.id; x.title = 'Remove preset'; x.setAttribute('aria-label', 'Remove preset ' + p.name); x.textContent = '×'; b.appendChild(x); }
+    box.appendChild(b); paint();
+  }
+  const tip = $('#tip');
+  if (sel && sel.type === state.tab) tip.textContent = 'Choose a preset to restyle the selection.';
+  else if (state.armed) tip.textContent = state.tab === 'label' ? 'Click the map to place it.' : 'Drag on the map to draw it.';
+  else tip.textContent = state.tab === 'label' ? 'Choose a preset, then click the map.' : 'Choose a preset, then drag on the map.';
+
+  const sec = $('#selection');
+  if (!sel) { sec.hidden = true; sec.textContent = ''; return; }
+  sec.hidden = false;
+  const pr = presetById(sel.preset), st = styleOf(sel), look = L(), changed = Object.keys(sel.over || {}).length > 0;
+  let h = `<div class="selHead"><h3>${{ label: 'Label', line: 'Line', shape: 'Area' }[sel.type]}</h3><span class="of">${changed ? 'edited ' : ''}<b>${esc(pr ? pr.name : '')}</b></span>${changed ? '<button class="reset" id="reset" title="Clear changes and follow the preset">Reset</button>' : ''}</div>`;
+  if (sel.type === 'label') h += `<div class="row"><span>Text</span><input type="text" id="txt" value="${esc(sel.text).replace(/\n/g, ' ')}" aria-label="Label text"></div>`;
+  for (const [prop, name, opts] of controlsFor(sel)) {
+    const ch = sel.over && prop in sel.over ? ' changed' : '';
+    if (prop === 'ink') {
+      h += `<div class="row${ch}"><span>${name}</span><div class="inks">` + ['black', 'red', 'blue'].map(k => `<button data-prop="ink" data-val="${k}" class="${st.ink === k ? 'on' : ''}" style="background:${look.ink[k]}" title="${look.inkName[k]}" aria-label="${look.inkName[k]}"></button>`).join('') + `</div></div>`;
+    } else {
+      h += `<div class="row${ch}"><span>${name}</span><div class="seg">` + opts.map(v => `<button data-prop="${prop}" data-val="${v}" class="${st[prop] === v ? 'on' : ''}" title="${OPT_TITLES[v] || v}" aria-label="${OPT_TITLES[v] || v}">${ICON[prop] ? `<svg viewBox="0 0 22 16">${ICON[prop][v]}</svg>` : v}</button>`).join('') + `</div></div>`;
+    }
+  }
+  h += state.saving
+    ? `<div class="actions"><form id="saveForm"><input type="text" id="presetName" value="${esc(defaultPresetName(sel))}" aria-label="Preset name"><button class="primary">Save</button></form></div>`
+    : `<div class="actions"><button id="savePreset" class="grow" title="Keep this look as a preset you can reuse">Save as preset</button><button id="del" class="icon danger" title="Delete (⌫)" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></div>`;
+  sec.innerHTML = h;
+  if (state.saving) { const i = $('#presetName'); i.focus(); i.select(); }
+}
+/* ---------- Symbols inspector ---------------------------------------- */
+const selSymbol = () => { const o = state.sel && find(state.sel); return o && o.type === 'symbol' ? o : null; };
+const symTarget = () => selSymbol() || state.brush;
+const HEXI = poly(hexCorners([11, 11], 8.6), true), HEXI2 = poly(hexCorners([11, 11], 5.6), true);
+const SYM_ICON = {
+  shape: k => k === 'none'
+    ? '<svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="7.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.2 2.2"/><path d="M6 16 16 6" stroke="currentColor" stroke-width="1.3"/></svg>'
+    : `<svg viewBox="-1.5 -1.5 3 3"><path d="${shapePath(k, k === 'rect' ? .98 : 1.08)}" fill="none" stroke="currentColor" stroke-width=".15" stroke-linejoin="round"/></svg>`,
+  content: k => {
+    if (k === 'text') return '<svg viewBox="0 0 22 22"><text x="11" y="16" text-anchor="middle" font-family="Rockwell,Georgia,serif" font-weight="700" font-size="14" fill="currentColor">A</text></svg>';
+    if (k === 'image') return '<svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="3.5" y="4.5" width="15" height="13" rx="1.5"/><path d="m4 16 4.5-5 3.5 3.5 2.5-2.5 3.5 4"/><circle cx="14.5" cy="8.5" r="1.4"/></svg>';
+    if (k === 'none') return '<svg viewBox="0 0 22 22"><rect x="5" y="5" width="12" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 2"/></svg>';
+    const G = GLYPHS[k];
+    return `<svg viewBox="-1 -1 26 26">${G.stroke ? `<path d="${G.d}" fill="none" stroke="currentColor" stroke-width="${G.stroke}" stroke-linecap="round" stroke-linejoin="round"/>` : `<path d="${G.d}" fill="currentColor"/>`}</svg>`;
+  },
+  fill: {
+    paper: `<svg viewBox="0 0 22 22"><path d="${HEXI}" fill="#e9e1c8" stroke="currentColor" stroke-width="1.1"/></svg>`,
+    tint: `<svg viewBox="0 0 22 22"><path d="${HEXI}" fill="currentColor" fill-opacity=".32" stroke="currentColor" stroke-width="1.1"/></svg>`,
+    solid: `<svg viewBox="0 0 22 22"><path d="${HEXI}" fill="currentColor" stroke="currentColor" stroke-width="1.1"/></svg>`,
+    clear: `<svg viewBox="0 0 22 22"><path d="${HEXI}" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2 1.6"/></svg>`,
+    hatch: `<svg viewBox="0 0 22 22"><clipPath id="sfh"><path d="${HEXI}"/></clipPath><g clip-path="url(#sfh)" stroke="currentColor" stroke-width=".9"><path d="M0 9 9 0M0 14 14 0M0 19 19 0M2 22 22 2M7 22 22 7M12 22 22 12M17 22l5-5"/></g><path d="${HEXI}" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>`,
+  },
+  outline: {
+    none: `<svg viewBox="0 0 22 22"><path d="${HEXI}" fill="currentColor" fill-opacity=".28"/></svg>`,
+    single: `<svg viewBox="0 0 22 22"><path d="${HEXI}" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>`,
+    double: `<svg viewBox="0 0 22 22"><path d="${HEXI}" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="${HEXI2}" fill="none" stroke="currentColor" stroke-width=".8"/></svg>`,
+  },
+};
+const FILL_NAMES = { paper: 'Paper', tint: 'Tint of the ink', solid: 'Solid ink', clear: 'Clear', hatch: 'Hatched' };
+const OUTLINE_NAMES = { none: 'No outline', single: 'Single line', double: 'Double line' };
+const contentKey = c => !c || c.kind === 'none' ? 'none' : c.kind === 'glyph' ? c.glyph : c.kind;
+const SYMBOL_STARTERS = [
+  { id: 'st-hex', name: 'Hex letter', shape: 'hex', content: { kind: 'text', text: 'A' }, style: {}, size: .25 },
+  { id: 'st-unit', name: 'Unit marker', shape: 'rect', content: { kind: 'text', text: '116 Pz' }, style: { ink: 'blue', fill: 'tint', outline: 'single' }, size: .2 },
+  { id: 'st-vp', name: 'Victory star', shape: 'circle', content: { kind: 'glyph', glyph: 'star' }, style: { ink: 'red', outline: 'single' }, size: .2 },
+];
+function symbolPresets() { return SYMBOL_STARTERS.concat(userPresets.filter(p => p.type === 'symbol')); }
+function presetToSymbol(p) {
+  const content = Object.assign({}, p.content);
+  if (content.kind === 'image') { content.img = content.src ? registerImage(content.src, content.w, content.h, content.name) : null; delete content.src; delete content.w; delete content.h; delete content.name; if (!content.img) content.kind = 'none'; }
+  return { shape: p.shape, content, style: Object.assign({}, p.style), size: p.size || .24, fit: !!p.fit, rot: p.rot || 0 };
+}
+function dots(prop, cur, look, auto) {
+  return `<div class="inks sm">` + (auto ? `<button class="auto ${!cur ? 'on' : ''}" data-sym="${prop}" data-val="" title="${auto}">${auto === 'Follow the ink' ? '= ink' : 'auto'}</button>` : '')
+    + INKS.map(k => `<button data-sym="${prop}" data-val="${k}" class="${cur === k ? 'on' : ''}" style="background:${look.ink[k]}" title="${look.inkName[k]}" aria-label="${look.inkName[k]}"></button>`).join('') + `</div>`;
+}
+function renderSymbolUI() {
+  const box = $('#symbolUI'), sel = selSymbol(), t = symTarget(), look = L(), st = symStyle(t, look), s = t.style || {}, ck = contentKey(t.content);
+  const seg = (prop, keys, icon, names, cur) => `<div class="seg tight">` + keys.map(k => `<button data-sym="${prop}" data-val="${k}" class="${cur === k ? 'on' : ''}" title="${names(k)}" aria-label="${names(k)}" aria-pressed="${cur === k}">${icon(k)}</button>`).join('') + `</div>`;
+  const ch = k => k in s && s[k] != null ? ' changed' : '';
+  const lookOver = s.outline || s.weight;
+  let h = `<div class="symHead"><div class="thumb" id="symThumb"></div><div class="t"><b>${sel ? 'Selected symbol' : state.stamping ? 'Stamping' : 'New symbol'}</b>`
+    + `<small>${sel ? 'Edits show on the map' : state.stamping ? 'Click hexes to stamp copies' : 'Set it up, then Place'}</small>`
+    + (lookOver ? ` <button class="link" id="symMatch" title="Let outline and weight follow the Look again">Match look</button>` : '') + `</div>`
+    + (sel ? `<button id="symDel" class="icon danger" title="Delete (⌫)" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>` : '') + `</div>`;
+  h += `<div class="row"><span>Shape</span>${seg('shape', SHAPE_ORDER, SYM_ICON.shape, k => SHAPES[k].name, t.shape)}</div>`;
+  h += `<div class="row"><span>Inside</span>${seg('content', ['text', ...GLYPH_ORDER, 'image', 'none'], SYM_ICON.content, k => k === 'text' ? 'Text' : k === 'image' ? 'Picture (PNG or SVG)…' : k === 'none' ? 'Empty' : GLYPHS[k].name, ck)}</div>`;
+  if (ck === 'text') h += `<div class="row"><span></span><input type="text" id="symText" maxlength="10" value="${esc(t.content.text || '')}" aria-label="Symbol text" placeholder="A, 116 Pz…"></div>`;
+  if (ck === 'image') {
+    const im = images.get(t.content.img);
+    h += `<div class="row"><span></span><div class="imgRow">${im ? `<img alt="" src="${im.src}">` : ''}<button id="symImg">Replace…</button><button class="toggle ${st.tint ? 'on' : ''}" data-sym="tint" data-val="${st.tint ? '' : '1'}" title="Recolour the picture with the ink">Ink tint</button></div></div>`;
+  }
+  h += `<div class="row${ch('ink')}"><span>Ink</span>${dots('ink', st.ink, look)}</div>`;
+  h += `<div class="row${ch('fill')}"><span>Fill</span>${seg('fill', ['paper', 'tint', 'solid', 'clear', 'hatch'], k => SYM_ICON.fill[k], k => FILL_NAMES[k], st.fill)}</div>`;
+  h += `<div class="row${ch('outline')}"><span>Outline</span>${seg('outline', ['none', 'single', 'double'], k => SYM_ICON.outline[k], k => OUTLINE_NAMES[k] + (k === look.sym.outline ? ` (${look.name} default)` : ''), st.outline)}</div>`;
+  const pct = Math.round(symRadius(t) / HEX.R * 100);
+  h += `<div class="row"><span>Size</span><div class="sizeRow"><button class="toggle ${t.fit ? 'on' : ''}" data-sym="fit" data-val="${t.fit ? '' : '1'}" title="Fill one grid hex, centred and aligned with the grid"><svg viewBox="0 0 22 22"><path d="${HEXI}" fill="none" stroke="currentColor" stroke-width="2"/></svg>Fit hex</button>`
+    + `<input type="range" id="symSize" min="8" max="110" step="1" value="${pct}" aria-label="Size, % of a hex"><output id="symSizeOut">${pct}%</output></div></div>`;
+  h += `<details class="more" id="symMore"${state.more ? ' open' : ''}><summary>Outline colour, weight, content size…</summary><div class="inner">`
+    + `<div class="row${ch('lineInk')}"><span>Line</span>${dots('lineInk', s.lineInk, look, 'Follow the ink')}</div>`
+    + `<div class="row${ch('weight')}"><span>Weight</span><div class="sizeRow"><input type="range" id="symWeight" min="0.4" max="6" step="0.1" value="${st.weight}" aria-label="Outline weight"><output>${s.weight ? (+s.weight).toFixed(1) : 'auto'}</output></div></div>`
+    + `<div class="row${ch('fillInk')}"><span>Fill ink</span>${dots('fillInk', s.fillInk, look, 'Follow the ink')}</div>`
+    + `<div class="row${ch('scale')}"><span>Content</span><div class="sizeRow"><input type="range" id="symScale" min="0.4" max="1.6" step="0.02" value="${st.scale}" aria-label="Content scale"><output>${Math.round(st.scale * 100)}%</output></div></div>`
+    + `<div class="row"><span>Turn</span><div class="sizeRow"><input type="range" id="symRot" min="-180" max="180" step="5" value="${t.rot || 0}" aria-label="Rotation"><output>${Math.round(t.rot || 0)}°</output></div></div>`
+    + `</div></details>`;
+  h += `<div class="placeRow">` + (state.stamping
+      ? `<button class="primary stop" id="symPlace" title="Stop stamping (Esc)">Done <kbd>Esc</kbd></button>`
+      : `<button class="primary" id="symPlace" title="Click the map to stamp this symbol, as many times as you like"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>${sel ? 'Place copies' : 'Place'}</button>`)
+    + `<label title="Drop symbols on the centres of the map's hexes (hold ⌥ for free placement)"><input type="checkbox" id="symSnap" ${state.snap ? 'checked' : ''}> Snap to hexes</label></div>`;
+  h += `<div class="saved" id="symSaved"><span>Saved</span></div>`;
+  box.innerHTML = h;
+  // thumbnail: the symbol on its own patch of map
+  const at = sel ? [sel.x, sel.y] : [look.swatchAt[0] + 125, look.swatchAt[1] + 50];
+  $('#symThumb').appendChild(symbolSVG(t, look, { at, map: true, aspect: 1.5, pad: 1.45 }));
+  const saved = $('#symSaved');
+  for (const p of symbolPresets()) {
+    const b = document.createElement('button');
+    b.className = 'chip'; b.dataset.symPreset = p.id;
+    b.title = (sel ? 'Apply ' : 'Use ') + p.name + (p.user ? '' : ' (starter)');
+    const tmp = Object.assign({ x: 0, y: 0 }, presetToSymbol(p)); tmp.fit = false; tmp.size = .3;
+    b.appendChild(symbolSVG(tmp, look, { pad: 1.12 }));
+    if (p.user) { const x = document.createElement('button'); x.className = 'x'; x.dataset.symUnpreset = p.id; x.title = 'Remove preset'; x.setAttribute('aria-label', 'Remove preset ' + p.name); x.textContent = '×'; b.appendChild(x); }
+    saved.appendChild(b);
+  }
+  if (state.saving) {
+    const f = document.createElement('form'); f.id = 'symSaveForm';
+    f.innerHTML = `<input type="text" id="symPresetName" aria-label="Preset name" value="${esc(defaultSymbolName(t))}"><button class="primary">Save</button>`;
+    saved.appendChild(f); const i = $('#symPresetName'); i.focus(); i.select();
+  } else {
+    const b = document.createElement('button'); b.className = 'chip add'; b.id = 'symSave'; b.title = 'Save this symbol as a preset'; b.setAttribute('aria-label', 'Save as preset'); b.textContent = '+';
+    saved.appendChild(b);
+  }
+}
+function defaultSymbolName(t) {
+  const c = t.content || {};
+  const base = c.kind === 'text' ? `${SHAPES[t.shape].name} ${c.text}` : c.kind === 'glyph' ? `${SHAPES[t.shape].name} ${GLYPHS[c.glyph].name.toLowerCase()}` : c.kind === 'image' ? 'Insignia' : SHAPES[t.shape].name;
+  let name = base, n = 2; while (symbolPresets().some(p => p.name === name)) name = `${base} ${n++}`;
+  return name;
+}
+
+/* Edits go to the selected symbol (with undo) or to the brush */
+function symEdit(fn, quiet) {
+  const o = selSymbol();
+  if (o) { const before = snap(); fn(o); pushHistory(before); drawObjects(); drawOverlay(); if (!quiet) renderInspector(); }
+  else { fn(state.brush); if (!quiet) renderInspector(); drawGhost(); }
+}
+function setSym(prop, val) {
+  if (prop === 'shape') return symEdit(o => { o.shape = val; });
+  if (prop === 'content') {
+    if (val === 'image') return pickImage();
+    return symEdit(o => {
+      if (val === 'text') o.content = { kind: 'text', text: (o.content && o.content.kind === 'text' && o.content.text) || o.lastText || 'A' };
+      else { if (o.content && o.content.kind === 'text') o.lastText = o.content.text; o.content = val === 'none' ? { kind: 'none' } : { kind: 'glyph', glyph: val }; }
+      if (val === 'text') setTimeout(() => { const i = $('#symText'); if (i) { i.focus(); i.select(); } });
+    });
+  }
+  if (prop === 'fit') return symEdit(o => { o.fit = !!val; if (o.fit && o.id !== 'brush') { const c = nearestHex([o.x, o.y]); o.x = +c[0].toFixed(2); o.y = +c[1].toFixed(2); o.rot = 0; } });
+  if (prop === 'tint') return symEdit(o => { o.style = Object.assign({}, o.style, { tint: !!val }); if (!val) delete o.style.tint; });
+  symEdit(o => { o.style = Object.assign({}, o.style); if (val) o.style[prop] = val; else delete o.style[prop]; });
+}
+
+/* Pictures: PNG or SVG, read locally, never inlined as markup. An SVG is shown
+ * through <image>, which renders it static (no scripts, no outside requests);
+ * big files are rasterised down so presets fit in browser storage. */
+function pickImage() { const f = $('#symFile'); f.value = ''; f.click(); }
+function loadImg(src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('unreadable')); i.src = src; }); }
+function rasterise(img, max) {
+  const k = Math.min(1, max / Math.max(img.naturalWidth || max, img.naturalHeight || max));
+  const w = Math.max(1, Math.round((img.naturalWidth || max) * k)), h = Math.max(1, Math.round((img.naturalHeight || max) * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+  return { src: c.toDataURL('image/png'), w, h };
+}
+async function importImage(file) {
+  const isSVG = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name), isPNG = file.type === 'image/png' || /\.png$/i.test(file.name);
+  if (!isSVG && !isPNG) return updateHint('Choose a PNG or SVG picture');
+  if (file.size > 4e6) return updateHint('That picture is over 4 MB · try a smaller one');
+  try {
+    let src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+    if (isSVG) src = 'data:image/svg+xml;base64,' + src.split(',')[1];   // always a typed, static data URL
+    const img = await loadImg(src);
+    let out = { src, w: img.naturalWidth || 100, h: img.naturalHeight || 100 };
+    if (isSVG && !img.naturalWidth) out = { src, w: 100, h: 100 };
+    if ((isPNG && Math.max(out.w, out.h) > 256) || (isSVG && src.length > 60000) || src.length > 180000) {
+      try { out = rasterise(img, 256); } catch (e) { /* keep original */ }
+    }
+    const id = registerImage(out.src, out.w, out.h, file.name.replace(/\.[^.]+$/, ''));
+    symEdit(o => { if (o.content && o.content.kind === 'text') o.lastText = o.content.text; o.content = { kind: 'image', img: id }; });
+  } catch (e) { updateHint('Could not read that picture'); }
+}
+$('#symFile').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) importImage(f); });
+
+function saveSymbolPreset(name) {
+  const t = symTarget();
+  name = (name || '').trim() || defaultSymbolName(t);
+  const p = { id: 'u' + Date.now().toString(36), type: 'symbol', name, user: true, shape: t.shape, style: Object.assign({}, t.style), size: t.size, fit: !!t.fit, rot: t.rot || 0, content: Object.assign({}, t.content) };
+  delete p.content.img;
+  if (t.content && t.content.kind === 'image') { const im = images.get(t.content.img); if (im) Object.assign(p.content, { src: im.src, w: im.w, h: im.h, name: im.name }); else p.content = { kind: 'none' }; }
+  userPresets.push(p);
+  let msg = `Saved “${esc(name)}” · it stays in this browser`;
+  if (!persistPresets()) {
+    // storage is full: shrink the picture and try again, else keep it for this session
+    if (p.content.src) {
+      return loadImg(p.content.src).then(img => { Object.assign(p.content, rasterise(img, 96)); }).catch(() => {}).then(() => {
+        if (!persistPresets()) { p.session = true; msg = `Saved “${esc(name)}” for this session only · browser storage is full`; }
+        else msg = `Saved “${esc(name)}” with a smaller picture · browser storage was nearly full`;
+        state.saving = false; renderInspector(); updateHint(msg);
+      });
+    }
+    p.session = true; msg = `Saved “${esc(name)}” for this session only · browser storage is full`;
+  }
+  state.saving = false; renderInspector(); updateHint(msg);
+}
+function persistPresets() {
+  try { localStorage.setItem(STORE, JSON.stringify(userPresets.filter(p => !p.session))); return true; }
+  catch (e) { return false; }
+}
+function applySymbolPreset(id) {
+  const p = symbolPresets().find(q => q.id === id); if (!p) return;
+  const parts = presetToSymbol(p), o = selSymbol();
+  symEdit(t => { Object.assign(t, parts); if (o && t.fit) { const c = nearestHex([t.x, t.y]); t.x = +c[0].toFixed(2); t.y = +c[1].toFixed(2); } });
+}
+function setStamping(on) {
+  state.stamping = on;
+  if (on) {
+    const o = selSymbol();
+    if (o) state.brush = Object.assign(JSON.parse(JSON.stringify(o)), { id: 'brush' });
+    state.sel = null; state.armed = null; state.saving = false;
+  } else { state.hover = null; draft.textContent = ''; }
+  syncCursor(); drawOverlay(); renderInspector(); updateHint();
+}
+function stampAt(mp, free) {
+  const snapped = !free && (state.snap || state.brush.fit), at = snapped ? nearestHex(mp) : mp;
+  const before = snap();
+  const o = Object.assign(JSON.parse(JSON.stringify(state.brush)), { id: newId(), x: +at[0].toFixed(2), y: +at[1].toFixed(2) });
+  doc.objects.push(o);
+  pushHistory(before); drawObjects(); drawGhost(); drawOverlay();
+  updateHint(`Stamped · keep clicking, or <kbd>Esc</kbd> / <b>Done</b> to finish`);
+}
+function drawGhost() {
+  draft.textContent = '';
+  const hv = state.hover; if (!state.stamping || !hv) return;
+  const g = el('g', { transform: `translate(${hv.at[0]} ${hv.at[1]}) rotate(${state.brush.rot || 0})`, opacity: .7, 'pointer-events': 'none' }, draft);
+  drawSymbol(g, state.brush, L(), false);
+}
+function setHover(mp, free) {
+  const snapped = !free && (state.snap || state.brush.fit);
+  state.hover = { at: snapped ? nearestHex(mp) : mp, snapped };
+  drawGhost(); drawOverlay();
+}
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function defaultPresetName(o) {
+  const pr = presetById(o.preset), base = pr ? pr.name.replace(/ \d+$/, '') : 'Preset';
+  let n = 2; while (presets().some(p => p.name === `${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+function renderLook() {
+  $('#lookSeg').innerHTML = Object.entries(LOOKS).map(([k, v]) => `<button data-look="${k}" class="${state.look === k ? 'on' : ''}" aria-pressed="${state.look === k}">${v.name}</button>`).join('');
+  $('#baseImg').setAttribute('href', L().image);
+  drawBase();
+}
+
+/* ---------- Hint ----------------------------------------------------- */
+function updateHint(flash) {
+  const hint = $('#hint'), sel = state.sel && find(state.sel), p = state.armed && presetById(state.armed);
+  let t;
+  if (flash) t = flash;
+  else if (state.stamping) t = `Click to stamp${state.snap || state.brush.fit ? ' on a hex · hold <kbd>⌥</kbd> to place freely' : ''} · <kbd>Esc</kbd> or <b>Done</b> to finish`;
+  else if (editing) t = 'Type the label · <kbd>Return</kbd> to finish · <kbd>⇧ Return</kbd> for a new line';
+  else if (p) t = p.type === 'label' ? `Click the map to place <b>${esc(p.name)}</b> · <kbd>Esc</kbd> to cancel` : `Drag on the map to draw <b>${esc(p.name)}</b> · <kbd>Esc</kbd> to cancel`;
+  else if (sel && sel.type === 'symbol') t = `Drag to move${state.snap || sel.fit ? ' (snaps to hexes, <kbd>⌥</kbd> for free)' : ''} · <kbd>⌫</kbd> to delete · <kbd>Esc</kbd> to deselect`;
+  else if (state.tab === 'symbol') t = 'Build a symbol, then <b>Place</b> it · or click one on the map to edit it';
+  else if (sel && sel.type === 'label') t = 'Drag to move · double-click to edit text · <kbd>⌫</kbd> to delete';
+  else if (sel) t = 'Drag to move · drag points to reshape · double-click to add a point, <kbd>⌥</kbd>-click to remove one';
+  else t = 'Click an annotation to edit it · drag the map to pan, scroll to zoom';
+  hint.innerHTML = t;
+  hint.classList.toggle('flash', !!flash);
+  clearTimeout(updateHint.t);
+  if (flash) updateHint.t = setTimeout(() => updateHint(), 1800);
+}
+
+/* ---------- Mutations ------------------------------------------------ */
+function select(id) {
+  if (state.sel === id) return;
+  state.sel = id; state.saving = false;
+  const o = id && find(id);
+  if (o) { state.tab = o.type; state.armed = null; }
+  if (o && state.stamping) { state.stamping = false; state.hover = null; draft.textContent = ''; }
+  syncCursor(); drawOverlay(); renderInspector(); updateHint();
+}
+function arm(id) {
+  if (state.stamping) setStamping(false);
+  state.armed = state.armed === id ? null : id;
+  state.sel = null; state.saving = false;
+  syncCursor(); drawOverlay(); renderInspector(); updateHint();
+}
+function syncCursor() { stage.classList.toggle('armed', !!state.armed || state.stamping); }
+function setProp(prop, val) {
+  const o = find(state.sel); if (!o) return;
+  const before = snap(), pr = presetById(o.preset);
+  o.over = Object.assign({}, o.over, { [prop]: val });
+  if (pr && pr.style[prop] === val) delete o.over[prop];
+  pushHistory(before); renderAll();
+}
+function applyPreset(id) {
+  const o = find(state.sel); if (!o) return;
+  const before = snap(); o.preset = id; o.over = {};
+  pushHistory(before); renderAll();
+}
+function removeSelected() {
+  if (!state.sel) return;
+  const before = snap();
+  doc.objects = doc.objects.filter(o => o.id !== state.sel); state.sel = null;
+  pushHistory(before); renderAll();
+}
+function savePreset(name) {
+  const o = find(state.sel); if (!o) return;
+  name = (name || '').trim() || defaultPresetName(o);
+  const p = { id: 'u' + Date.now().toString(36), type: o.type, name, user: true, style: styleOf(o) };
+  if (o.type === 'label') p.sample = o.text.split('\n')[0].slice(0, 18) || name;
+  userPresets.push(p); store.set(STORE, userPresets);
+  const before = snap(); o.preset = p.id; o.over = {}; pushHistory(before);
+  state.saving = false; renderAll(); updateHint(`Saved “${esc(name)}” · it stays in this browser`);
+}
+function removePreset(id) {
+  const p = presetById(id); if (!p || !p.user) return;
+  if (p.type === 'symbol') { userPresets = userPresets.filter(u => u.id !== id); persistPresets(); renderInspector(); return; }
+  const fallback = BUILTIN.find(b => b.type === p.type);
+  for (const o of doc.objects) if (o.preset === id) { o.over = Object.assign({}, p.style, o.over); o.preset = fallback.id; for (const k in o.over) if (fallback.style[k] === o.over[k]) delete o.over[k]; }
+  userPresets = userPresets.filter(u => u.id !== id); store.set(STORE, userPresets);
+  if (state.armed === id) state.armed = null;
+  renderAll();
+}
+function createLabel(p, at) {
+  const before = snap();
+  const keys = doc.objects.filter(o => o.type === 'label' && styleOf(o).role === 'key').map(o => parseInt(o.text, 10)).filter(n => !isNaN(n));
+  const text = p.style.role === 'key' ? String(keys.length ? Math.max(...keys) + 1 : 1) : (p.style.role === 'place' ? 'Village' : p.style.role === 'feature' ? 'Monte Baldo' : 'Note');
+  const o = { id: newId(), type: 'label', preset: p.id, over: {}, x: at[0], y: at[1], rot: 0, text };
+  doc.objects.push(o);
+  state.armed = null; state.sel = o.id; state.tab = 'label'; syncCursor();
+  renderAll();
+  startEdit(o.id, before, true);
+}
+
+/* ---------- Inline text editing ------------------------------------- */
+let editing = null;
+const editor = $('#editor');
+function startEdit(id, before, isNew) {
+  const o = find(id); if (!o || o.type !== 'label') return;
+  editing = { id, before: before || snap(), isNew, original: o.text };
+  const st = styleOf(o), f = labelFont(st, L());
+  Object.assign(editor.style, { fontFamily: f.family, fontWeight: f.weight, fontStyle: f.italic ? 'italic' : 'normal', textTransform: f.caps ? 'uppercase' : 'none', color: L().ink[st.ink] });
+  editor.textContent = o.text; editor.hidden = false;
+  drawObjects(); drawOverlay(); placeEditor(); updateHint();
+  editor.focus();
+  const r = document.createRange(); r.selectNodeContents(editor); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+}
+function placeEditor() {
+  if (!editing) return;
+  const o = find(editing.id); if (!o) return;
+  const f = labelFont(styleOf(o), L()), k = state.view.k, [sx, sy] = toScreen([o.x, o.y]);
+  Object.assign(editor.style, { fontSize: f.px * k + 'px', letterSpacing: f.track * f.px * k + 'px', left: sx + 'px', top: sy + 'px', transform: `translate(-50%,-50%) rotate(${o.rot || 0}deg)` });
+}
+function endEdit(commit) {
+  if (!editing) return;
+  const e = editing; editing = null;
+  const o = find(e.id);
+  editor.hidden = true; editor.blur();
+  if (o) {
+    const text = commit ? editor.innerText.replace(/\n+$/, '').trim() : e.original;
+    if (!text) { doc.objects = doc.objects.filter(x => x !== o); if (state.sel === o.id) state.sel = null; }
+    else o.text = text;
+    if (!(e.isNew && !text)) pushHistory(e.before);
+  }
+  renderAll();
+}
+editor.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); endEdit(true); }
+  else if (e.key === 'Escape') { e.preventDefault(); endEdit(false); }
+  e.stopPropagation();
+});
+editor.addEventListener('blur', () => { if (editing) endEdit(true); });
+editor.addEventListener('paste', e => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+
+/* ---------- Pointer interaction ------------------------------------- */
+let drag = null, spaceDown = false;
+stage.addEventListener('pointerdown', e => {
+  if (e.button !== 0 && e.button !== 1) return;
+  if (editing) endEdit(true);
+  const sp = evtPt(e), mp = toMap(...sp);
+  stage.setPointerCapture(e.pointerId);
+  const handle = e.target.closest('[data-handle]');
+  if (e.button === 1 || spaceDown) { drag = { mode: 'pan', sp, v: { ...state.view } }; stage.classList.add('panning'); return; }
+  if (state.stamping) { drag = { mode: 'stamp', sp, mp, v: { ...state.view }, free: e.altKey }; return; }
+  if (handle && state.sel) {
+    const o = find(state.sel), hv = handle.dataset.handle;
+    if (hv !== 'rot' && e.altKey && o.pts) {
+      const min = o.type === 'shape' ? 3 : 2;
+      if (o.pts.length > min) { const before = snap(); o.pts.splice(+hv, 1); pushHistory(before); renderAll(); }
+      else updateHint('A ' + o.type + ' needs at least ' + min + ' points');
+      drag = null; return;
+    }
+    drag = { mode: hv === 'rot' ? 'rot' : 'point', idx: +hv, before: snap(), moved: false };
+    return;
+  }
+  if (state.armed) {
+    const p = presetById(state.armed);
+    if (p.type === 'label') { createLabel(p, mp); drag = null; return; }
+    drag = { mode: 'draw', preset: p, raw: [mp] };
+    return;
+  }
+  const t = e.target.closest('[data-id]');
+  if (t) {
+    select(t.dataset.id);
+    const o = find(t.dataset.id);
+    drag = { mode: 'move', start: mp, orig: JSON.parse(JSON.stringify(o)), before: snap(), moved: false, grab: o.type === 'symbol' ? [mp[0] - o.x, mp[1] - o.y] : null };
+    return;
+  }
+  select(null);
+  drag = { mode: 'pan', sp, v: { ...state.view } }; stage.classList.add('panning');
+});
+stage.addEventListener('pointermove', e => {
+  if (!drag) { if (state.stamping) setHover(toMap(...evtPt(e)), e.altKey); return; }
+  const sp = evtPt(e), mp = toMap(...sp);
+  if (drag.mode === 'stamp') {
+    if (Math.hypot(sp[0] - drag.sp[0], sp[1] - drag.sp[1]) < 4) return;
+    drag = { mode: 'pan', sp: drag.sp, v: drag.v }; stage.classList.add('panning');
+  }
+  if (drag.mode === 'pan') {
+    state.view.tx = drag.v.tx + sp[0] - drag.sp[0]; state.view.ty = drag.v.ty + sp[1] - drag.sp[1]; applyView(); return;
+  }
+  if (drag.mode === 'draw') {
+    const last = drag.raw[drag.raw.length - 1];
+    if (dist(last, mp) * state.view.k < 2.5) return;
+    drag.raw.push(mp); drawDraft(); return;
+  }
+  const o = find(state.sel); if (!o) return;
+  if (drag.mode === 'move') {
+    const dx = mp[0] - drag.start[0], dy = mp[1] - drag.start[1];
+    if (!drag.moved && Math.hypot(dx, dy) * state.view.k < 3) return;
+    drag.moved = true;
+    if (o.type === 'symbol') {
+      let at = [drag.orig.x + dx, drag.orig.y + dy];
+      drag.snapped = (state.snap || o.fit) && !e.altKey;
+      if (drag.snapped) at = nearestHex(at);
+      o.x = +at[0].toFixed(2); o.y = +at[1].toFixed(2);
+    } else if (o.type === 'label') { o.x = drag.orig.x + dx; o.y = drag.orig.y + dy; }
+    else o.pts = drag.orig.pts.map(p => [p[0] + dx, p[1] + dy]);
+  } else if (drag.mode === 'point') {
+    drag.moved = true; o.pts[drag.idx] = mp;
+  } else if (drag.mode === 'rot') {
+    drag.moved = true;
+    let a = Math.atan2(mp[1] - o.y, mp[0] - o.x) * 180 / Math.PI + 90;
+    a = ((a + 540) % 360) - 180;
+    if (e.shiftKey) a = Math.round(a / 15) * 15; else if (Math.abs(a) < 3) a = 0;
+    o.rot = Math.round(a * 10) / 10;
+  }
+  drawObjects(); drawOverlay();
+});
+function endPointer(e) {
+  if (!drag) return;
+  const d = drag; drag = null; stage.classList.remove('panning');
+  if (d.mode === 'draw') { draft.textContent = ''; if (e.type !== 'pointercancel') finishDraw(d); return; }
+  if (d.mode === 'stamp') { if (e.type !== 'pointercancel') stampAt(d.mp, d.free); return; }
+  if (d.mode === 'move' && d.snapped) drawOverlay();
+  if ((d.mode === 'move' || d.mode === 'point' || d.mode === 'rot') && d.moved) { pushHistory(d.before); renderAll(); }
+}
+stage.addEventListener('pointerup', endPointer);
+stage.addEventListener('mousedown', e => e.preventDefault());   // keep focus in the inline editor
+stage.addEventListener('pointercancel', endPointer);
+stage.addEventListener('pointerleave', () => { if (state.stamping && !drag) { state.hover = null; drawGhost(); drawOverlay(); } });
+stage.addEventListener('contextmenu', e => { if (state.stamping) { e.preventDefault(); setStamping(false); } });
+function simplifyStroke(raw, closed) {
+  const eps = Math.max(4, 5 / state.view.k);
+  let P = rdp(raw, eps);
+  if (closed && P.length > 3 && dist(P[0], P[P.length - 1]) < eps * 3) P.pop();
+  while (P.length > 14) P = rdp(raw, eps *= 1.4);
+  return P.map(p => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]);
+}
+function drawDraft() {
+  draft.textContent = '';
+  const raw = drag.raw; if (raw.length < 2) return;
+  const p = drag.preset, look = L();
+  const tmp = { id: 'draft', type: p.type, preset: p.id, over: {}, pts: simplifyStroke(raw, p.type === 'shape') };
+  if (tmp.pts.length < 2) return;
+  if (p.type === 'shape' && tmp.pts.length < 3) { el('path', { d: poly(raw), fill: 'none', stroke: look.ink[p.style.ink], 'stroke-width': 1.5 / state.view.k }, draft); return; }
+  drawObject(draft, tmp, look, false).setAttribute('opacity', .85);
+}
+function finishDraw(d) {
+  const p = d.preset, raw = d.raw;
+  let len = 0; for (let i = 1; i < raw.length; i++) len += dist(raw[i - 1], raw[i]);
+  if (len * state.view.k < 24) { updateHint(p.type === 'line' ? 'Drag across the map to draw a line' : 'Drag around an area to draw a shape'); return; }
+  const pts = simplifyStroke(raw, p.type === 'shape');
+  if (p.type === 'shape' && (pts.length < 3 || polyArea(pts) * state.view.k * state.view.k < 300)) { updateHint('Drag around an area to draw a shape'); return; }
+  const before = snap();
+  const o = { id: newId(), type: p.type, preset: p.id, over: {}, pts };
+  doc.objects.splice(p.type === 'shape' ? firstNonShape() : doc.objects.length, 0, o);
+  state.armed = null; state.sel = o.id; syncCursor();
+  pushHistory(before); renderAll();
+}
+const firstNonShape = () => { const i = doc.objects.findIndex(o => o.type !== 'shape'); return i < 0 ? doc.objects.length : i; };
+stage.addEventListener('dblclick', e => {
+  // pointer capture retargets the click to the stage, so look up what is under the pointer
+  const hitEl = document.elementFromPoint(e.clientX, e.clientY), t = hitEl && hitEl.closest('[data-id]');
+  if (!t || state.armed) return;
+  const o = find(t.dataset.id);
+  if (o.type === 'label') { select(o.id); startEdit(o.id); return; }
+  if (o.type === 'symbol') { select(o.id); const i = $('#symText'); if (i) { i.focus(); i.select(); } return; }
+  // add a control point on the nearest span
+  const mp = toMap(...evtPt(e)), n = o.pts.length, spans = o.type === 'shape' ? n : n - 1;
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < spans; i++) {
+    const a = o.pts[i], b = o.pts[(i + 1) % n], S = spline([o.pts[Math.max(0, i - 1)], a, b, o.pts[Math.min(n - 1, i + 2)]], false, 8);
+    for (const q of S) { const dd = dist(q, mp); if (dd < bd) { bd = dd; best = i; } }
+  }
+  const before = snap(); o.pts.splice(best + 1, 0, mp); pushHistory(before); renderAll();
+});
+stage.addEventListener('wheel', e => {
+  e.preventDefault();
+  const sp = evtPt(e), f = Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0018));
+  zoomAt(f, sp[0], sp[1]);
+}, { passive: false });
+
+/* ---------- Inspector events ---------------------------------------- */
+$('#panel').addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.unpreset) { e.stopPropagation(); removePreset(t.dataset.unpreset); return; }
+  if (t.dataset.symUnpreset) { e.stopPropagation(); removePreset(t.dataset.symUnpreset); return; }
+  if (t.dataset.symPreset) { applySymbolPreset(t.dataset.symPreset); return; }
+  if (t.dataset.sym) { setSym(t.dataset.sym, t.dataset.val); return; }
+  if (t.id === 'symPlace') { setStamping(!state.stamping); return; }
+  if (t.id === 'symDel') { removeSelected(); return; }
+  if (t.id === 'symImg') { pickImage(); return; }
+  if (t.id === 'symSave') { state.saving = true; renderInspector(); return; }
+  if (t.id === 'symMatch') { symEdit(o => { o.style = Object.assign({}, o.style); delete o.style.outline; delete o.style.weight; }); return; }
+  if (t.dataset.tab) {
+    if (state.stamping) { state.stamping = false; state.hover = null; draft.textContent = ''; }
+    state.tab = t.dataset.tab; state.armed = null; state.saving = false;
+    const sel = state.sel && find(state.sel); if (sel && sel.type !== state.tab) state.sel = null;
+    syncCursor(); drawOverlay(); renderInspector(); updateHint(); return;
+  }
+  if (t.dataset.preset) {
+    const sel = state.sel && find(state.sel), p = presetById(t.dataset.preset);
+    if (sel && sel.type === p.type) applyPreset(p.id); else arm(p.id);
+    return;
+  }
+  if (t.dataset.prop) { setProp(t.dataset.prop, t.dataset.val); return; }
+  if (t.id === 'reset') { const o = find(state.sel), before = snap(); o.over = {}; pushHistory(before); renderAll(); return; }
+  if (t.id === 'savePreset') { state.saving = true; renderInspector(); return; }
+  if (t.id === 'del') { removeSelected(); return; }
+});
+$('#panel').addEventListener('submit', e => {
+  e.preventDefault();
+  if (e.target.id === 'symSaveForm') saveSymbolPreset($('#symPresetName').value); else savePreset($('#presetName').value);
+});
+$('#panel').addEventListener('keydown', e => {
+  if ((e.target.id === 'presetName' || e.target.id === 'symPresetName') && e.key === 'Escape') { state.saving = false; renderInspector(); }
+  if (e.target.id === 'symText' && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); e.target.blur(); }
+});
+$('#panel').addEventListener('toggle', e => { if (e.target.id === 'symMore') state.more = e.target.open; }, true);
+/* Symbol text and sliders: live on input, one undo step on change */
+let symBefore = null;
+const SYM_RANGES = {
+  symSize: (o, v) => { o.fit = false; o.size = v / 100; },
+  symWeight: (o, v) => { o.style = Object.assign({}, o.style, { weight: v }); },
+  symScale: (o, v) => { o.style = Object.assign({}, o.style, { scale: v }); if (Math.abs(v - 1) < .015) delete o.style.scale; },
+  symRot: (o, v) => { o.rot = v; },
+};
+$('#panel').addEventListener('input', e => {
+  const id = e.target.id, o = selSymbol(), t = symTarget();
+  if (id !== 'symText' && !SYM_RANGES[id]) return;
+  if (o && !symBefore) symBefore = snap();
+  if (id === 'symText') t.content = { kind: 'text', text: e.target.value };
+  else {
+    SYM_RANGES[id](t, parseFloat(e.target.value));
+    const out = e.target.nextElementSibling;
+    if (out) out.textContent = id === 'symSize' ? Math.round(e.target.value) + '%' : id === 'symScale' ? Math.round(e.target.value * 100) + '%' : id === 'symRot' ? Math.round(e.target.value) + '°' : (+e.target.value).toFixed(1);
+    if (id === 'symSize') { const f = $('[data-sym=fit]'); if (f) { f.classList.remove('on'); f.dataset.val = '1'; } }
+  }
+  if (o) { drawObjects(); drawOverlay(); } else drawGhost();
+  const th = $('#symThumb'); if (th) { th.textContent = ''; th.appendChild(symbolSVG(t, L(), { at: o ? [o.x, o.y] : [L().swatchAt[0] + 125, L().swatchAt[1] + 50], map: true, aspect: 1.5, pad: 1.45 })); }
+});
+$('#panel').addEventListener('change', e => {
+  const id = e.target.id;
+  if (id === 'symSnap') { state.snap = e.target.checked; store.set('hachure-symbol-snap-v1', state.snap); updateHint(); return; }
+  if (id !== 'symText' && !SYM_RANGES[id]) return;
+  const t = symTarget();
+  if (id === 'symText' && !(t.content.text || '').trim()) t.content = { kind: 'text', text: t.lastText || 'A' };
+  if (symBefore && selSymbol()) pushHistory(symBefore);
+  symBefore = null; drawObjects(); drawOverlay(); renderInspector();
+});
+let txtBefore = null;
+$('#panel').addEventListener('focusin', e => { if (e.target.id === 'txt') txtBefore = snap(); });
+$('#panel').addEventListener('input', e => {
+  if (e.target.id !== 'txt') return;
+  const o = find(state.sel); if (!o) return;
+  o.text = e.target.value || ' '; drawObjects(); drawOverlay();
+});
+$('#panel').addEventListener('change', e => {
+  if (e.target.id !== 'txt') return;
+  const o = find(state.sel); if (!o) return;
+  o.text = e.target.value.trim() || o.text.trim() || 'Label';
+  if (txtBefore) pushHistory(txtBefore); txtBefore = snap(); renderAll();
+});
+$('#lookSeg').addEventListener('click', e => {
+  const b = e.target.closest('[data-look]'); if (!b || b.dataset.look === state.look) return;
+  state.look = b.dataset.look; store.set(LOOKSTORE, state.look);
+  renderLook(); renderAll(); placeEditor();
+});
+$('#btnUndo').onclick = undo; $('#btnRedo').onclick = redo;
+$('#zoomIn').onclick = () => { const r = stage.getBoundingClientRect(); zoomAt(1.25, r.width / 2, r.height / 2); };
+$('#zoomOut').onclick = () => { const r = stage.getBoundingClientRect(); zoomAt(.8, r.width / 2, r.height / 2); };
+$('#btnFit').onclick = fit;
+
+/* ---------- Keyboard ------------------------------------------------- */
+window.addEventListener('keydown', e => {
+  const typing = e.target.closest && e.target.closest('input, textarea, [contenteditable]');
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo(); return; }
+  if (typing) return;
+  if (e.key === ' ') { spaceDown = true; e.preventDefault(); return; }
+  if (e.key === 'Escape') {
+    if (drag && drag.mode === 'draw') { drag = null; draft.textContent = ''; return; }
+    if (state.saving) { state.saving = false; renderInspector(); return; }
+    if (state.stamping) { setStamping(false); return; }
+    if (state.armed) { arm(null); return; }
+    select(null); return;
+  }
+  if ((e.key === 'Backspace' || e.key === 'Delete') && state.sel) { e.preventDefault(); removeSelected(); return; }
+  if (e.key === 'Enter' && state.sel && find(state.sel).type === 'label') { e.preventDefault(); startEdit(state.sel); return; }
+  if (e.key === 'Enter' && selSymbol() && $('#symText')) { e.preventDefault(); $('#symText').focus(); $('#symText').select(); return; }
+  if (e.key === 'f' || e.key === 'F') { fit(); return; }
+  const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  if (arrows[e.key] && state.sel) {
+    e.preventDefault();
+    const o = find(state.sel), [dx, dy] = arrows[e.key].map(v => v * (e.shiftKey ? 10 : 1) / state.view.k), before = snap();
+    if ('x' in o) { o.x += dx; o.y += dy; } else o.pts = o.pts.map(p => [p[0] + dx, p[1] + dy]);
+    pushHistory(before); drawObjects(); drawOverlay();
+  }
+});
+window.addEventListener('keyup', e => { if (e.key === ' ') spaceDown = false; });
+window.addEventListener('resize', fit);
+
+/* ---------- Boot ----------------------------------------------------- */
+renderLook(); fit(); renderAll(); syncHistory();
+(document.fonts ? document.fonts.ready : Promise.resolve()).then(() => { measureCache.clear(); drawBase(); renderAll(); });
+$('#baseImg').addEventListener('load', () => renderInspector());
+</script>
+</body>
+</html>

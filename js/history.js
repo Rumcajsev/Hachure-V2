@@ -46,6 +46,7 @@
     return {
       get bytes() { return bytes; },
       get depth() { return undo.length; },
+      get canRedo() { return redo.length > 0; },
       snapshot(doc) {
         while (redo.length) release(redo.pop());
         push(undo, capture(doc, undo.at(-1)));
