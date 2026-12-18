@@ -422,8 +422,6 @@ details.credits > summary:hover { color: var(--text); }
 .homeMenu header { display: flex; align-items: baseline; font: 600 clamp(56px, 9.5vw, 94px)/1 var(--display-font); letter-spacing: .015em; gap: .2em; margin-bottom: 36px; }
 .homeMenu header img { height: .76em; width: auto; flex: none; transform: translateY(.03em); }
 .homeMenu h1 { font: inherit; margin: 0; }
-.homeMenu header:has(+ .homeTagline) { margin-bottom: 14px; }
-.homeTagline { margin: 0 0 32px; color: var(--muted); font-size: 16px; line-height: 1.5; text-wrap: pretty; }
 .homeMenu nav { display: grid; gap: 10px; }
 #home nav button, #homeExamples button { padding: 13px 18px; font-size: 15px; border-radius: 7px; }
 .homeMenu nav button { text-align: left; }
