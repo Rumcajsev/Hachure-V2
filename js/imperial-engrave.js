@@ -2108,22 +2108,20 @@
   }
 
   /* ---------- the whole engraved plate ---------- */
-  /* g: plateCtx with the plate transform set (plate px -> output px). o: { relief, woods, woodStyle, water, tinted }.
-     Returns what the finish needs (fields, roofs, decks, road items). */
-  function engrave(g, sc, o = {}) {
-    const wf = o.wf || waterFields(sc), mf = o.mf !== undefined ? o.mf : marshFields(sc, wf), G = wf.G, M = MM.PXMM * sc.f;
-    const water = at(G, wf.F);
-    const footprints = [];
-    for (const { tw } of sc.tws) for (const b of tw.buildings) for (const r of buildingRects(b)) footprints.push(boxPts(r));
-    for (const { gm } of sc.gms) for (const r of gm.rects) footprints.push(houseWorld(gm, r));
-    const plots = yardPlots(sc);
+  /* Split cleanly into:
+       waterData / vectorData  shared geometry and water masks
+       engraveTerrain          steps 1–4 (relief, parcels, field hexes, marsh, water, woods)
+       engraveVectors          steps 5–8 (forts, town walls, works, roads, crossings, yards, buildings)
+       engrave                 coupled full pass (exact clearances between both stages)
+     g: plateCtx with the plate transform set (plate px -> output px). o: { relief, woods, woodStyle, water, tinted }. */
+  function waterData(sc, o = {}) {
+    const wf = o.wf || waterFields(sc), mf = o.mf !== undefined ? o.mf : marshFields(sc, wf), G = wf.G;
     const narrow = [];
     for (const rv of wf.denseRivers) for (let i = 0; i < rv.pts.length - 1; i++) { const w = (rv.widths[i] + rv.widths[i + 1]) / 2; if (w < 4.7 && w > 0) narrow.push([rv.pts[i], rv.pts[i + 1], w]); }
     const wetLines = raster(G, (x) => {
       for (const [a, b, w] of narrow) { x.lineWidth = Math.max(1.6, w + 0.6); x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.stroke(); }
       for (const rv of wf.denseCanals) { x.lineWidth = rv.full + 2.6; path(x, rv.pts); x.stroke(); }
     });
-    const wetL = at(G, wetLines), wetStrict = (x, y) => water(x, y) > 0.5 || wetL(x, y) > 0.5;
     let waterMask = null;
     if (wf.any || narrow.length || wf.denseCanals.length) {
       waterMask = makeCanvas(G.gw, G.gh);
@@ -2131,40 +2129,36 @@
       for (let i = 0; i < wf.F.length; i++) img.data[i * 4 + 3] = 255 * Math.max(smoothstep(0.42, 0.6, wf.F[i]), wetLines[i]);
       x.putImageData(img, 0, 0);
     }
+    return { wf, mf, G, water: at(G, wf.F), wetLines, wetL: at(G, wetLines), waterMask };
+  }
+  function vectorData(sc) {
+    const footprints = [];
+    for (const { tw } of sc.tws) for (const b of tw.buildings) for (const r of buildingRects(b)) footprints.push(boxPts(r));
+    for (const { gm } of sc.gms) for (const r of gm.rects) footprints.push(houseWorld(gm, r));
+    const plots = yardPlots(sc);
     const fortPolys = sc.forts.map(({ f, fg }) => ({ polys: [fg.main, ...fg.outworks], f, fg }));
     const townWorks = sc.tws.filter(({ tw }) => tw.poly && tw.walls !== 'none');
-    const FORT = { ditch: 4.2, glacis: 13 }, BASTION = { ditch: 3, glacis: 7 }, CURTAIN = { ditch: 1.5, glacis: 3.6 };
-    const clear = raster(G, (x) => {
-      for (const rd of sc.dense.roads) { const sp = roadSpec(sc, rd); x.lineWidth = sp.outer + 2 * sp.halo + 1.6; path(x, rd.pts); x.stroke(); }
-      for (const { polys } of fortPolys) for (const P of polys) { x.lineWidth = 2 * (FORT.ditch + FORT.glacis + 1.5); path(x, P, true); x.stroke(); x.fill(); }
-      for (const { tw } of townWorks) { const b = tw.walls === 'bastion' ? BASTION : CURTAIN; x.lineWidth = 2 * (b.ditch + b.glacis + 1.5); path(x, tw.poly, true); x.stroke(); x.fill(); }
-      x.lineWidth = 15;
-      for (const w of sc.dense.works) { path(x, w.pts); x.stroke(); }
-      x.lineWidth = 2.5;
-      for (const P of footprints) { path(x, P, true); x.fill(); x.stroke(); }
-      for (const p of plots) { path(x, p.P, true); x.fill(); }
-      for (const rv of wf.denseCanals) { x.lineWidth = rv.full + 9; path(x, rv.pts); x.stroke(); }
-    }, 1.2);
-    const clr = at(G, clear);
-    const treeBlock = raster(G, (x) => {
-      x.lineWidth = 5;
-      for (const p of sc.parcels) { path(x, p.pts, true); x.fill(); x.stroke(); }
-      for (const { tw } of sc.tws) if (tw.buildings.length) {
-        let cx = 0, cy = 0;
-        for (const b of tw.buildings) { cx += b.x; cy += b.y; }
-        cx /= tw.buildings.length; cy /= tw.buildings.length;
-        let r = 0;
-        for (const b of tw.buildings) r = Math.max(r, Math.hypot(b.x - cx, b.y - cy) + b.w);
-        x.beginPath(); x.arc(cx, cy, r + 4, 0, 7); x.fill();
-      }
-    });
-    const tb = at(G, treeBlock), marsh = mf ? at(G, mf.M) : () => 0;
-    // the woodland stand, built once: it thins the woods (every style but the classic trees) and lightens the
-    // hachures beneath them (Pass 02c). o.standField is the renderer's cached field (null: no forest)
-    const forestCells = sc.cells.filter((c) => c.t === 'forest'), W8 = MM._imperialWoods;
-    const woodsClear = (x, y) => water(x, y) > 0.14 || wetL(x, y) > 0.2 || marsh(x, y) > 0.35 || clr(x, y) > 0.12 || tb(x, y) > 0.1;
-    const fp = forestCells.length && W8 && W8.stand ? W8.stand(sc, forestCells, woodsClear, o.standField) : null;
-
+    return { footprints, plots, fortPolys, townWorks };
+  }
+  function engraveTerrain(g, sc, o = {}) {
+    const wd = o.wd || waterData(sc, o), { wf, mf, G, water, wetLines, wetL, waterMask } = wd;
+    const coupled = o.coupled || null;
+    const marsh = coupled ? coupled.marsh : (mf ? at(G, mf.M) : () => 0);
+    const forestCells = coupled ? coupled.forestCells : sc.cells.filter((c) => c.t === 'forest');
+    let clr, tb, woodsClear, fp;
+    if (coupled) {
+      ({ clr, tb, woodsClear, fp } = coupled);
+    } else {
+      clr = () => 0;
+      const treeBlock = raster(G, (x) => {
+        x.lineWidth = 5;
+        for (const p of sc.parcels) { path(x, p.pts, true); x.fill(); x.stroke(); }
+      });
+      tb = at(G, treeBlock);
+      const W8 = MM._imperialWoods;
+      woodsClear = (x, y) => water(x, y) > 0.14 || wetL(x, y) > 0.2 || marsh(x, y) > 0.35 || tb(x, y) > 0.1;
+      fp = forestCells.length && W8 && W8.stand ? W8.stand(sc, forestCells, woodsClear, o.standField) : null;
+    }
     // 1. relief, cleared from water, marsh, roads and the man-made footprint
     g.layer('relief');
     drawRelief(g, sc, o.RF, (x, y) => Math.max(water(x, y), wetL(x, y), marsh(x, y) * 0.85, clr(x, y)), o.relief ?? 1, fp && fp.edge);
@@ -2182,6 +2176,14 @@
     // 4. woods, kept out of water, roads, works, parcels and villages
     g.layer('woods');
     drawWoods(g, sc, forestCells, woodsClear, o.woods ?? 1, o.woodStyle, fp);
+    return { wd, wf, mf, wetLines, waterMask, fields: fieldsOut };
+  }
+  function engraveVectors(g, sc, o = {}) {
+    const wd = o.wd || waterData(sc, o), vd = o.vd || vectorData(sc);
+    const { wf, G, water, wetL, waterMask } = wd, { footprints, plots, fortPolys, townWorks } = vd;
+    const M = MM.PXMM * sc.f;
+    const FORT = { ditch: 4.2, glacis: 13 }, BASTION = { ditch: 3, glacis: 7 }, CURTAIN = { ditch: 1.5, glacis: 3.6 };
+    const wetStrict = (x, y) => water(x, y) > 0.5 || wetL(x, y) > 0.5;
     // 5. fortifications and fieldworks
     const wetAny = (x, y) => water(x, y) > 0.3 || wetL(x, y) > 0.3;
     for (const { polys, f, fg } of fortPolys) {
@@ -2249,11 +2251,49 @@
       const rnd = MM.rng(MM.hashStr(h.id || 'house') + sc.seed), c = Math.cos(gm.ang), s = Math.sin(gm.ang);
       roofs.push(drawBuilding(g, gm.rects, [c, s, -s * gm.flip, c * gm.flip, gm.x, gm.y], rnd, false, tinted, M));
     }
-    return { wf, mf, wetLines, waterMask, plots, townWorks, roofs, decks, roads: roadItems, footprints, fields: fieldsOut };
+    return { plots, townWorks, roofs, decks, roads: roadItems, footprints };
+  }
+  function engrave(g, sc, o = {}) {
+    const wd = waterData(sc, o), vd = vectorData(sc);
+    const { wf, mf, G, water, wetL } = wd, { footprints, plots, fortPolys, townWorks } = vd;
+    const FORT = { ditch: 4.2, glacis: 13 }, BASTION = { ditch: 3, glacis: 7 }, CURTAIN = { ditch: 1.5, glacis: 3.6 };
+    const clear = raster(G, (x) => {
+      for (const rd of sc.dense.roads) { const sp = roadSpec(sc, rd); x.lineWidth = sp.outer + 2 * sp.halo + 1.6; path(x, rd.pts); x.stroke(); }
+      for (const { polys } of fortPolys) for (const P of polys) { x.lineWidth = 2 * (FORT.ditch + FORT.glacis + 1.5); path(x, P, true); x.stroke(); x.fill(); }
+      for (const { tw } of townWorks) { const b = tw.walls === 'bastion' ? BASTION : CURTAIN; x.lineWidth = 2 * (b.ditch + b.glacis + 1.5); path(x, tw.poly, true); x.stroke(); x.fill(); }
+      x.lineWidth = 15;
+      for (const w of sc.dense.works) { path(x, w.pts); x.stroke(); }
+      x.lineWidth = 2.5;
+      for (const P of footprints) { path(x, P, true); x.fill(); x.stroke(); }
+      for (const p of plots) { path(x, p.P, true); x.fill(); }
+      for (const rv of wf.denseCanals) { x.lineWidth = rv.full + 9; path(x, rv.pts); x.stroke(); }
+    }, 1.2);
+    const clr = at(G, clear);
+    const treeBlock = raster(G, (x) => {
+      x.lineWidth = 5;
+      for (const p of sc.parcels) { path(x, p.pts, true); x.fill(); x.stroke(); }
+      for (const { tw } of sc.tws) if (tw.buildings.length) {
+        let cx = 0, cy = 0;
+        for (const b of tw.buildings) { cx += b.x; cy += b.y; }
+        cx /= tw.buildings.length; cy /= tw.buildings.length;
+        let r = 0;
+        for (const b of tw.buildings) r = Math.max(r, Math.hypot(b.x - cx, b.y - cy) + b.w);
+        x.beginPath(); x.arc(cx, cy, r + 4, 0, 7); x.fill();
+      }
+    });
+    const tb = at(G, treeBlock), marsh = mf ? at(G, mf.M) : () => 0;
+    // the woodland stand, built once: it thins the woods (every style but the classic trees) and lightens the
+    // hachures beneath them (Pass 02c). o.standField is the renderer's cached field (null: no forest)
+    const forestCells = sc.cells.filter((c) => c.t === 'forest'), W8 = MM._imperialWoods;
+    const woodsClear = (x, y) => water(x, y) > 0.14 || wetL(x, y) > 0.2 || marsh(x, y) > 0.35 || clr(x, y) > 0.12 || tb(x, y) > 0.1;
+    const fp = forestCells.length && W8 && W8.stand ? W8.stand(sc, forestCells, woodsClear, o.standField) : null;
+    const ti = engraveTerrain(g, sc, Object.assign({}, o, { wd, coupled: { clr, tb, marsh, forestCells, woodsClear, fp } }));
+    const vi = engraveVectors(g, sc, Object.assign({}, o, { wd, vd }));
+    return { wf: ti.wf, mf: ti.mf, wetLines: ti.wetLines, waterMask: ti.waterMask, plots: vi.plots, townWorks: vi.townWorks, roofs: vi.roofs, decks: vi.decks, roads: vi.roads, footprints: vi.footprints, fields: ti.fields };
   }
 
   MM._imperial = {
     PS, PAPER, INK, SOLID, LAYER, V, ink, clamp, smoothstep, makeCanvas, path, boxSmooth, cumLen, traceContours, insideEDT, sampleGrid, raster,
-    plateCtx, Batch, burinKit, scene, fieldFootprint, drawFields, waterFields, marshFields, reliefField, drawRelief, engrave, roofPath, roadSpec, rgba, PAPER_LUM, DEN,
+    plateCtx, Batch, burinKit, scene, fieldFootprint, drawFields, waterFields, marshFields, reliefField, drawRelief, engraveTerrain, engraveVectors, engrave, roofPath, roadSpec, rgba, PAPER_LUM, DEN,
   };
 })();

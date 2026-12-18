@@ -48,7 +48,6 @@
     <ul>
       <li>Preview your current map before you resume editing.</li>
       <li>Explore editable Staff and Operational maps.</li>
-      <li>Recover the previous draft from the editor menu.</li>
     </ul>
   </section>
 </section>
@@ -90,29 +89,38 @@
   </div>
 
   <div id="leftbar">
-    <div id="brandbar" class="float">
-      <button id="btnMenu" class="icon" title="Project menu and shortcuts" aria-label="Menu" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <div class="brand">Hachure</div>
-      <button id="saveState" data-state="ready" popovertarget="saveDetails" title="Autosave ready" aria-label="Autosave ready">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"/>
-          <path class="tick" d="m8 12 3 3 5-6"/>
-          <path class="warning" d="M12 7v6m0 3v.2"/>
+    <div id="topbar">
+      <button id="btnHome" class="float" title="Home" aria-label="Home">
+        <svg viewBox="0 0 56 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 40 22 6l11 19 6-10 15 25zM10 40l16-27M18 40l12-20M26 40l7-12M34 40l10-17M42 40l6-10"/>
         </svg>
-        <span aria-hidden="true"></span>
       </button>
-      <span id="draftStatus" role="status"></span>
-      <div id="saveDetails" class="float" popover>
-        <div id="saveInfo">Changes save automatically in this browser.</div>
-        <div id="draftWarning" role="alert" hidden>
-          <p id="draftMessage"></p>
-          <button id="downloadOriginal">Download original draft</button>
-          <button id="resumeDraft">Replace unreadable draft…</button>
+      <div id="brandbar" class="float">
+        <button id="btnMenu" title="Project menu" aria-label="Project menu" aria-haspopup="menu">
+          <span>Project</span>
+          <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+        </button>
+        <button id="saveState" data-state="ready" popovertarget="saveDetails" title="Autosave ready" aria-label="Autosave ready">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path class="tick" d="m8 12 3 3 5-6"/>
+            <path class="warning" d="M12 7v6m0 3v.2"/>
+          </svg>
+          <span aria-hidden="true"></span>
+        </button>
+        <span id="draftStatus" role="status"></span>
+        <div id="saveDetails" class="float" popover>
+          <div id="saveInfo">Changes save automatically in this browser.</div>
+          <div id="draftWarning" role="alert" hidden>
+            <p id="draftMessage"></p>
+            <button id="downloadOriginal">Download original draft</button>
+            <button id="resumeDraft">Replace unreadable draft…</button>
+          </div>
+          <button id="downloadDraft">Save project (.json)</button>
         </div>
-        <button id="downloadDraft">Save project (.json)</button>
+        <input type="file" id="fileInput" accept=".json,application/json" hidden>
+        <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp" hidden>
       </div>
-      <input type="file" id="fileInput" accept=".json,application/json" hidden>
-      <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp" hidden>
     </div>
     <nav id="tools" class="float" aria-label="Map tools"></nav>
   </div>
@@ -350,6 +358,7 @@
 <script src="js/campaign.js"></script>
 <script src="js/areas.js"></script>
 <script src="js/area-terrain.js"></script>
+<script src="js/path-snap.js"></script>
 <script src="js/area-job.js"></script>
 <script src="js/annotations.js"></script>
 <script src="js/render.js"></script>

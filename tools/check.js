@@ -16,6 +16,7 @@ run('tools/check-ui.js');
 if (!process.argv.includes('--browser-only')) {
   run('tools/check-layout.js');
   run('tools/check-areas.js');
+  run('tools/check-path-snap.js');
   run('tools/check-area-terrain.js');
   run('tools/check-campaign.js');
   run('tools/check-coast.js');

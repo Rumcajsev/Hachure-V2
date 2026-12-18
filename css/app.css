@@ -23,17 +23,22 @@ input[type=number] { width: 72px; }
 input[type=range] { width: 120px; accent-color: var(--accent); }
 
 /* The map fills the window; the tools (left) and the side panel (right) float over it. */
-#app { position: relative; height: 100vh; --gap: 12px; --panelW: 344px; --barHeight: 40px; --panelSpace: calc(var(--panelW) + var(--gap)); }
+#app { position: relative; height: 100vh; --gap: 12px; --panelW: 344px; --barHeight: 40px; --railW: 52px; --panelSpace: calc(var(--panelW) + var(--gap)); }
 .float { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.45); }
 #leftbar { position: absolute; left: var(--gap); top: var(--gap); bottom: var(--gap); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; z-index: 5; }
 #leftbar > * { pointer-events: auto; }
-#brandbar { height: var(--barHeight); flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 5px; }
-#brandbar .brand { font-family: "Zilla Slab", Georgia, serif; font-weight: 700; font-size: 16px; letter-spacing: .5px; color: var(--accent); white-space: nowrap; }
+#topbar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+#btnHome { width: var(--railW); height: var(--barHeight); padding: 0; flex: none; display: grid; place-items: center; color: var(--accent); }
+#btnHome:hover { background: #36342f; border-color: #5a564d; }
+#btnHome svg { width: 28px; height: 24px; display: block; }
+#brandbar { height: var(--barHeight); flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 5px; }
 #historyControls, #zoomControls { display: flex; align-items: center; }
 #zoomControls { border-inline: 1px solid var(--line); padding-inline: 6px; }
 #zoomLevel { width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
 #historyControls button:disabled { opacity: .35; cursor: default; }
 #viewctl button:not(:hover), #brandbar #btnMenu { background: none; border-color: transparent; }
+#brandbar #btnMenu { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; font-weight: 500; }
+#brandbar #btnMenu .caret { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .7; }
 #brandbar #btnMenu:hover, #brandbar #btnMenu.open { background: #36342f; border-color: var(--line); }
 
 /* icon buttons */
@@ -275,7 +280,7 @@ details.credits > summary:hover { color: var(--text); }
   #saveState span { transition: none; }
   #saveState[data-state=saving] svg { animation: none; }
 }
-#saveDetails { position: fixed; inset: 56px auto auto 12px; margin: 0; width: min(280px, 100vw - 24px); padding: 12px; color: var(--text); }
+#saveDetails { position: fixed; inset: 58px auto auto 72px; margin: 0; width: min(280px, calc(100vw - 84px)); padding: 12px; color: var(--text); }
 #saveInfo { margin-bottom: 10px; }
 #downloadDraft { width: 100%; }
 @media (max-width: 1100px) {
@@ -286,7 +291,7 @@ details.credits > summary:hover { color: var(--text); }
   #app { --panelSpace: 0px; --panelW: min(344px, 100vw - 24px); }
 }
 @media (max-width: 530px) {
-  #brandbar .brand, #saveState.expanded span { display: none; }
+  #saveState.expanded span { display: none; }
   #viewctl { gap: 4px; padding-inline: 4px; }
   #zoomControls { padding-inline: 3px; }
   #viewctl button.icon { width: 26px; }

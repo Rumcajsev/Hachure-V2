@@ -29,8 +29,8 @@ The prototype was `experiments/area-watercolour.html` (lost; its PDF exports wer
 doc.kind = 'area'
 doc.areas = {
   v: 1,
-  params: { min: 35, max: 80, follow: 0.6, seed: 1 },  // mm, mm, 0–1 how strongly borders keep to features
-  keys: [{ id, x, y, name? }],          // key places: each gets an area of its own
+  params: { min: 35, max: 80, follow: 0.6, seed: 1, minBorder: 10 },  // mm, mm, 0–1 how strongly borders keep to features, min internal border length (mm, 0 = off)
+  keys: [{ id, x, y, name?, size? }],   // key places: each gets an area of its own; optional size: 'small' | 'medium' | 'large'
   corners: [{ id, x, y }],              // where three or more areas (or an area and the sheet edge) meet
   borders: [{ id, a, b, l, r, pts }],   // a, b corner ids; l, r the areas left and right of a → b (null = off the sheet);
                                         // pts the line from a to b, ends included
@@ -56,7 +56,15 @@ The work is done on a raster of about 1 mm cells over the sheet:
    seed; one wider than *Largest* is split in two along its long axis; ground no seed reached gets a seed. Repeat
    until nothing changes.
 5. **Outline:** the cell edges between different areas become borders between corners. They are smoothed and
-   thinned, so the shapes are free, and each area's clear space and width are measured on the final polygons.
+   thinned, short internal land-land borders under *Min border* are collapsed into 4-way corners when safe, and each
+   area's clear space and width are measured on the final polygons.
+
+## Post-creation editing & options
+
+* **Min border** (`minBorder`, default 10 mm, `0` = off): collapses short internal land-land borders into 4-way corners during generation so areas avoid tiny shared edges.
+* **Key place size** (`size`: *Auto*, *Small*, *Med*, *Large*): adjusts a key place seed's growth rate and max-width threshold before splitting while keeping safe counter bounds.
+* **Borders**: click an internal border to select it, see its length and the two areas it separates, drag it to bend smoothly between its corners (subdividing short borders automatically), **Collapse** it into a 4-way corner, or **Remove** it to merge the two areas.
+* **Areas**: shows the land neighbour count and a **Split** row with **Draw cut** (drag a line across the area; Escape or clicking outside cancels) and **Halve** (automatic cut perpendicular to the area's long axis).
 
 ## MVP
 
@@ -102,10 +110,9 @@ Limitations of this first version:
 
 1. Size overlay: each area's clear space, red where too small.
 2. Must-be borders.
-3. Split an area along a drawn line.
-4. Keep hand edits when generating again.
-5. Real ground (Pick the area…), as on campaign maps.
-6. Border kinds (river, bridge, crest, impassable).
-7. Game data: area terrain, side bands, objectives.
-8. Paint an area; Draw borders.
-9. Random maps (areas first, then terrain).
+3. Keep hand edits when generating again.
+4. Real ground (Pick the area…), as on campaign maps.
+5. Border kinds (river, bridge, crest, impassable).
+6. Game data: area terrain, side bands, objectives.
+7. Paint an area; Draw borders.
+8. Random maps (areas first, then terrain).

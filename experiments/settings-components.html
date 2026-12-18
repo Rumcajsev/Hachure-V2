@@ -81,7 +81,7 @@ hr { width: 100%; margin: var(--s1) 0; border: 0; border-top: 1px solid var(--li
 .row.stack { grid-template-columns: minmax(0, 1fr); row-gap: var(--s2); }
 .rowHead { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 20px; }
 .rowHead .aside { display: flex; align-items: center; gap: 6px; flex: none; }
-.row:has(:disabled:not(.reset, .stepBtn)) .lbl { color: var(--muted); }
+.row:has(:disabled:not(.stepBtn)) .lbl { color: var(--muted); }
 
 /* 3. Toggle switch on a real checkbox; the whole row is the label. */
 label.row.check { grid-template-columns: minmax(0, 1fr) auto; min-height: 36px; margin: -1px calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r); cursor: pointer; }
@@ -163,14 +163,11 @@ label.check:hover .switch:not(:checked) { border-color: #6a655b; }
 .readout { min-width: 52px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
 .readout.changed { color: var(--accent); }
 
-/* One-row slider: track, value, reset */
+/* One-row slider: track and value; double-click resets */
 .sliderLine { display: flex; align-items: center; gap: var(--s2); width: 100%; }
 .sliderLine .slider { flex: 1 1 auto; min-width: 0; }
 .sliderLine .readout { min-width: 44px; flex: none; }
 
-/* 9. Reset to default: a full-size button in a fixed slot, dimmed (never hidden) at the default. */
-.reset { flex: none; width: var(--h); padding: 0; color: var(--accent); background: transparent; border-color: var(--line); }
-.reset:disabled { color: var(--muted); opacity: .35; }
 
 /* 10 + 11. Text fields */
 .counter { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -333,7 +330,6 @@ function el(tag, props = {}, on = {}) {
   return e;
 }
 const icon = (path, vb = '0 0 18 16') => `<svg aria-hidden="true" viewBox="${vb}"><path d="${path}"/></svg>`;
-const RESET_ICON = icon('M3 8a5 5 0 1 0 1.6-3.7M3 2.5v3h3', '0 0 16 16');
 const MINUS_ICON = icon('M3 8h10', '0 0 16 16'), PLUS_ICON = icon('M3 8h10M8 3v10', '0 0 16 16');
 const FOCUSABLE = 'input, select, textarea, button';
 /* Arrow keys move focus between a group's buttons, like a toolbar. */
@@ -472,22 +468,17 @@ function stepper(value, { label, unit = 'mm', unitName = 'millimetres', min, max
   wrap.setDisplay = show; // linked controls (the width slider) update the readout without committing
   return wrap;
 }
-/* 9. Reset to default: full-size button in a fixed slot, enabled once the value differs. */
-function resetButton(label, defText, click) {
-  return el('button', { type: 'button', className: 'reset', innerHTML: RESET_ICON, title: 'Reset to default (' + defText + ')',
-    ariaLabel: 'Reset ' + label.toLowerCase() + ' to default' }, { click });
-}
-/* 8 + 9. Slider with readout and reset (default in the middle of the track, marked on it). */
+/* 8 + 9. Slider with readout. The default sits in the middle of the track, marked; the thumb snaps to it when
+   dragged close, and double-click (or Delete) resets to it. No reset button. */
 function defaultSlider(label, value, { min, max, def, step, fmtVal, commit: commitFn, previewFn }) {
   const N = 1000, toPos = v => v <= def ? (v - min) / (def - min) / 2 : .5 + (v - def) / (max - def) / 2;
   const snap = v => +(Math.round(v / step) * step).toFixed(3);
-  const fromPos = p => Math.abs(p - .5) < .012 ? def : snap(p < .5 ? min + (def - min) * p * 2 : def + (max - def) * (p - .5) * 2);
+  const fromPos = p => Math.abs(p - .5) < .025 ? def : snap(p < .5 ? min + (def - min) * p * 2 : def + (max - def) * (p - .5) * 2);
   const wrap = el('div', { className: 'slider centred' });
   const inp = el('input', { type: 'range', className: 'range', min: 0, max: N, step: 1, id: 'field-' + ++fieldId, data: { kind: 8 } });
   wrap.append(inp);
   const out = el('output', { className: 'readout', htmlFor: inp.id });
-  const reset = resetButton(label, fmtVal(def), () => commitFn(def));
-  reset.dataset.kind = 9;
+  inp.title = 'Double-click to reset to ' + fmtVal(def);
   const show = v => {
     out.textContent = fmtVal(v);
     inp.setAttribute('aria-valuetext', out.textContent + (v === def ? ', default' : ''));
@@ -495,12 +486,19 @@ function defaultSlider(label, value, { min, max, def, step, fmtVal, commit: comm
     fill(inp, toPos(v), .5);
   };
   const restore = () => { inp.value = Math.round(toPos(value) * N); show(value); stopPreview(inp); };
-  inp.value = Math.round(toPos(value) * N); show(value); reset.disabled = value === def;
+  inp.value = Math.round(toPos(value) * N); show(value);
   inp.addEventListener('input', () => { const v = fromPos(inp.value / N); show(v); previewFn && preview(inp, d => previewFn(d, v)); });
-  inp.addEventListener('change', () => commitFn(fromPos(inp.value / N)));
+  // a release commits a moment later, so a double-click is one change, to the default
+  let timer = 0, lastDown = 0;
+  inp.addEventListener('change', () => { clearTimeout(timer); timer = setTimeout(() => commitFn(fromPos(inp.value / N)), 400); });
+  inp.addEventListener('mousedown', e => {
+    if (e.timeStamp - lastDown < 400) { e.preventDefault(); clearTimeout(timer); lastDown = 0; inp.value = Math.round(toPos(def) * N); show(def); commitFn(def); return; }
+    lastDown = e.timeStamp;
+  });
   // Keys step by value (the track is in positions, so native steps would stick to the default).
   inp.addEventListener('keydown', e => {
     if (e.key === 'Escape') return restore();
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); inp.value = Math.round(toPos(def) * N); show(def); return commitFn(def); }
     const cur = fromPos(inp.value / N), big = step * 5;
     const next = { ArrowRight: cur + step, ArrowUp: cur + step, ArrowLeft: cur - step, ArrowDown: cur - step,
       PageUp: cur + big, PageDown: cur - big, Home: min, End: max }[e.key];
@@ -510,7 +508,7 @@ function defaultSlider(label, value, { min, max, def, step, fmtVal, commit: comm
     inp.value = Math.round(toPos(v) * N); show(v); commitFn(v);
   });
   inp.addEventListener('pointercancel', restore);
-  return { slider: wrap, out, reset };
+  return { slider: wrap, out };
 }
 /* 10 + 11. Text field and multiline: live preview while typing, commit once on Enter or leaving, Escape cancels. */
 function textEdit(value, { multiline = false, max, commit: commitFn, previewFn, counter }) {
@@ -728,9 +726,9 @@ function build() {
   const size = defaultSlider('Label size', doc.labelScale, { min: 0.5, max: 2, def: 1, step: 0.05,
     fmtVal: v => v.toFixed(2) + '×', commit: v => commit(v === 1 ? 'Reset label size' : 'Label size', d => { d.labelScale = v; }, { merge: 'labelScale' }),
     previewFn: (d, v) => { d.labelScale = v; } });
-  // 8. Label size is judged by eye, so it is a slider only, on one row: track, read-only value, reset.
+  // 8. Label size is judged by eye, so it is a slider only, on one row: track, read-only value; double-click resets.
   const sizeCtl = el('div', { className: 'sliderLine' });
-  sizeCtl.append(size.slider, size.out, size.reset);
+  sizeCtl.append(size.slider, size.out);
   labels.append(keyed(row('Label size', sizeCtl, { kind: 8 }), 'labelSize'));
 
   // Tools and commands
@@ -873,7 +871,7 @@ const KINDS = [
   ['Colour', 'Five swatches plus a remembered custom mixer.'],
   ['Number stepper', '− / + buttons, arrows step, Enter saves, Esc restores.'],
   ['Slider with readout', 'Full-width track. Drag previews, release commits once.'],
-  ['Reset to default', 'Full-size button in a fixed slot; live once changed.'],
+  ['Reset to default', 'Double-click a slider or press Delete; no button.'],
   ['Text field', 'Live preview while typing; one undo step on commit.'],
   ['Multiline input', 'Notes with a character budget and ⌘/Ctrl Enter.'],
   ['Command and tool button', 'Commands act once; a pressed tool stays on.'],

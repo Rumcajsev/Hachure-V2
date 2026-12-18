@@ -999,7 +999,7 @@
       let roadD = null;
       if (forest || marsh) {
         if (same('road') && prev.roadD) roadD = crop(prev.roadD, W, ox, oy, w, h);
-        else if (prev && !prev.roadD) {
+        else if (!exact && same('road') && prev && !prev.roadD) {
           // the cached fields have no verge field yet (the first wood or marsh): it spans the whole map, so draw it whole
           prev.roadD = roadEdgeDist(doc, k, W, H, { ox: 0, oy: 0 });
           roadD = prev.roadD && crop(prev.roadD, W, ox, oy, w, h);
@@ -3840,13 +3840,18 @@
     }
     // the cached full-size fields of the same geometry: a full render takes the unchanged layers' fields from them
     const prevFields = tc && tc.gkey === gkey && dirty ? tc.canvas.fields || null : null;
+    let stale = false;
+    const onlyRoad = layers.size === 1 && layers.has('road');
     if (!tc || tc.gkey !== gkey) mode = 'full';
     // colours / strengths only: paint again from the cached fields
     else if (tc.pkey !== pkey) mode = !dirty && tc.canvas.fields ? 'repaint' : 'full';
     else if (dirty) {
-      // with cached fields a patch draws only the changed layers' fields and paints only where they moved, never more
-      // than a full render; without, it pays off only while its work window (every field) is small
-      if (tc.canvas.fields && getNoise(W, H, k, doc.seed | 0, doc.style, doc.hexSize * k, MM.Hex.texShift(doc))) mode = 'partial';
+      if (opt.fast && !opt.once && onlyRoad) {
+        // fast pass: reuse existing terrain pixels immediately and leave tc.hexes / tc.waters untouched
+        // so the follow-up reconciliation pass (fast: false) still detects the exact road diff
+        mode = 'fast';
+        stale = true;
+      } else if (tc.canvas.fields && getNoise(W, H, k, doc.seed | 0, doc.style, doc.hexSize * k, MM.Hex.texShift(doc))) mode = 'partial';
       else { const pw = patchWindow(doc, k, dirty, layers, true); mode = pw.w * pw.h < W * H * 0.65 ? 'partial' : 'full'; }
     }
     // a hex or path edit the terrain does not read (a town, a field hex): the cached terrain still holds
@@ -3924,7 +3929,7 @@
     if (fin.once) freeFinish(fin);
     if (opt.once) { onceGrain = null; free(tc.canvas); if (tc.canvas.woods) free(tc.canvas.woods); }
     tick('finish');
-    out.stats = { terrain: t1 - t0, total: performance.now() - t0, mode, stages };
+    out.stats = { terrain: t1 - t0, total: performance.now() - t0, mode, stale, stages };
     return out;
   }
   MM.defineLook('watercolour', {

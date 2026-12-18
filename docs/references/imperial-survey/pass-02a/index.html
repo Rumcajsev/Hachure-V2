@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pass 02a woodland review</title>
+<style>
+  :root { --bg: #23221f; --panel: #2d2b27; --line: #45413a; --text: #e9e2d2; --muted: #a9a08c; --accent: #f2cf86; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, -apple-system, sans-serif; }
+  main { max-width: 1500px; margin: 0 auto; padding: 24px 16px 80px; }
+  h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 21px; margin: 46px 0 4px; } h3 { font-size: 15px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; }
+  p { margin: 6px 0; max-width: 980px; } .muted { color: var(--muted); } code { color: var(--accent); font-size: 13px; }
+  nav { position: sticky; top: 0; z-index: 5; background: rgba(35,34,31,.96); border-bottom: 1px solid var(--line); padding: 8px 16px; display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+  nav a { color: var(--accent); text-decoration: none; }
+  a { color: var(--accent); }
+  .grid4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 12px 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .card b { color: var(--accent); }
+  .sheet { display: block; margin: 8px 0 4px; } .sheet img { width: 100%; display: block; border: 1px solid var(--line); border-radius: 4px; }
+  .refs { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .refs figure { margin: 0; } .refs img { width: 100%; border-radius: 4px; display: block; } figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .flip { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 12px 0; }
+  .flip .bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .flip button { background: #3a3732; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  .flip button[aria-pressed="true"] { background: var(--accent); color: #23221f; border-color: var(--accent); }
+  .flip .view { overflow: auto; max-height: 78vh; border-radius: 4px; background: #1b1a18; }
+  .flip .view img { display: block; image-rendering: auto; }
+  .flip .hint { font-size: 12px; color: var(--muted); margin-left: auto; }
+  table { border-collapse: collapse; font-size: 14px; margin: 10px 0; } td, th { border-bottom: 1px solid var(--line); padding: 6px 12px 6px 0; text-align: left; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+</style>
+<nav id="nav"><b>Pass 02a</b></nav>
+<main>
+<h1>Imperial Survey · Pass 02a · woodland options</h1>
+<p>A side-by-side woodland design experiment. Every image comes from the real Imperial renderer (<code>MM.renderMap</code>, Copperplate preset, Pass 01c relief in <code>js/imperial-engrave.js</code>). Only the woods layer changes. Inputs, camera, scale, seeds, roads, relief, grid, woodland footprint and clearances are identical in all four columns. The production renderer and app are unchanged: the harness hooks the <code>drawWoods</code> call in memory.</p>
+<p class="muted"><b>Playing size</b> = k 1, 5 px/mm, so 1 image pixel = 0.2 mm. A hex is 31 mm across the flats. View at 100 % for true scale; full-size PNGs open on click. <b>Magnified</b> = a real 3× render (15 px/mm ≈ 381 dpi), not an upscale. Keys: <kbd>1</kbd>–<kbd>4</kbd> flip the focused viewer.</p>
+
+<div class="grid4">
+  <div class="card"><b>Baseline · current Fine woods</b><p>Production Pass 02C mixed copperplate at 75 % size: lobed crowns, internal hatch, trunks, double shadow ticks, scrub, clumped with open gaps.</p></div>
+  <div class="card"><b>A · Miniature engraved</b><p>The same grammar at 70 % of baseline size. Fine 0.5 px outlines, 4–5 lobe crowns, 2–3 SE shade ticks and one hairline ground shadow. About 8–20 % small conifers. Spacing shrinks with the trees, so there are more of them.</p></div>
+  <div class="card"><b>B · Survey woodland</b><p>Tiny irregular round crowns, 1.5–2.1 plate px, with a heavier SE rim. Rare closed conifers, dots between the crowns and very little interior detail. Dense, almost even cover (Siegfried / Dufour).</p></div>
+  <div class="card"><b>C · Tonal woodland</b><p>Very fine curls, nearly closed and open to the NW light, mixed with dots. Together they read as a tone. Clumps leave gaps, the fringe is feathered and a few distinct miniature trees stand out (Waterloo, Bois de Paris).</p></div>
+</div>
+
+<h2 id="refs">Period references (local crops)</h2>
+<div class="refs">
+  <figure><img src="refs/waterloo-bois-de-paris.jpg" alt="Waterloo 1852, Bois de Paris"><figcaption>Waterloo (Johnston, 1852): <i>Bois de Paris</i>. Small clustered curls, tonal, with hachures running on underneath. This is the model for C.</figcaption></figure>
+  <figure><img src="refs/siegfried-bergwald.jpg" alt="Siegfried map, Bergwald"><figcaption>Siegfriedkarte Klingnau (c. 1890): <i>Bergwald</i>. Tiny even circles and dots. This is the model for B.</figcaption></figure>
+  <figure><img src="refs/waterloo-soignes.jpg" alt="Waterloo 1852, Bois de Soignes"><figcaption>Waterloo: <i>Bois de Soignes</i>. Miniature trees and conifers with trunks. This is the model for A and C’s distinct trees.</figcaption></figure>
+</div>
+<p class="muted">Full scans: <a href="../Waterloo_Alison_1852.jpg">Waterloo_Alison_1852.jpg</a> · <a href="../Siegfriedkarte_Klingnau_1890.jpg">Siegfriedkarte_Klingnau_1890.jpg</a> · <a href="../Dufourkarte_Brienz.jpg">Dufourkarte_Brienz.jpg</a></p>
+
+<div id="sections"></div>
+
+<h2 id="notes">Measurements, tradeoffs and recommendation</h2>
+<table>
+  <tr><th>Mean ink (0 paper … 1 solid)</th><th>Baseline</th><th>A</th><th>B</th><th>C</th></tr>
+  <tr><td>Battlefield woodland window</td><td>0.274</td><td>0.264</td><td>0.238</td><td>0.234</td></tr>
+  <tr><td>Wooded hill</td><td>0.198</td><td>0.188</td><td>0.171</td><td>0.174</td></tr>
+  <tr><td>Seven-hex forest</td><td>0.136</td><td>0.121</td><td>0.097</td><td>0.100</td></tr>
+</table>
+<p class="muted">Whole-specimen or window averages, including the relief and the paper tooth (blank paper ≈ 0.09). None of the options adds ink over the baseline. A matches the baseline tone. B and C are lighter overall even though they fill the footprint more evenly.</p>
+<ul>
+  <li><b>A · Miniature engraved.</b> Closest to the approved look, and it fills each forest hex evenly, so the hex reads as woods. Every tree is still a little paper-filled picture, though. Over steep SE faces the crowns knock out much of the hachure and the slope goes grey and busy. At playing size the crowns are on the edge of becoming noise.</li>
+  <li><b>B · Survey woodland.</b> The clearest game symbol: woods read instantly, even as a one-hex strip, and the edge is crisp. Its regular circles look the most like a modern map key. Its paper discs also reserve the most paper, which flattens hachures under dense cover (the strip and the wooded hill's SE face).</li>
+  <li><b>C · Tonal woodland.</b> The most period-authentic (Bois de Paris) and the best at keeping relief legible. Hachures run on between the curls, so wooded slopes still model at playing size. Its distinct trees and feathered fringe give organic edges. The cost: on flat open ground it is light, and at very small print sizes it could be confused with stipple (gardens, gravel). Hex membership is a little softer at the feathered edges.</li>
+</ul>
+<p><b>Recommendation:</b> take <b>C · Tonal</b> forward as the Copperplate woodland, borrowing two things from B: a slightly firmer edge, with less feathering inside the true footprint, and a little more curl density on level-0 ground so isolated hexes read as strongly as B's. Keep A as the source of C's distinct trees and as the orchard and lone-tree symbol family. B suits Chromolithograph best, where the sage tint carries the area. These are experiments only. Nothing is selected or wired into production.</p>
+<p class="muted">Regenerate: <code>sh docs/references/imperial-survey/pass-02a/run.sh</code> (headless Edge or Chrome, server <code>serve.js</code>, harness <code>harness.html</code>, variants <code>woods-variants.js</code>). Each run renders every specimen and variant twice and checks the output is byte-identical. Log: <a href="render-log.txt">render-log.txt</a>.</p>
+</main>
+<script>
+const V = [['base', 'Baseline'], ['A', 'A · Miniature'], ['B', 'B · Survey'], ['C', 'C · Tonal']];
+const FX = [
+  { id: 'battlefield', title: 'Representative battlefield', note: 'Hachure’s Staff map example at actual playing size: 2000 × 1385 px = 400 × 277 mm, 53 forest hexes, roads, villages and relief.', sheets: ['battlefield-sheet-1x-crop.png', 'battlefield-sheet-1x.png', 'battlefield-sheet-3x-detail.png'], views: [['1x', 'Full sheet, playing size'], ['3x-crop', 'Magnified 3× crop']] },
+  { id: 'isolated', title: 'Isolated forest hex', note: 'Left: one forest hex on level 0. Right: one on the slope of a level 1–3 hill.', sheets: ['isolated-sheet-1x.png', 'isolated-sheet-3x-detail-1.png', 'isolated-sheet-3x-detail-2.png'] },
+  { id: 'seven', title: 'Seven-hex forest', note: 'A rosette of seven forest hexes on level 0, with a level-1 rise touching its SE edge.', sheets: ['seven-sheet-1x.png', 'seven-sheet-3x-detail.png'] },
+  { id: 'strip', title: 'Narrow woodland strip', note: 'A one-hex-wide belt of six forest hexes running diagonally over a level 1–2 ridge. Does the slope still read through the trees?', sheets: ['strip-sheet-1x.png', 'strip-sheet-3x-detail.png'] },
+  { id: 'hill', title: 'Multi-level wooded hill', note: 'A level 1–3 hill wooded on its west side and summit, bare on its east slope.', sheets: ['hill-sheet-1x.png', 'hill-sheet-3x-detail.png'] },
+  { id: 'road', title: 'Road through woods', note: 'A main road and a track crossing a forest block: clearances and the road ribbon against the trees.', sheets: ['road-sheet-1x.png', 'road-sheet-3x-detail.png'] },
+  { id: 'orchard', title: 'Orchard and village adjacency', note: 'Woods next to an orchard (production orchard trees, unchanged), a furrowed field, a lone farm and a village.', sheets: ['orchard-sheet-1x.png', 'orchard-sheet-3x-detail.png'] },
+];
+const nav = document.getElementById('nav'), out = document.getElementById('sections');
+const el = (t, a = {}, ...kids) => { const e = document.createElement(t); Object.assign(e, a); e.append(...kids); return e; };
+let focused = null;
+for (const fx of FX) {
+  nav.append(el('a', { href: '#' + fx.id, textContent: fx.title }));
+  const s = el('section', { id: fx.id });
+  s.append(el('h2', { textContent: fx.title }), el('p', { className: 'muted', textContent: fx.note }));
+  for (const f of fx.sheets) {
+    const kind = f.includes('3x') ? 'Magnified tree detail (3× render)' : f.includes('crop') ? 'Playing size, woodland window (1:1)' : 'Playing size (1:1)';
+    s.append(el('h3', { textContent: kind }), el('a', { className: 'sheet', href: 'img/' + f, target: '_blank' }, el('img', { src: 'img/' + f, alt: fx.title + ' ' + kind, loading: 'lazy' })));
+  }
+  for (const [suffix, label] of fx.views || [['1x', 'Playing size'], ['3x', 'Magnified 3×']]) {
+    const box = el('div', { className: 'flip', tabIndex: 0 }), bar = el('div', { className: 'bar' }), view = el('div', { className: 'view' }), img = el('img', { loading: 'lazy' });
+    bar.append(el('b', { textContent: 'Flip · ' + label + ' ·' }));
+    const btns = V.map(([v, name], i) => {
+      const b = el('button', { textContent: (i + 1) + ' ' + name });
+      b.onclick = () => { img.src = 'img/' + fx.id + '-' + v + '-' + suffix + '.png'; img.alt = fx.title + ' ' + name; btns.forEach((x) => x.setAttribute('aria-pressed', x === b)); open.href = img.src; };
+      return b;
+    });
+    const open = el('a', { textContent: 'open full size', target: '_blank' });
+    bar.append(...btns, el('span', { className: 'hint' }, 'native pixels, scroll to pan · ', open));
+    view.append(img); box.append(bar, view); s.append(box);
+    box.onfocus = box.onmouseenter = () => { focused = btns; };
+    btns[0].click();
+  }
+  out.append(s);
+}
+nav.append(el('a', { href: '#refs', textContent: 'References' }), el('a', { href: '#notes', textContent: 'Recommendation' }));
+addEventListener('keydown', (e) => { const n = +e.key; if (focused && n >= 1 && n <= 4) focused[n - 1].click(); });
+</script>
+</html>

@@ -114,10 +114,22 @@ async function run() {
   }
   const pill = $('#saveState');
   const menuLeft = $('#btnMenu').getBoundingClientRect().left;
+  const homeBox = $('#btnHome').getBoundingClientRect();
+  const toolsBox = $('#tools').getBoundingClientRect();
   const exportBox = $('#btnExport').getBoundingClientRect();
   const brandBox = $('#brandbar').getBoundingClientRect();
+  check(homeBox.left === toolsBox.left && homeBox.width === toolsBox.width &&
+    homeBox.top === brandBox.top && homeBox.height === brandBox.height, 'Home icon aligns with toolbar and brand bar');
+  check(brandBox.left > toolsBox.right, 'Project menu sits to the right of the toolbar');
   check(exportBox.top === brandBox.top && exportBox.height === brandBox.height &&
     exportBox.right === $('#panel').getBoundingClientRect().right, 'Export aligns with brand and inspector');
+  $('#btnMenu').click();
+  const menuBox = $('.menu').getBoundingClientRect();
+  const menuLabels = [...$('.menu').querySelectorAll('button span')].map(s => s.textContent);
+  check(menuBox.left > toolsBox.right && menuBox.top > brandBox.bottom, 'Project menu opens clear of the toolbar');
+  check(JSON.stringify(menuLabels) === JSON.stringify(['Home', 'New map…', 'Random map', 'Open…', 'Save project (.json)']),
+    'Project menu keeps only the core items');
+  $('#btnMenu').click();
   async function resizeEditor(width, height) {
     frame.width = width;
     frame.height = height;
@@ -297,6 +309,45 @@ async function run() {
   check(JSON.stringify(app().doc.hexes) !== hexes, 'Painting changes terrain');
   key('z');
   check(JSON.stringify(app().doc.hexes) === hexes, 'Painting can be undone');
+  // Road and River tools: plain clicks place free points, Shift-clicks snap and route (js/path-snap.js)
+  {
+    $('#btnFit').click();
+    const d = app().doc, S = app().S, H = w.MM.Hex, s = d.hexSize, view = $('#view'), box = view.getBoundingClientRect();
+    const screen = ([x, y]) => [box.left + (x - S.view.x) * S.view.z, box.top + (y - S.view.y) * S.view.z];
+    const click = (p, opt = {}) => { const [cx, cy] = screen(p); view.dispatchEvent(new w.MouseEvent('mousedown', { clientX: cx, clientY: cy, bubbles: true, detail: 1, ...opt })); w.dispatchEvent(new w.MouseEvent('mouseup')); };
+    const press = k => w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const near = (a, b, tol = 1.5 / S.view.z + 0.2) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol;
+    const [q0, r0] = H.fromPixel(d.width * 0.3, d.height * 0.5, d), c = (dq, dr) => H.center(q0 + dq, r0 + dr, d);
+    const roads = d.roads.length, rivers = d.rivers.length;
+    $('[data-tool=road]').click();
+    check(/Shift/.test($('#toolOptions').textContent) && !/Snap to hex/.test($('#toolOptions').textContent), 'Road tool explains Shift snapping instead of a snap toggle');
+    const p0 = [c(0, 0)[0] + s * 0.3, c(0, 0)[1] + s * 0.2];
+    click(p0, { altKey: true });
+    check(S.drawing && S.drawing.pts.length === 1 && near(S.drawing.pts[0], p0), 'A plain road click places a free point');
+    click(c(5, 0), { shiftKey: true });
+    const routed = S.drawing.pts.length;
+    check(routed >= 2 && near(S.drawing.pts[routed - 1], c(5, 0), 0.1) && S.drawing.at.k === 'hex', 'Shift-click routes the road to a hex middle');
+    const p2 = [c(5, 3)[0] - s * 0.25, c(5, 3)[1]];
+    click(p2, { altKey: true });
+    click(c(1, 4), { shiftKey: true });
+    check(near(S.drawing.pts[S.drawing.pts.length - 1], c(1, 4), 0.1), 'Shift-click after a free point routes from it');
+    press('Backspace');
+    check(S.drawing.pts.length === routed + 1 && near(S.drawing.pts[routed], p2), 'Backspace takes back the whole routed section');
+    press('Enter');
+    const road = d.roads[d.roads.length - 1];
+    check(!S.drawing && d.roads.length === roads + 1 && road.pts.length === routed + 1 && near(road.pts[0], p0), 'Enter finishes the mixed road with its routed points');
+    check(S.sel && S.sel.obj === road && /Shift/.test($('#panel').textContent), 'The finished road is selected and editable');
+    key('z');
+    check(app().doc.roads.length === roads, 'The mixed road is one undo step');
+    $('[data-tool=river]').click();
+    click(c(0, 1), { shiftKey: true });
+    click(c(4, 2), { shiftKey: true });
+    const rp = S.drawing.pts, onCorner = p => { const [q, r] = H.fromPixel(p[0], p[1], d), m = H.center(q, r, d); return Math.abs(Math.hypot(p[0] - m[0], p[1] - m[1]) - s) < 0.3; };
+    check(rp.length > 2 && rp.every(onCorner) && rp.every((p, i) => !i || Math.abs(Math.hypot(p[0] - rp[i - 1][0], p[1] - rp[i - 1][1]) - s) < 0.3), 'Shift-clicked river follows hex edges');
+    press('Escape');
+    check(!S.drawing && app().doc.rivers.length === rivers, 'Esc cancels the river');
+    $('[data-tool=select]').click();
+  }
   key('s', $('#previewQ'));
   check(downloads.length === 1, 'Save works from a form control');
   const saved = await (await fetch(downloads.pop())).json();
@@ -361,8 +412,8 @@ async function run() {
   else map.trace = traceBefore;
   $('#btnFit').click();
   const priorMap = app().doc, priorDraft = (await active()).current;
-  $('#btnMenu').click(); button('Operational map example');
-  check($('#replaceDialog').open && app().doc === priorMap, 'Example waits for confirmation');
+  $('#btnMenu').click(); button('Random map');
+  check($('#replaceDialog').open && app().doc === priorMap, 'Replacement waits for confirmation');
   $('#replaceSave').click();
   await until(() => downloads.length && !$('#replaceGo').disabled);
   const copy = await (await fetch(downloads.pop())).json();
@@ -468,6 +519,32 @@ async function run() {
   await until(() => $('#areaProgress').hidden);
   check(app().doc.areas.list.length > 0, 'Area generation commits');
   {
+    // Shift-clicks on an area map snap to the areas and their shared borders, never to the hidden hexes
+    $('#btnFit').click();
+    const d = app().doc, S = app().S, view = $('#view'), box = view.getBoundingClientRect(), untouched = JSON.stringify(d);
+    const click = ([x, y], opt = {}) => { view.dispatchEvent(new w.MouseEvent('mousedown', { clientX: box.left + (x - S.view.x) * S.view.z, clientY: box.top + (y - S.view.y) * S.view.z, bubbles: true, detail: 1, ...opt })); w.dispatchEvent(new w.MouseEvent('mouseup')); };
+    const press = k => w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const land = d.areas.list.filter(a => !a.water), a = land[0];
+    const b = land.reduce((m, o) => Math.hypot(o.x - a.x, o.y - a.y) > Math.hypot(m.x - a.x, m.y - a.y) ? o : m);
+    $('[data-tool=road]').click();
+    check(/middle of an area/.test($('#toolOptions').textContent), 'Area road tool explains Shift snapping to areas');
+    click([a.x + 4, a.y + 4], { shiftKey: true });
+    click([b.x - 4, b.y + 3], { shiftKey: true });
+    const rp = S.drawing.pts, end = rp[rp.length - 1];
+    check(Math.hypot(rp[0][0] - a.x, rp[0][1] - a.y) < 0.2 && Math.hypot(end[0] - b.x, end[1] - b.y) < 0.2 && rp.length > 2 && S.drawing.at.k === 'area', 'Shift-clicked area road runs from area middle to area middle through the areas between');
+    press('Escape');
+    $('[data-tool=river]').click();
+    click([a.x, a.y], { shiftKey: true });
+    click([b.x, b.y], { shiftKey: true });
+    const shared = d.areas.borders.filter(o => o.l !== null && o.r !== null && o.l !== o.r);
+    const seg = (p, u, v) => { const dx = v[0] - u[0], dy = v[1] - u[1], l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((p[0] - u[0]) * dx + (p[1] - u[1]) * dy) / l)) : 0; return Math.hypot(p[0] - u[0] - dx * t, p[1] - u[1] - dy * t); };
+    const onBorder = p => shared.some(o => o.pts.some((q, i) => i && seg(p, o.pts[i - 1], q) < 0.3));
+    check(S.drawing.pts.length > 2 && S.drawing.pts.every(onBorder), 'Shift-clicked area river follows the shared borders');
+    press('Escape');
+    $('[data-tool=select]').click();
+    check(JSON.stringify(app().doc) === untouched, 'Cancelled snapped lines leave the area map unchanged');
+  }
+  {
     // terrain presets by area: pick two areas, Forest, less cover, Reroll; each one undo step
     const doc = app().doc, land = doc.areas.list.filter(a => !a.water).slice(0, 2), pre = JSON.stringify(doc);
     app().S.sel = { type: 'area', obj: land[0], group: land };
@@ -478,7 +555,8 @@ async function run() {
     const full = forest();
     check(full > 0 && land.every(a => app().doc.areas.terrain.by[a.id]?.p === 'forest'), 'Forest preset paints the picked areas');
     const cover = $('#selection input[type=range]');
-    cover.value = '30';
+    cover.value = String(Math.round(Number(cover.max) * 0.3));
+    cover.dispatchEvent(new w.Event('input'));
     cover.dispatchEvent(new w.Event('change'));
     check(forest() < full, 'Less cover paints less forest');
     inPanel('Reroll').click();
@@ -545,9 +623,8 @@ async function run() {
   await load();
   check(app().doc.style.look === 'staff', 'Further large map edits survive reload');
 
-  $('#btnMenu').click(); button('Recover previous draft');
-  await replaceMap();
-  check(app().doc.style.look === 'watercolour' && app().doc.seed === big.seed, 'Large draft backup can be recovered');
+  const bigBackup = JSON.parse((await active()).previous);
+  check(bigBackup.style.look === 'watercolour' && bigBackup.seed === big.seed, 'Large draft backup is preserved');
   await savedDraft();
   const legacy = { current: JSON.stringify(big), previous: original };
   await fixture(store => {
@@ -1063,7 +1140,7 @@ async function run() {
      against the exported PNG and PDF, and the layout kept through autosave and reload. */
   async function layoutChecks() {
     const M = w.MM, S = () => app().S, doc = () => app().doc;
-    if (M.Kinds.of(doc()) !== 'hex') { $('#btnMenu').click(); button('Operational map example'); if ($('#replaceDialog').open) await replaceMap(); }
+    if (M.Kinds.of(doc()) !== 'hex') { $('#btnHome').click(); $('#homeBrowse').click(); $('#homePrev').click(); $('#homeExample').click(); if ($('#replaceDialog').open) await replaceMap(); }
     await until(() => M.Kinds.of(doc()) === 'hex' && S().rendered);
     {
       const board = M.newDoc({ size: 'A5', margin: 0 });

@@ -10,7 +10,7 @@
   let uid = 0;
   const nextId = (p) => `${p}-${++uid}`;
   const svg = (d, vb = '0 0 16 16', cls = '') => `<svg aria-hidden="true" viewBox="${vb}"${cls ? ` class="${cls}"` : ''}><path d="${d}"/></svg>`;
-  const ICONS = { minus: svg('M3.5 8h9'), plus: svg('M3.5 8h9M8 3.5v9'), reset: svg('M3 8a5 5 0 1 0 1.6-3.7M3 2.5v3h3') };
+  const ICONS = { minus: svg('M3.5 8h9'), plus: svg('M3.5 8h9M8 3.5v9') };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const decimalsOf = (step) => Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
   const fmtNum = (v, step) => String(+(+v).toFixed(decimalsOf(step)));
@@ -272,9 +272,10 @@
   }
 
   /* Slider: a value judged by eye (opacity, strength, spread). A read-only readout follows the thumb; the value
-     commits when the thumb is let go, or after a pause with the keyboard. def adds a reset button and marks the
-     default on the track; with def strictly inside the range the default sits in the middle of the track (each half
-     logarithmic with log, so ½× and 2× are equally far out) and the thumb has a small detent there.
+     commits when the thumb is let go, or after a pause with the keyboard. With def, double-click (or Delete) resets
+     to it; with def strictly inside the range the default sits in the middle of the track, marked (each half
+     logarithmic with log, so ½× and 2× are equally far out), and the thumb snaps to it when dragged close.
+     There is no reset button.
      format(v) gives the readout text (default: the number, or a multiple of def such as 1.20×). */
   const SLIDER_N = 1000;
   function sliderMap({ min, max, def, step, log }) {
@@ -286,7 +287,7 @@
     const toPos = (v) => { v = clamp(v, min, max); return centred ? (v <= def ? lo(v) * 0.5 : 0.5 + hi(v) * 0.5) : all(v); };
     const fromPos = (p) => {
       if (!centred) return snap(allInv(p));
-      if (Math.abs(p - 0.5) < 0.012) return def;
+      if (Math.abs(p - 0.5) < 0.025) return def; // detent: the thumb snaps to the default
       return snap(p < 0.5 ? loInv(p * 2) : hiInv((p - 0.5) * 2));
     };
     return { toPos, fromPos, centred, snap };
@@ -295,8 +296,9 @@
     onCommit, onInput, settle = 400 } = {}) {
     const m = sliderMap({ min, max, def, step, log });
     const fmt = format || ((v) => (def ? `${(v / def).toFixed(2)}×` : fmtNum(v, step)));
-    const wrap = el('span', { className: 'ui-slider' + (m.centred ? ' centred' : '') + (def != null ? ' hasReset' : '') });
-    const inp = el('input', { type: 'range', className: 'ui-range', min: 0, max: SLIDER_N, step: 1, disabled, title, ariaLabel: label });
+    const wrap = el('span', { className: 'ui-slider' + (m.centred ? ' centred' : '') });
+    const tip = def != null ? [title, `Double-click to reset to ${fmt(def)}`].filter(Boolean).join('\n') : title;
+    const inp = el('input', { type: 'range', className: 'ui-range', min: 0, max: SLIDER_N, step: 1, disabled, title: tip, ariaLabel: label });
     const out = el('output', { className: 'ui-readout' });
     out.setAttribute('aria-hidden', 'true'); // the slider's aria-valuetext says the same
     let cur = value, timer = 0;
@@ -309,16 +311,25 @@
       const p = m.toPos(v), c = m.centred ? 0.5 : 0;
       inp.style.setProperty('--a', Math.min(p, c));
       inp.style.setProperty('--b', Math.max(p, c));
-      if (reset) reset.disabled = disabled || isDef(v);
       if (!quiet && onInput) onInput(v);
     };
     const set = (v, quiet) => { inp.value = Math.round(m.toPos(v) * SLIDER_N); show(v, quiet); };
     const commitNow = () => { clearTimeout(timer); timer = 0; if (cur !== value) { value = cur; onCommit && onCommit(cur); } };
     inp.addEventListener('input', () => show(m.fromPos(inp.value / SLIDER_N)));
-    inp.addEventListener('change', commitNow);
+    // A mouse release commits a moment later, so a double-click is one change (to the default), not three; the
+    // panel may rebuild on commit, which would also swallow the second click.
+    let lastDown = 0;
+    inp.addEventListener('mousedown', (e) => {
+      if (def == null || e.button !== 0) return;
+      const now = e.timeStamp;
+      if (now - lastDown < 400) { e.preventDefault(); lastDown = 0; set(def); commitNow(); return; }
+      lastDown = now;
+    });
+    inp.addEventListener('change', () => { clearTimeout(timer); if (def == null) commitNow(); else timer = setTimeout(commitNow, 400); });
     // keys step by value: the track is in positions, so native steps would stick at a centred default
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { clearTimeout(timer); set(value); return; }
+      if (def != null && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); set(def); commitNow(); return; }
       const big = step * 10;
       const next = { ArrowRight: cur + step, ArrowUp: cur + step, ArrowLeft: cur - step, ArrowDown: cur - step,
         PageUp: cur + big, PageDown: cur - big, Home: min, End: max }[e.key];
@@ -330,16 +341,7 @@
     });
     inp.addEventListener('blur', () => { if (timer) commitNow(); });
     wrap.append(inp, out);
-    let reset = null;
-    if (def != null) {
-      reset = el('button', { type: 'button', className: 'ui-reset', html: ICONS.reset, title: `Reset to default (${fmt(def)})`, ariaLabel: `Reset ${(label || 'value').toLowerCase()} to default` }, {
-        click: () => { set(def); commitNow(); },
-      });
-      wrap.append(reset);
-    }
     set(value, true); // building it is not a change: no onInput
-    wrap._setLabel = (name) => { if (reset) reset.setAttribute('aria-label', `Reset ${name.toLowerCase()} to default`); };
-    wrap._autoLabel = !label;
     wrap.input = inp;
     return wrap;
   }

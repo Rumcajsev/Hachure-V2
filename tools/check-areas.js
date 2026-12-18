@@ -142,6 +142,86 @@ console.log('\nEditing by hand');
   const deg = new Map();
   for (const x of Ar.borders) for (const e of x.a === x.b ? [] : [x.a, x.b]) deg.set(e, (deg.get(e) || 0) + 1);
   check(Ar.corners.every((c) => (deg.get(c.id) || 0) !== 2 || (c.x < 0.5 || c.y < 0.5 || c.x > doc.width - 0.5 || c.y > doc.height - 0.5)), 'no corner is left between just two borders of the same two areas');
+  // borderAt, borderLengthMM, bendBorder & borderDone
+  const bendTarget = Ar.borders.find((x) => x.l !== null && x.r !== null && x.a !== x.b && A.borderLengthMM(x) > 15);
+  const midIdx = Math.floor(bendTarget.pts.length / 2), mid0 = bendTarget.pts[midIdx].slice();
+  const c0a = Object.assign({}, Ar.corners.find((c) => c.id === bendTarget.a));
+  const c0b = Object.assign({}, Ar.corners.find((c) => c.id === bendTarget.b));
+  const hit = A.borderAt(doc, mid0[0], mid0[1], 2 * mm);
+  check(hit && hit.border.id === bendTarget.id && hit.t > 0 && hit.t < 1, 'borderAt finds the clicked internal border and parameter');
+  const pullX = mid0[0] + 4 * mm, pullY = mid0[1] - 3 * mm;
+  check(A.bendBorder(doc, bendTarget.id, pullX, pullY), 'bendBorder bends an internal border');
+  A.borderDone(doc, bendTarget.id);
+  const endA = bendTarget.pts[0], endB = bendTarget.pts.at(-1);
+  check(Math.hypot(endA[0] - c0a.x, endA[1] - c0a.y) < 0.2 && Math.hypot(endB[0] - c0b.x, endB[1] - c0b.y) < 0.2, 'bendBorder keeps both endpoint corners fixed');
+  check(bendTarget.pts.length >= 5 && bendTarget.pts.some((p) => Math.hypot(p[0] - mid0[0], p[1] - mid0[1]) > 1 * mm), 'bendBorder moves interior points smoothly toward the cursor');
+  // bendBorder also subdivides a 2-point border so it can bend smoothly
+  const origPts = bendTarget.pts.map((p) => p.slice());
+  bendTarget.pts = [[c0a.x, c0a.y], [c0b.x, c0b.y]];
+  A.bendBorder(doc, bendTarget.id, (c0a.x + c0b.x) / 2 + 3 * mm, (c0a.y + c0b.y) / 2 + 3 * mm);
+  check(bendTarget.pts.length > 2 && Math.hypot(bendTarget.pts[0][0] - c0a.x, bendTarget.pts[0][1] - c0a.y) < 0.2 && Math.hypot(bendTarget.pts.at(-1)[0] - c0b.x, bendTarget.pts.at(-1)[1] - c0b.y) < 0.2, 'bendBorder subdivides a 2-point border while fixing ends');
+  bendTarget.pts = origPts;
+  A.borderDone(doc, bendTarget.id);
+  // collapseBorder
+  const colTarget = Ar.borders.find((x) => {
+    if (x.l === null || x.r === null || x.a === x.b) return false;
+    const la = A.areaById(Ar, x.l), ra = A.areaById(Ar, x.r);
+    if (!la || !ra || la.water || ra.water) return false;
+    const ca = A.cornerById(Ar, x.a), cb = A.cornerById(Ar, x.b);
+    return ca && cb && ca.x > 5 * mm && ca.x < doc.width - 5 * mm && ca.y > 5 * mm && ca.y < doc.height - 5 * mm && cb.x > 5 * mm && cb.x < doc.width - 5 * mm && cb.y > 5 * mm && cb.y < doc.height - 5 * mm;
+  });
+  const colB = colTarget.id, colCornerA = colTarget.a, colCornerB = colTarget.b, nBorders0 = Ar.borders.length, nCorners0 = Ar.corners.length;
+  check(A.collapseBorder(doc, colB), 'collapseBorder collapses an internal land-land border');
+  check(!A.borderById(Ar, colB) && !A.cornerById(Ar, colCornerB) && Ar.borders.length <= nBorders0 - 1 && Ar.corners.length <= nCorners0 - 1, 'collapsed border and merged corner are removed');
+  const csAfter = new Map(Ar.corners.map((c) => [c.id, c]));
+  check(Ar.borders.every((x) => { const p = csAfter.get(x.a), q = csAfter.get(x.b); return p && q && Math.hypot(x.pts[0][0] - p.x, x.pts[0][1] - p.y) < 0.2 && Math.hypot(x.pts.at(-1)[0] - q.x, x.pts.at(-1)[1] - q.y) < 0.2; }), 'every border still ends on its corners after collapse');
+  check(A.cornerById(Ar, colCornerA) && Math.abs(sheetCovered(doc).ratio - 1) < 0.01, 'sheet coverage stays 100% after collapse');
+  // split & autoSplit
+  const splitTarget = Ar.list.find((x) => !x.water && A.measure(Ar, x.id).area > 1200);
+  const preCount = Ar.list.length, preArea = A.measure(Ar, splitTarget.id).area, preN = splitTarget.n;
+  const halved = A.autoSplit(doc, splitTarget.id);
+  check(halved && Ar.list.length === preCount + 1 && halved.id !== splitTarget.id && halved.n !== preN && splitTarget.n === preN, 'autoSplit divides a land area into two distinct numbered areas');
+  const a1 = A.measure(Ar, splitTarget.id).area, a2 = A.measure(Ar, halved.id).area;
+  check(Math.abs(a1 + a2 - preArea) < 5 && a1 > 100 && a2 > 100, 'autoSplit preserves total area across both halves');
+  const shared = Ar.borders.find((x) => (x.l === splitTarget.id && x.r === halved.id) || (x.l === halved.id && x.r === splitTarget.id));
+  check(!!shared && shared.pts.length >= 2, 'split halves share a new border');
+  const csSplit = new Map(Ar.corners.map((c) => [c.id, c]));
+  check(Ar.borders.every((x) => { const p = csSplit.get(x.a), q = csSplit.get(x.b); return p && q && Math.hypot(x.pts[0][0] - p.x, x.pts[0][1] - p.y) < 0.2 && Math.hypot(x.pts.at(-1)[0] - q.x, x.pts.at(-1)[1] - q.y) < 0.2; }), 'every border still ends on its corners after autoSplit');
+  check(Math.abs(sheetCovered(doc).ratio - 1) < 0.01, 'sheet coverage stays 100% after autoSplit');
+  // explicit polyline split crossing the new area
+  const mH = A.measure(Ar, halved.id), Rh = A.rings(Ar, halved.id).flat();
+  const hy0 = Math.min(...Rh.map((p) => p[1])) - 5 * mm, hy1 = Math.max(...Rh.map((p) => p[1])) + 5 * mm;
+  const hx0 = Math.min(...Rh.map((p) => p[0])) - 5 * mm, hx1 = Math.max(...Rh.map((p) => p[0])) + 5 * mm;
+  const span = Math.max(hx1 - hx0, hy1 - hy0);
+  const cutLine = (hy1 - hy0) >= (hx1 - hx0)
+    ? [[hx0 - span, mH.y], [mH.x, mH.y + 2 * mm], [hx1 + span, mH.y]]
+    : [[mH.x, hy0 - span], [mH.x + 2 * mm, mH.y], [mH.x, hy1 + span]];
+  const split2 = A.split(doc, halved.id, cutLine);
+  check(split2 && Math.abs(sheetCovered(doc).ratio - 1) < 0.01, 'split with a bent polyline divides cleanly and keeps 100% coverage');
+  const badSplit = A.split(doc, split2.id, [[0, 0], [5 * mm, 5 * mm]]);
+  check(badSplit === null, 'split returns null for a cut that misses the area');
+}
+
+console.log('\nMin border length & key sizes');
+{
+  const d0 = makeDoc(); d0.areas.params.minBorder = 0; A.generate(d0);
+  const d1 = makeDoc(); d1.areas.params.minBorder = 15; A.generate(d1);
+  const shortLand = (d) => d.areas.borders.filter((b) => {
+    if (b.l === null || b.r === null || b.a === b.b) return false;
+    const la = A.areaById(d.areas, b.l), ra = A.areaById(d.areas, b.r);
+    return la && ra && !la.water && !ra.water && A.borderLengthMM(b) < 15;
+  }).length;
+  check(shortLand(d1) <= shortLand(d0) && shortLand(d1) === 0, `minBorder=15 eliminates short internal borders (${shortLand(d0)} -> ${shortLand(d1)})`);
+  const cs1 = new Map(d1.areas.corners.map((c) => [c.id, c]));
+  check(Math.abs(sheetCovered(d1).ratio - 1) < 0.01 && d1.areas.borders.every((b) => { const p = cs1.get(b.a), q = cs1.get(b.b); return p && q && Math.hypot(b.pts[0][0] - p.x, b.pts[0][1] - p.y) < 0.2 && Math.hypot(b.pts.at(-1)[0] - q.x, b.pts.at(-1)[1] - q.y) < 0.2; }), 'minBorder keeps sheet coverage 100% and valid corners');
+
+  const dk = makeDoc();
+  const kSmall = A.addKey(dk, 100 * mm, 140 * mm); kSmall.size = 'small';
+  const kLarge = A.addKey(dk, 300 * mm, 140 * mm); kLarge.size = 'large';
+  A.generate(dk);
+  const aSmall = A.areaAt(dk, kSmall.x, kSmall.y), aLarge = A.areaAt(dk, kLarge.x, kLarge.y);
+  const mSmall = A.measure(dk.areas, aSmall.id), mLarge = A.measure(dk.areas, aLarge.id);
+  check(aSmall && aLarge && aSmall.id !== aLarge.id && mSmall.area < mLarge.area * 0.75, `key place sizes guide area size (small ${mSmall.area.toFixed(0)} mm² < large ${mLarge.area.toFixed(0)} mm²)`);
 }
 
 console.log('\nThe map file');
@@ -158,8 +238,11 @@ console.log('\nThe map file');
   check(Math.abs(A.terrainMM(doc) - 4) < 0.01 && MM.Kinds.hiddenGrid(doc) && MM.Kinds.markScale(doc) !== doc.hexSize, 'an area map has hidden hexes 4 mm across, and marks sized on the reference hex');
   const old = JSON.parse(JSON.stringify(doc));
   old.areas.params = { min: 30 };
+  old.areas.keys.push({ id: 'kbad', x: 100 * mm, y: 100 * mm, size: 'huge' });
+  old.areas.keys.push({ id: 'kok', x: 120 * mm, y: 120 * mm, size: 'large' });
   A.normalize(old);
-  check(old.areas.params.max === A.PARAMS.max && old.areas.params.min === 30, 'missing settings are filled in, the saved ones kept');
+  check(old.areas.params.max === A.PARAMS.max && old.areas.params.min === 30 && old.areas.params.minBorder === A.PARAMS.minBorder, 'missing settings are filled in, the saved ones kept');
+  check(!old.areas.keys.find((k) => k.id === 'kbad').size && old.areas.keys.find((k) => k.id === 'kok').size === 'large', 'invalid key size is dropped while valid size is kept');
   const wider = JSON.parse(JSON.stringify(doc));
   MM.applyPaper(wider, Object.assign({}, wider.paper, { size: 'A2' }));
   check(A.stale(wider) && !A.stale(doc), 'a changed sheet shows the areas need making again');

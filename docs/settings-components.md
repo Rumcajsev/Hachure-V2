@@ -10,7 +10,7 @@ Every setting in the side panel is built from the components in `js/ui.js` (`MM.
 | --- | --- | --- |
 | Group related settings | `MM.ui.section(title)` or an `<h3>` in a `section` | Paper & grid, Layout, Border |
 | Name a setting | `MM.ui.row(label, control, opts)` | Every setting |
-| Turn one option on or off | `MM.ui.toggle(checked, onChange)` | Snap to hexes, Centre on sheet |
+| Turn one option on or off | `MM.ui.toggle(checked, onChange)` | Follow hex edges, Centre on sheet |
 | Choose among 2–4 options, all visible | `MM.ui.segments(selected, choices, opts)` | Border style, Hex edges, Tier, Orientation |
 | Pick one preset from a longer list that wraps | `MM.ui.chips(selected, choices, opts)` | River size, Terrain, Look, Season |
 | Choose from a long list | `MM.ui.select(value, options, onChange)` | Paper size, Font |
@@ -26,7 +26,7 @@ Every setting in the side panel is built from the components in `js/ui.js` (`MM.
 Ask whether anyone would type a specific number for the setting.
 
 - **Yes: use a stepper.** `[ −  12 mm  + ]`. Sizes in mm, counts, sides, metres, angles. Type a value, then Enter or leave the field to commit; Escape restores the value. − and + step, and holding repeats. Shift gives ten steps, and so do PageUp and PageDown in the field. Steps settle briefly before they commit, so a run of clicks is one change, and the app merges repeated changes to one setting into a single undo step. Angles step in 15° and accept any typed whole degree.
-- **No, it's judged by eye: use a slider.** Label, track, read-only value and, with a default, a reset button, all on one row. Give a `def` and the default is marked on the track. When the default lies strictly inside the range it sits in the middle of the track, with a small detent. The value commits when the thumb is released; arrow keys step by value, and Escape restores.
+- **No, it's judged by eye: use a slider.** Label, track and read-only value, all on one row; there is no reset button. Give a `def` and double-clicking the slider (or pressing Delete on it) resets to it, in one undo step. When the default lies strictly inside the range it sits in the middle of the track, marked, and the thumb snaps to it when dragged close. The value commits when the thumb is released; arrow keys step by value, and Escape restores.
 - **Never both for one setting.** Don't put a slider next to a number box, and don't stretch a slider across the full panel width.
 
 ### Segments, chips or select?
@@ -58,7 +58,7 @@ box.append(row('Orientation', control(doc, 'orient', { type: 'select', options: 
 `mmStepper(value, { min, max, step }, apply)` is a stepper for sizes on the sheet in mm. For anything else, call the component and commit in the callback:
 
 ```js
-box.append(row('Snap to hex corners', MM.ui.toggle(S.snapRiver, (on) => (S.snapRiver = on))));
+box.append(row('Follow hex edges', MM.ui.toggle(S.snapWorks, (on) => (S.snapWorks = on))));
 box.append(row('Tier', MM.ui.segments(tier, [['village', 'Village'], ['town', 'Town'], ['city', 'City']], { onPick: setTier })));
 box.append(row('Cover', MM.ui.slider(cover, { min: 0, max: 100, step: 1, format: (v) => v + '%', onCommit: setCover })));
 ```

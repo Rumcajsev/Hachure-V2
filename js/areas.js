@@ -12,7 +12,7 @@
         wider than params.max is split, ground no seed reached gets one; until nothing changes;
      5. the outline: the cell edges between areas become borders between corners, smoothed and thinned.
 
-   doc.areas = { v: 1, params: { min, max, follow, seed }, keys: [{ id, x, y, name? }],
+   doc.areas = { v: 1, params: { min, max, follow, seed, minBorder }, keys: [{ id, x, y, name?, size? }],
                  corners: [{ id, x, y }], borders: [{ id, a, b, l, r, pts }], list: [{ id, n, x, y, water? }],
                  made?: [width, height], edited?: true }
    min and max are mm on paper: min the diameter of the largest circle an area must hold, max the most it may
@@ -23,7 +23,15 @@
   const MM = window.MM;
   const SQ2 = Math.SQRT2;
 
-  const PARAMS = { min: 35, max: 80, follow: 0.6, seed: 1 };
+  const PARAMS = { min: 35, max: 80, follow: 0.6, seed: 1, minBorder: 10 };
+  const KEY_SIZE = {
+    small:  { rate: 1.65, min: 0.95, max: 0.75 },
+    medium: { rate: 1.0,  min: 1.0,  max: 1.0 },
+    large:  { rate: 0.62, min: 1.0,  max: 1.45 },
+  };
+  const keySpec = (s) => (s && s.size && KEY_SIZE[s.size]) || null;
+  const seedRate = (s) => { const k = keySpec(s); return k ? k.rate : 1; };
+  const seedMax = (s, maxC) => { const k = keySpec(s); return k ? maxC * k.max : maxC; };
   const CELL_MM = 1;            // raster cell, mm
   const ROUNDS = 16;            // fit loop rounds at most
   const OPEN = 0, FIELD = 1, WOOD = 2, MARSH = 3, WATER = 4;
@@ -148,20 +156,21 @@
      reached) and dist. A diagonal step may not cut the corner of a barrier, so a river a cell wide still holds. */
   function grow(G, seeds, P) {
     const { W, H, bar } = G, n = W * H, label = new Int32Array(n).fill(FREE), dist = new Float64Array(n).fill(Infinity);
+    const rates = seeds.map(seedRate);
     for (let i = 0; i < n; i++) if (bar[i]) label[i] = BLOCK;
     const heap = Heap();
     seeds.forEach((s, si) => { if (bar[s.c]) return; dist[s.c] = 0; label[s.c] = si; heap.push(0, s.c); });
     while (heap.size) {
       const i = heap.pop(), d = heap.key;
       if (d > dist[i]) continue;
-      const x = i % W, y = (i / W) | 0, li = label[i];
+      const x = i % W, y = (i / W) | 0, li = label[i], mult = rates[li];
       for (const [dx, dy, len] of NB8) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
         const j = ny * W + nx;
         if (bar[j]) continue;
         if (dx && dy && (bar[y * W + nx] || bar[ny * W + x])) continue;
-        const nd = d + len + stepCost(G, i, j, P);
+        const nd = d + (len + stepCost(G, i, j, P)) * mult;
         if (nd < dist[j]) { dist[j] = nd; label[j] = li; heap.push(nd, j); }
       }
     }
@@ -269,7 +278,7 @@
       return -1;
     };
     const far = (c, m) => { const x = c % W, y = (c / W) | 0; return seeds.every((s) => Math.hypot((s.c % W) - x, ((s.c / W) | 0) - y) >= m); };
-    for (const k of doc.areas.keys) { const c = nearFree(cellAt(k.x, k.y)); if (c >= 0 && far(c, 1)) seeds.push({ c, key: k.id }); }
+    for (const k of doc.areas.keys) { const c = nearFree(cellAt(k.x, k.y)); if (c >= 0 && far(c, 1)) seeds.push(k.size && KEY_SIZE[k.size] ? { c, key: k.id, size: k.size } : { c, key: k.id }); }
     // patches of one ground and level big enough to be an area of their own
     {
       const keep = (i) => !bar[i];
@@ -311,7 +320,8 @@
         if (drop.has(i) || !t.n) return;
         // too wide: two seeds a quarter of the way along the long axis each side of the middle, if each half could
         // hold the clear space (a long thin area would only make two too small ones)
-        if (t.across > maxC && t.across / 2 >= minC * 0.9 && t.n >= 1.1 * Math.PI * minC * minC * 0.25 * 2) {
+        const sMax = seedMax(s, maxC);
+        if (t.across > sMax && t.across / 2 >= minC * 0.9 && t.n >= 1.1 * Math.PI * minC * minC * 0.25 * 2) {
           const q = t.across / 4, a = cellAt((t.cx + t.ux * q + 0.5) * cell, (t.cy + t.uy * q + 0.5) * cell), b = cellAt((t.cx - t.ux * q + 0.5) * cell, (t.cy - t.uy * q + 0.5) * cell);
           if (s.key) { if (free(b)) add.push({ c: b }); }
           else { if (free(a)) s.c = a; if (free(b)) add.push({ c: b }); }
@@ -345,7 +355,7 @@
     }
     /* Then each area still too wide is tried split in two, its seeds a quarter of the way along its long axis and
        a third of the way, and the split is kept only if no area comes out too small. */
-    const wide = seeds.map((s, i) => i).filter((i) => stats[i].n && stats[i].across > maxC).sort((a, b) => stats[b].across - stats[a].across).slice(0, 16);
+    const wide = seeds.map((s, i) => i).filter((i) => stats[i].n && stats[i].across > seedMax(seeds[i], maxC)).sort((a, b) => stats[b].across - stats[a].across).slice(0, 16);
     const at = new Map(wide.map((i) => [seeds[i], stats[i]]));
     for (const s of at.keys()) {
       const t = at.get(s);
@@ -619,6 +629,7 @@
     A.corners = o.corners;
     A.borders = o.borders;
     A.list = [...ids.values()].map((id) => Object.assign({ id, n: 0, x: 0, y: 0 }, water.has(back.get(id)) ? { water: true } : {}));
+    if (params.minBorder > 0) collapseShortBorders(doc, params.minBorder);
     for (const a of A.list) { const m = measure(A, a.id); a.x = Math.round(m.x * 10) / 10; a.y = Math.round(m.y * 10) / 10; }
     number(A);
     A.made = [doc.width, doc.height];
@@ -627,12 +638,41 @@
   }
 
   /* ---------- editing by hand ---------- */
+  const round1 = (v) => Math.round(v * 10) / 10;
   const cornerById = (A, id) => A.corners.find((c) => c.id === id) || null;
   const areaById = (A, id) => A.list.find((a) => a.id === id) || null;
+  const borderById = (A, id) => A.borders.find((b) => b.id === id) || null;
+  function borderLength(b) {
+    if (!b || !b.pts || b.pts.length < 2) return 0;
+    let len = 0;
+    for (let i = 1; i < b.pts.length; i++) len += Math.hypot(b.pts[i][0] - b.pts[i - 1][0], b.pts[i][1] - b.pts[i - 1][1]);
+    return len;
+  }
+  const borderLengthMM = (b) => borderLength(b) / mmU();
+  const isSheetEdgeX = (c, W) => (c.x < 0.5 ? 0 : c.x > W - 0.5 ? W : null);
+  const isSheetEdgeY = (c, H) => (c.y < 0.5 ? 0 : c.y > H - 0.5 ? H : null);
+  const isSheetCorner = (c, W, H) => isSheetEdgeX(c, W) !== null && isSheetEdgeY(c, H) !== null;
   // the corner within tol of (x, y), or null
   function cornerAt(doc, x, y, tol) {
     let best = null, bd = tol;
     for (const c of (doc.areas && doc.areas.corners) || []) { const d = Math.hypot(c.x - x, c.y - y); if (d < bd) { bd = d; best = c; } }
+    return best;
+  }
+  // the nearest internal border within tol of (x, y), plus closest point and arc-length parameter t (0..1)
+  function borderAt(doc, x, y, tol) {
+    const A = doc.areas;
+    if (!A) return null;
+    let best = null, bd = tol;
+    for (const b of A.borders) {
+      if (b.l === null || b.r === null || !b.pts || b.pts.length < 2) continue;
+      const n = MM.nearestOnPath(b.pts, x, y);
+      if (n && n.d < bd) {
+        bd = n.d;
+        const cum = MM.cumLen(b.pts), L = cum[cum.length - 1] || 1;
+        const s = (cum[n.idx] + (cum[n.idx + 1] - cum[n.idx]) * n.t) / L;
+        best = { border: b, d: n.d, x: n.x, y: n.y, idx: n.idx, t: s };
+      }
+    }
     return best;
   }
   // the area at (x, y), or null
@@ -678,16 +718,69 @@
   function cornerDone(doc, id) {
     const A = doc.areas, near = new Set();
     for (const b of A.borders) if (b.a === id || b.b === id) { if (b.l !== null) near.add(b.l); if (b.r !== null) near.add(b.r); }
-    for (const aid of near) { const a = areaById(A, aid), m = measure(A, aid); if (a) { a.x = Math.round(m.x * 10) / 10; a.y = Math.round(m.y * 10) / 10; } }
+    for (const aid of near) { const a = areaById(A, aid), m = measure(A, aid); if (a) { a.x = round1(m.x); a.y = round1(m.y); } }
   }
-  /* Merge area gone into area keep: the borders between them go, gone's other borders become keep's, and a corner
-     left between just two borders of the same two areas joins them into one. keep keeps its number. */
-  function merge(doc, keep, gone) {
-    const A = doc.areas, K = areaById(A, keep), G = areaById(A, gone);
-    if (!K || !G || keep === gone || K.water || G.water) return false;
-    A.borders = A.borders.filter((b) => !((b.l === keep && b.r === gone) || (b.l === gone && b.r === keep)));
-    for (const b of A.borders) { if (b.l === gone) b.l = keep; if (b.r === gone) b.r = keep; }
-    A.list = A.list.filter((a) => a.id !== gone);
+  // subdivide a polyline so it has enough interior vertices to bend smoothly
+  function subdivideForBend(pts) {
+    const out = pts.map((p) => p.slice());
+    if (out.length < 2) return out;
+    const cum = MM.cumLen(out), L = cum[cum.length - 1] || 0;
+    const targetSeg = Math.max(8, Math.min(20, Math.round(L / (4 * mmU()))));
+    if (out.length >= targetSeg + 1) return out;
+    const dense = [];
+    for (let i = 0; i <= targetSeg; i++) {
+      const s = (L * i) / targetSeg;
+      let j = 0;
+      while (j < cum.length - 2 && cum[j + 1] < s) j++;
+      const d = cum[j + 1] - cum[j] || 1, u = (s - cum[j]) / d;
+      dense.push([out[j][0] + (out[j + 1][0] - out[j][0]) * u, out[j][1] + (out[j + 1][1] - out[j][1]) * u]);
+    }
+    return dense;
+  }
+  /* Smoothly bend a border's interior points toward (px, py) with raised-cosine falloff to 0 at both corners.
+     Optional `from` ({ pts, t0, ox, oy }) lets an interactive drag track the cursor from the border's original shape. */
+  function bendBorder(doc, id, px, py, from) {
+    const A = doc.areas, b = borderById(A, id);
+    if (!b || !b.pts || b.pts.length < 2) return false;
+    const W = doc.width, H = doc.height;
+    const src = subdivideForBend(from ? from.pts : b.pts);
+    const cum = MM.cumLen(src), L = cum[cum.length - 1] || 1;
+    let u0, dx, dy;
+    if (from) {
+      u0 = from.t0;
+      dx = px - from.ox;
+      dy = py - from.oy;
+    } else {
+      const n = MM.nearestOnPath(src, px, py);
+      if (!n) return false;
+      u0 = (cum[n.idx] + (cum[n.idx + 1] - cum[n.idx]) * n.t) / L;
+      dx = px - n.x;
+      dy = py - n.y;
+    }
+    u0 = Math.max(0.15, Math.min(0.85, u0));
+    b.pts = src.map((p, i) => {
+      if (i === 0 || i === src.length - 1) return [round1(p[0]), round1(p[1])];
+      const u = cum[i] / L;
+      const s = u <= u0 ? u / u0 : (1 - u) / (1 - u0);
+      const w = 0.5 - 0.5 * Math.cos(Math.PI * s);
+      const nx = Math.max(0, Math.min(W, p[0] + dx * w));
+      const ny = Math.max(0, Math.min(H, p[1] + dy * w));
+      return [round1(nx), round1(ny)];
+    });
+    A.edited = true;
+    return true;
+  }
+  function borderDone(doc, id) {
+    const A = doc.areas, b = borderById(A, id);
+    if (!b) return;
+    for (const aid of [b.l, b.r]) {
+      if (aid === null) continue;
+      const a = areaById(A, aid), m = measure(A, aid);
+      if (a) { a.x = round1(m.x); a.y = round1(m.y); }
+    }
+  }
+  // remove degree-0 corners and merge degree-2 corners sitting between two borders of the same two areas
+  function cleanupTopology(A, W, H) {
     for (let again = true; again;) {
       again = false;
       const at = new Map();
@@ -696,6 +789,7 @@
         const bs = at.get(c.id) || [];
         if (!bs.length) { A.corners = A.corners.filter((q) => q !== c); continue; }
         if (bs.length !== 2) continue;
+        if (W && H && isSheetCorner(c, W, H)) continue;
         const [p, q] = bs;
         if (p === q || p.a === p.b || q.a === q.b) continue;
         // both in the same direction through c: p ends at c, q starts there
@@ -709,10 +803,371 @@
         break;
       }
     }
+  }
+  // move one end of border b smoothly to (tx, ty) while keeping its other end fixed
+  function shiftBorderEnd(b, cid, tx, ty) {
+    if (b.a === b.b || !b.pts || b.pts.length < 2) return;
+    const isStart = b.a === cid;
+    const p0 = isStart ? b.pts[0] : b.pts[b.pts.length - 1];
+    const dx = tx - p0[0], dy = ty - p0[1];
+    if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return;
+    const cum = MM.cumLen(b.pts), L = cum[cum.length - 1] || 1;
+    b.pts = b.pts.map((p, i) => {
+      const w = isStart ? 1 - cum[i] / L : cum[i] / L;
+      return [round1(p[0] + dx * w), round1(p[1] + dy * w)];
+    });
+    if (isStart) b.pts[0] = [tx, ty];
+    else b.pts[b.pts.length - 1] = [tx, ty];
+  }
+  /* Collapse an internal border into a single corner (4-way+ junction). Keeps sheet corners fixed and edge corners
+     on the sheet edge. Refuses closed loops, sheet-edge borders, duplicate-endpoint lenses, or collapses that leave
+     an affected area degenerate. */
+  function collapseBorder(doc, id, opt = {}) {
+    const A = doc.areas, b = borderById(A, id);
+    if (!b || b.a === b.b || b.l === null || b.r === null) return false;
+    const W = doc.width, H = doc.height;
+    const cA = cornerById(A, b.a), cB = cornerById(A, b.b);
+    if (!cA || !cB) return false;
+    // refuse another border sharing the same two endpoints (would turn into a pinched loop)
+    if (A.borders.some((o) => o !== b && ((o.a === cA.id && o.b === cB.id) || (o.a === cB.id && o.b === cA.id)))) return false;
+    const ax = isSheetEdgeX(cA, W), ay = isSheetEdgeY(cA, H);
+    const bx = isSheetEdgeX(cB, W), by = isSheetEdgeY(cB, H);
+    const cornerA = ax !== null && ay !== null, cornerB = bx !== null && by !== null;
+    const edgeA = ax !== null || ay !== null, edgeB = bx !== null || by !== null;
+    if (cornerA && cornerB) return false;
+    if (edgeA && edgeB) {
+      const sameEdge = (ax !== null && ax === bx) || (ay !== null && ay === by);
+      if (!sameEdge) return false;
+    }
+    let tx, ty;
+    if (cornerA) { tx = cA.x; ty = cA.y; }
+    else if (cornerB) { tx = cB.x; ty = cB.y; }
+    else if (edgeA && !edgeB) { tx = cA.x; ty = cA.y; }
+    else if (edgeB && !edgeA) { tx = cB.x; ty = cB.y; }
+    else {
+      tx = ax ?? bx ?? (cA.x + cB.x) / 2;
+      ty = ay ?? by ?? (cA.y + cB.y) / 2;
+    }
+    tx = round1(Math.max(0, Math.min(W, tx)));
+    ty = round1(Math.max(0, Math.min(H, ty)));
+    const affected = new Set([b.l, b.r]);
+    for (const o of A.borders) if (o.a === cA.id || o.b === cA.id || o.a === cB.id || o.b === cB.id) { if (o.l !== null) affected.add(o.l); if (o.r !== null) affected.add(o.r); }
+    // snapshot for rollback if validation fails
+    const saveCorners = A.corners.map((c) => Object.assign({}, c));
+    const saveBorders = A.borders.map((o) => Object.assign({}, o, { pts: o.pts.map((p) => p.slice()) }));
+    const keepC = cornerById(A, cA.id);
+    keepC.x = tx; keepC.y = ty;
+    A.borders = A.borders.filter((o) => o !== b);
+    A.corners = A.corners.filter((c) => c.id !== cB.id);
+    for (const o of A.borders) {
+      if (o.a === cB.id) { o.a = cA.id; shiftBorderEnd(o, cA.id, tx, ty); }
+      else if (o.b === cB.id) { o.b = cA.id; shiftBorderEnd(o, cA.id, tx, ty); }
+      else if (o.a === cA.id || o.b === cA.id) shiftBorderEnd(o, cA.id, tx, ty);
+    }
+    cleanupTopology(A, W, H);
+    // verify every affected area still has valid polygon ring(s) and non-degenerate area
+    for (const aid of affected) {
+      if (!areaById(A, aid)) continue;
+      const R = rings(A, aid);
+      if (!R.length || R.some((r) => r.length < 3)) { A.corners = saveCorners; A.borders = saveBorders; return false; }
+      const m = measure(A, aid);
+      if (!(m.area > 1)) { A.corners = saveCorners; A.borders = saveBorders; return false; }
+    }
+    if (opt.measureAreas !== false) {
+      for (const aid of affected) { const a = areaById(A, aid), m = measure(A, aid); if (a) { a.x = round1(m.x); a.y = round1(m.y); } }
+    }
+    if (opt.markEdited !== false) A.edited = true;
+    return true;
+  }
+  // collapse internal land-land borders shorter than minMM (in mm), shortest first, deterministically
+  function collapseShortBorders(doc, minMM) {
+    if (!(minMM > 0)) return 0;
+    const A = doc.areas, minLen = minMM * mmU(), skipped = new Set();
+    let count = 0;
+    for (;;) {
+      let shortest = null, sl = minLen;
+      for (const b of A.borders) {
+        if (skipped.has(b.id) || b.l === null || b.r === null || b.a === b.b) continue;
+        const la = areaById(A, b.l), ra = areaById(A, b.r);
+        if (!la || !ra || la.water || ra.water) continue;
+        const L = borderLength(b);
+        if (L < sl - 1e-6 || (Math.abs(L - sl) <= 1e-6 && shortest && b.id < shortest.id)) { sl = L; shortest = b; }
+      }
+      if (!shortest) break;
+      if (collapseBorder(doc, shortest.id, { markEdited: false, measureAreas: false })) count++;
+      else skipped.add(shortest.id);
+    }
+    return count;
+  }
+  /* Merge area gone into area keep: the borders between them go, gone's other borders become keep's, and a corner
+     left between just two borders of the same two areas joins them into one. keep keeps its number. */
+  function merge(doc, keep, gone) {
+    const A = doc.areas, K = areaById(A, keep), G = areaById(A, gone);
+    if (!K || !G || keep === gone || K.water || G.water) return false;
+    A.borders = A.borders.filter((b) => !((b.l === keep && b.r === gone) || (b.l === gone && b.r === keep)));
+    for (const b of A.borders) { if (b.l === gone) b.l = keep; if (b.r === gone) b.r = keep; }
+    A.list = A.list.filter((a) => a.id !== gone);
+    cleanupTopology(A, doc.width, doc.height);
     const m = measure(A, keep);
-    K.x = Math.round(m.x * 10) / 10; K.y = Math.round(m.y * 10) / 10;
+    K.x = round1(m.x); K.y = round1(m.y);
     A.edited = true;
     return true;
+  }
+  /* ---------- splitting an area ---------- */
+  function segIntersect(a1, a2, b1, b2) {
+    const dx1 = a2[0] - a1[0], dy1 = a2[1] - a1[1];
+    const dx2 = b2[0] - b1[0], dy2 = b2[1] - b1[1];
+    const denom = dx1 * dy2 - dy1 * dx2;
+    if (Math.abs(denom) < 1e-9) return null;
+    const dx = b1[0] - a1[0], dy = b1[1] - a1[1];
+    const t = (dx * dy2 - dy * dx2) / denom;
+    const u = (dx * dy1 - dy * dx1) / denom;
+    if (t < -1e-6 || t > 1 + 1e-6 || u < -1e-6 || u > 1 + 1e-6) return null;
+    const ct = Math.max(0, Math.min(1, t)), cu = Math.max(0, Math.min(1, u));
+    return { t: ct, u: cu, x: a1[0] + dx1 * ct, y: a1[1] + dy1 * ct };
+  }
+  function pointAtLen(pts, cum, s) {
+    const L = cum[cum.length - 1] || 0;
+    s = Math.max(0, Math.min(L, s));
+    let i = 0;
+    while (i < cum.length - 2 && cum[i + 1] < s) i++;
+    const seg = cum[i + 1] - cum[i] || 1, u = (s - cum[i]) / seg;
+    return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u];
+  }
+  function slicePolyline(pts, cum, s1, s2) {
+    const out = [pointAtLen(pts, cum, s1)];
+    for (let i = 1; i < pts.length - 1; i++) if (cum[i] > s1 + 1e-4 && cum[i] < s2 - 1e-4) out.push(pts[i].slice());
+    out.push(pointAtLen(pts, cum, s2));
+    return out;
+  }
+  function cleanDupPts(pts) {
+    const out = [];
+    for (const p of pts) {
+      const rp = [round1(p[0]), round1(p[1])];
+      if (!out.length || Math.hypot(rp[0] - out[out.length - 1][0], rp[1] - out[out.length - 1][1]) > 0.05) out.push(rp);
+    }
+    return out.length >= 2 ? out : pts.slice(0, 2).map((p) => [round1(p[0]), round1(p[1])]);
+  }
+  function polySignedArea(pts) {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; }
+    return a / 2;
+  }
+  // ordered border rings for area id (each entry is an array of { borderId, from, to, rev })
+  function borderRings(A, id) {
+    const parts = [];
+    for (const b of A.borders) {
+      if (b.l === id) parts.push({ borderId: b.id, from: b.a, to: b.b, rev: false });
+      if (b.r === id) parts.push({ borderId: b.id, from: b.b, to: b.a, rev: true });
+    }
+    const byFrom = new Map();
+    for (const p of parts) (byFrom.get(p.from) || byFrom.set(p.from, []).get(p.from)).push(p);
+    const used = new Set(), out = [];
+    for (const p0 of parts) {
+      if (used.has(p0)) continue;
+      const ring = [];
+      let p = p0;
+      while (p && !used.has(p)) {
+        used.add(p);
+        ring.push(p);
+        p = (byFrom.get(p.to) || []).find((q) => !used.has(q));
+      }
+      if (ring.length) out.push(ring);
+    }
+    return out;
+  }
+  /* Split a land area into two valid areas along a polyline `cutPts` crossing its boundary.
+     Returns the new area object, or null if `cutPts` doesn't cleanly divide the area. */
+  function split(doc, areaId, cutPts) {
+    const A = doc.areas, orig = areaById(A, areaId);
+    if (!orig || orig.water || !Array.isArray(cutPts) || cutPts.length < 2) return null;
+    const R = rings(A, areaId);
+    const BR = borderRings(A, areaId);
+    if (!R.length || !BR.length) return null;
+    const ringOfBorder = new Map();
+    BR.forEach((ring, ri) => ring.forEach((p) => ringOfBorder.set(p.borderId, ri)));
+    const cutCum = MM.cumLen(cutPts), cutL = cutCum[cutCum.length - 1];
+    if (cutL < mmU()) return null;
+    const hits = [];
+    for (const b of A.borders) {
+      if (b.l !== areaId && b.r !== areaId) continue;
+      const ri = ringOfBorder.get(b.id);
+      if (ri === undefined) continue;
+      const bCum = MM.cumLen(b.pts);
+      for (let i = 0; i < cutPts.length - 1; i++) {
+        for (let j = 0; j < b.pts.length - 1; j++) {
+          const hit = segIntersect(cutPts[i], cutPts[i + 1], b.pts[j], b.pts[j + 1]);
+          if (!hit) continue;
+          const cutS = cutCum[i] + (cutCum[i + 1] - cutCum[i]) * hit.t;
+          const borderDist = bCum[j] + (bCum[j + 1] - bCum[j]) * hit.u;
+          hits.push({ cutS, x: hit.x, y: hit.y, borderId: b.id, segIdx: j, segT: hit.u, borderDist, ringIdx: ri });
+        }
+      }
+    }
+    hits.sort((a, b) => a.cutS - b.cutS);
+    const uniq = [];
+    for (const h of hits) {
+      if (!uniq.length || Math.hypot(h.x - uniq[uniq.length - 1].x, h.y - uniq[uniq.length - 1].y) > 0.5) uniq.push(h);
+    }
+    if (uniq.length < 2) return null;
+    // pick the longest consecutive pair along cutPts whose midpoint lies inside areaId on the same ring
+    let bestPair = null, bestSpan = mmU();
+    for (let i = 0; i < uniq.length - 1; i++) {
+      const h1 = uniq[i], h2 = uniq[i + 1];
+      if (h1.ringIdx !== h2.ringIdx) continue;
+      const span = h2.cutS - h1.cutS;
+      if (span <= bestSpan) continue;
+      const mid = pointAtLen(cutPts, cutCum, (h1.cutS + h2.cutS) / 2);
+      if (!inRings(R, mid[0], mid[1])) continue;
+      bestSpan = span;
+      bestPair = [h1, h2];
+    }
+    if (!bestPair) return null;
+    const [h1, h2] = bestPair;
+    // work on a cloned copy so any failed check leaves doc.areas untouched
+    const saveCorners = A.corners.map((c) => Object.assign({}, c));
+    const saveBorders = A.borders.map((o) => Object.assign({}, o, { pts: o.pts.map((p) => p.slice()) }));
+    const saveList = A.list.map((a) => Object.assign({}, a));
+    let nextCid = Math.max(0, ...A.corners.map((c) => c.id)) + 1;
+    let nextBid = Math.max(0, ...A.borders.map((b) => b.id)) + 1;
+    let nextAid = Math.max(0, ...A.list.map((a) => a.id)) + 1;
+    const snapTol = Math.max(1.0, 0.2 * mmU());
+    const splitBorderAt = (b, h) => {
+      const cStart = cornerById(A, b.a), cEnd = cornerById(A, b.b);
+      if (cStart && Math.hypot(h.x - cStart.x, h.y - cStart.y) <= snapTol) return cStart.id;
+      if (cEnd && Math.hypot(h.x - cEnd.x, h.y - cEnd.y) <= snapTol) return cEnd.id;
+      const cNew = { id: nextCid++, x: round1(h.x), y: round1(h.y) };
+      A.corners.push(cNew);
+      const pts1 = cleanDupPts(b.pts.slice(0, h.segIdx + 1).concat([[cNew.x, cNew.y]]));
+      const pts2 = cleanDupPts([[cNew.x, cNew.y]].concat(b.pts.slice(h.segIdx + 1)));
+      const b2 = { id: nextBid++, a: cNew.id, b: b.b, l: b.l, r: b.r, pts: pts2 };
+      b.b = cNew.id;
+      b.pts = pts1;
+      A.borders.push(b2);
+      return cNew.id;
+    };
+    let c1Id, c2Id;
+    const b1Ref = borderById(A, h1.borderId), b2Ref = borderById(A, h2.borderId);
+    if (!b1Ref || !b2Ref) return null;
+    if (h1.borderId === h2.borderId) {
+      const b = b1Ref;
+      const [first, second, swapped] = h1.borderDist <= h2.borderDist ? [h1, h2, false] : [h2, h1, true];
+      if (b.a === b.b) {
+        // closed loop border: split into two open arcs joining the two new corners
+        const pFirst = [round1(first.x), round1(first.y)], pSecond = [round1(second.x), round1(second.y)];
+        const cStart = cornerById(A, b.a);
+        const fId = cStart && Math.hypot(first.x - cStart.x, first.y - cStart.y) <= snapTol ? cStart.id : (A.corners.push({ id: nextCid, x: pFirst[0], y: pFirst[1] }), nextCid++);
+        const sId = cStart && Math.hypot(second.x - cStart.x, second.y - cStart.y) <= snapTol ? cStart.id : (A.corners.push({ id: nextCid, x: pSecond[0], y: pSecond[1] }), nextCid++);
+        if (fId === sId) { A.corners = saveCorners; A.borders = saveBorders; A.list = saveList; return null; }
+        const cf = cornerById(A, fId), cs = cornerById(A, sId);
+        const arc1 = cleanDupPts([[cf.x, cf.y]].concat(b.pts.slice(first.segIdx + 1, second.segIdx + 1), [[cs.x, cs.y]]));
+        const arc2 = cleanDupPts([[cs.x, cs.y]].concat(b.pts.slice(second.segIdx + 1), b.pts.slice(1, first.segIdx + 1), [[cf.x, cf.y]]));
+        const bOther = { id: nextBid++, a: sId, b: fId, l: b.l, r: b.r, pts: arc2 };
+        b.a = fId; b.b = sId; b.pts = arc1;
+        A.borders.push(bOther);
+        c1Id = swapped ? sId : fId;
+        c2Id = swapped ? fId : sId;
+      } else {
+        // split the later hit first so the earlier hit's segIdx stays valid
+        const idSecond = splitBorderAt(b, second);
+        const idFirst = splitBorderAt(b, first);
+        c1Id = swapped ? idSecond : idFirst;
+        c2Id = swapped ? idFirst : idSecond;
+      }
+    } else {
+      c1Id = splitBorderAt(b1Ref, h1);
+      c2Id = splitBorderAt(b2Ref, h2);
+    }
+    const c1 = cornerById(A, c1Id), c2 = cornerById(A, c2Id);
+    if (!c1 || !c2 || c1Id === c2Id) { A.corners = saveCorners; A.borders = saveBorders; A.list = saveList; return null; }
+    // find the two boundary arcs on the split ring between c1 and c2
+    const BR2 = borderRings(A, areaId);
+    const ring = BR2.find((r) => r.some((p) => p.from === c1Id) && r.some((p) => p.from === c2Id));
+    if (!ring) { A.corners = saveCorners; A.borders = saveBorders; A.list = saveList; return null; }
+    const i1 = ring.findIndex((p) => p.from === c1Id);
+    const i2 = ring.findIndex((p) => p.from === c2Id);
+    if (i1 < 0 || i2 < 0 || i1 === i2) { A.corners = saveCorners; A.borders = saveBorders; A.list = saveList; return null; }
+    const arcA = [], arcB = [];
+    for (let k = i1; k !== i2; k = (k + 1) % ring.length) arcA.push(ring[k]);
+    for (let k = i2; k !== i1; k = (k + 1) % ring.length) arcB.push(ring[k]);
+    if (!arcA.length || !arcB.length) { A.corners = saveCorners; A.borders = saveBorders; A.list = saveList; return null; }
+    // interior polyline from c1 to c2
+    const cutMid = cleanDupPts(slicePolyline(cutPts, cutCum, h1.cutS, h2.cutS));
+    cutMid[0] = [c1.x, c1.y];
+    cutMid[cutMid.length - 1] = [c2.x, c2.y];
+    const usedN = new Set(A.list.filter((a) => !a.water && a.n != null).map((a) => a.n));
+    const maxN = usedN.size ? Math.max(...usedN) : 0;
+    const newArea = { id: nextAid++, n: maxN + 1, x: 0, y: 0 };
+    A.list.push(newArea);
+    // initially assign arcA -> areaId (on bNew.r), arcB -> newArea.id (on bNew.l)
+    for (const part of arcB) {
+      const b = borderById(A, part.borderId);
+      if (part.rev) b.r = newArea.id; else b.l = newArea.id;
+    }
+    const bNew = { id: nextBid++, a: c1Id, b: c2Id, l: newArea.id, r: areaId, pts: cutMid };
+    A.borders.push(bNew);
+    // assign any inner holes (other rings) to whichever half contains them
+    const R1 = rings(A, areaId), R2 = rings(A, newArea.id);
+    const otherRings = BR2.filter((r) => r !== ring);
+    for (const hr of otherRings) {
+      const b0 = borderById(A, hr[0].borderId);
+      if (!b0 || !b0.pts.length) continue;
+      const pt = b0.pts[0];
+      if (!inRings(R1, pt[0], pt[1]) && inRings(R2, pt[0], pt[1])) {
+        for (const part of hr) {
+          const b = borderById(A, part.borderId);
+          if (part.rev) b.r = newArea.id; else b.l = newArea.id;
+        }
+      }
+    }
+    const m1 = measure(A, areaId), m2 = measure(A, newArea.id);
+    const ok1 = rings(A, areaId), ok2 = rings(A, newArea.id);
+    if (!ok1.length || !ok2.length || ok1.some((r) => r.length < 3) || ok2.some((r) => r.length < 3) || !(m1.area > 1) || !(m2.area > 1)) {
+      A.corners = saveCorners; A.borders = saveBorders; A.list = saveList;
+      return null;
+    }
+    // keep the original id/number on the larger half
+    if (m2.area > m1.area) {
+      for (const b of A.borders) {
+        if (b.l === areaId) b.l = -1;
+        else if (b.l === newArea.id) b.l = areaId;
+        if (b.r === areaId) b.r = -1;
+        else if (b.r === newArea.id) b.r = areaId;
+      }
+      for (const b of A.borders) { if (b.l === -1) b.l = newArea.id; if (b.r === -1) b.r = newArea.id; }
+      orig.x = round1(m2.x); orig.y = round1(m2.y);
+      newArea.x = round1(m1.x); newArea.y = round1(m1.y);
+    } else {
+      orig.x = round1(m1.x); orig.y = round1(m1.y);
+      newArea.x = round1(m2.x); newArea.y = round1(m2.y);
+    }
+    A.edited = true;
+    return newArea;
+  }
+  /* Automatically split a land area perpendicular to its long axis through its centre. */
+  function autoSplit(doc, areaId) {
+    const A = doc.areas, a = areaById(A, areaId);
+    if (!a || a.water) return null;
+    const R = rings(A, areaId);
+    if (!R.length) return null;
+    const all = R.flat(), xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const diag = Math.hypot(x1 - x0, y1 - y0) + 10 * mmU();
+    const step = Math.max(mmU() * 0.5, Math.max(x1 - x0, y1 - y0) / 24);
+    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (let y = y0 + step / 2; y < y1; y += step) for (let x = x0 + step / 2; x < x1; x += step) {
+      if (!inRings(R, x, y)) continue;
+      n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+    }
+    const cx = n ? sx / n : (x0 + x1) / 2, cy = n ? sy / n : (y0 + y1) / 2;
+    const vxx = n ? sxx / n - cx * cx : 1, vyy = n ? syy / n - cy * cy : 1, vxy = n ? sxy / n - cx * cy : 0;
+    const ang = 0.5 * Math.atan2(2 * vxy, vxx - vyy);
+    const ux = Math.cos(ang), uy = Math.sin(ang);
+    const nx = -uy, ny = ux;
+    const line = (px, py, dx, dy) => [[px - dx * diag, py - dy * diag], [px + dx * diag, py + dy * diag]];
+    return split(doc, areaId, line(cx, cy, nx, ny))
+      || split(doc, areaId, line(a.x, a.y, nx, ny))
+      || split(doc, areaId, line(cx, cy, ux, uy));
   }
   // key places
   function addKey(doc, x, y) { const k = { id: MM.uid(), x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 }; doc.areas.keys.push(k); return k; }
@@ -747,8 +1202,10 @@
     if (!isArea(doc)) { delete doc.areas; return doc; }
     const A = (doc.areas = Object.assign(blankAreas(), doc.areas));
     A.params = Object.assign({}, PARAMS, A.params);
+    if (!Number.isFinite(A.params.minBorder) || A.params.minBorder < 0) A.params.minBorder = PARAMS.minBorder;
     for (const k of ['keys', 'corners', 'borders', 'list']) if (!Array.isArray(A[k])) A[k] = [];
     A.keys = A.keys.filter((k) => k && Number.isFinite(k.x) && Number.isFinite(k.y));
+    for (const k of A.keys) if (k.size && !KEY_SIZE[k.size]) delete k.size;
     if (MM.AreaTerrain) MM.AreaTerrain.normalize(A); // terrain by area (js/area-terrain.js)
     if (doc.style) doc.style.gridMode = 'none';
     return doc;
@@ -757,8 +1214,9 @@
   const stale = (doc) => !!(doc.areas && doc.areas.made && (doc.areas.made[0] !== doc.width || doc.areas.made[1] !== doc.height));
 
   MM.Areas = {
-    PARAMS, CELL_MM, isArea, blankAreas, spacingMM, ground, grow, layout, outline, rings, measure, check, number, generate, generateSteps,
-    cornerAt, areaAt, cornerById, areaById, neighbours, dragCorner, cornerDone, merge, addKey, keyAt, removeKey,
+    PARAMS, CELL_MM, KEY_SIZE, isArea, blankAreas, spacingMM, ground, grow, layout, outline, rings, measure, check, number, generate, generateSteps,
+    cornerAt, borderAt, areaAt, cornerById, borderById, areaById, borderLengthMM, neighbours, dragCorner, cornerDone,
+    bendBorder, borderDone, collapseBorder, merge, split, autoSplit, addKey, keyAt, removeKey,
     terrainMM, setTerrain, setup, normalize, stale,
   };
 })();

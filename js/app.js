@@ -50,7 +50,8 @@
   let hasMap = !!initial;
   const S = {
     tool: 'select', level: 2, terrain: 'forest', brush: 0,
-    snapRoad: true, snapRiver: false, snapWorks: false, worksSmooth: false,
+    snapWorks: false, worksSmooth: false,
+    shiftKey: false,    // Shift held: the Road and River tools snap (js/path-snap.js)
     sel: null,          // {type:'town'|'house'|'label'|'marker'|'road'|'river'|'work'|'fort'|'townLabel'|'field', obj, vi?}
     fortNew: { shape: 'bastion', sides: 4, ravelins: false },
     fieldNew: { tint: 'yellow', tintStrength: 1, texture: 'lines', angle: 30, thickness: 0.6, strength: 0.5 }, // settings for the next field
@@ -115,8 +116,8 @@
     select: 'Click to select; drag to move. Drag road/river points. Double-click a path to add a point. <b>Del</b> removes. Middle-drag or <b>Space</b>+drag pans, wheel zooms. A sea shore is edited in its own mode: <b>Edit shoreline</b> here or in the World tab\'s Shorelines card.',
     elev: 'Paint elevation level (keys <b>0–5</b>). Right-click paints level 0.',
     terrain: 'Paint terrain (keys <b>1–5</b>). Right-click clears terrain.',
-    road: 'Click to add points, double-click / <b>Enter</b> / right-click to finish, <b>Backspace</b> undo point, <b>Esc</b> cancel. Snaps to other roads &amp; villages (hold <b>Alt</b> to disable). Railroads create railroad bridges across water by default.',
-    river: 'Click to add points, double-click / <b>Enter</b> / right-click to finish. Pick a size (brook, stream, river, broad river, or any width) and whether it narrows at its source or at its end (a dead-end backwater). A river that runs into another river, a big river or a lake joins it without a seam. Bridges appear where roads cross.',
+    road: 'Click to add free points, double-click / <b>Enter</b> / right-click to finish, <b>Backspace</b> takes back the last click, <b>Esc</b> cancel. <b>Shift</b>-click snaps to the middle of a hex (on an area map, of an area) and routes the road there through the hexes or areas between, round water and rough ground; mix free and Shift-clicks in one road. Free points snap to other roads &amp; villages (hold <b>Alt</b> to disable); <b>Shift</b>-drag a point to snap it. Railroads create railroad bridges across water by default.',
+    river: 'Click to add free points, double-click / <b>Enter</b> / right-click to finish. <b>Shift</b>-click snaps to a hex corner (on an area map, to the border between two areas); from one Shift-click to the next the river follows the hex edges or the borders as drawn. Pick a size (brook, stream, river, broad river, or any width) and whether it narrows at its source or at its end (a dead-end backwater). A river that runs into another river, a big river or a lake joins it without a seam. Bridges appear where roads cross.',
     bigriver: 'For rivers too wide for a line (the Danube at Aspern). <b>Path</b> (the default): click along the middle of the river, set the width and press <b>Enter</b>; it becomes water that wide with corners on both banks to drag into shape, and the path stays as its main current for the flow streaks. <b>Outline</b>: click the corners of the water\'s outline round both banks and close it on the first corner (or double-click / <b>Enter</b>). Switch to <b>Island</b> and draw outlines inside it for islands; paint woods on them with the Terrain brush. Drag corners to move a bank, double-click an edge to add one, <b>Del</b> removes the selected corner. Flow streaks cover the whole big river.',
     crossing: 'Click a river to place a crossing, or click an automatic bridge to change its kind (bridge, ford or railroad bridge). Drag to move a placed crossing, or press <b>Del</b> to remove it.',
     works: 'Click to add points of an entrenchment, double-click / <b>Enter</b> / right-click to finish. Ditch ticks face the front: select the line and use <b>Flip side</b>. Roads cut a gap through it.',
@@ -191,6 +192,18 @@
   const hintFor = (t) => (doc && campaign() && t === 'road' ? 'Click a town, then along the way, and finish on another town · <b>Enter</b> finishes' : HINTS[t]);
   /* ---------- campaign maps: editing the network by hand (the rules are in js/campaign.js) ---------- */
   const C = MM.Campaign;
+  /* ---------- Shift snapping for the Road and River tools (js/path-snap.js) ---------- */
+  const PS = MM.PathSnap;
+  const shiftSnaps = (t) => !!PS.mode(doc, t);
+  // what a click at p adds to the line being drawn (remembered while the mouse moves over the same spot)
+  let planMemo = { key: null, res: null };
+  function planClick(d, p, shift, alt) {
+    const snap = shift && shiftSnaps(d.type), free = (q) => snapPoint(q, d.type, alt);
+    const to = snap && !PS.ready(doc, d.type) ? PS.target(doc, d.type, p) : null;
+    const key = JSON.stringify([docEditRev, d.type, d.pts.length, d.pts[d.pts.length - 1], d.at, snap, alt, to || p]);
+    if (planMemo.key !== key || planMemo.doc !== doc) planMemo = { key, doc, res: Object.assign(PS.plan(doc, d, p, snap, free), { to }) };
+    return planMemo.res;
+  }
   // the points' names where the map draws them, with their boxes (for picking and dragging them)
   function netNames() {
     const font = MM.Kinds.lookFor(doc).labelFont(doc.style), d = font === doc.style.labelFont ? doc : Object.assign({}, doc, { style: Object.assign({}, doc.style, { labelFont: font }) });
@@ -256,8 +269,9 @@
     if (S.drawing) finishPath();
     // picking a drawing tool swaps the panel from the selected object to that tool's options
     if (t !== 'select' && S.sel) { S.sel = null; buildSelection(); }
-    if (drag?.kind === 'spaceBox') drag = null;
+    if (drag?.kind === 'spaceBox' || drag?.kind === 'cutArea') drag = null;
     S.reserve = false;
+    S.cutArea = null;
     S.tool = t;
     syncLayoutTools();
     updateToolbar();
@@ -314,8 +328,9 @@
       m.append(b);
     }
     document.body.append(m);
-    const r = anchor.getBoundingClientRect();
-    m.style.top = r.bottom + 4 + 'px';
+    const ref = anchor.id === 'btnMenu' ? $('#brandbar') : anchor;
+    const r = ref.getBoundingClientRect();
+    m.style.top = r.bottom + (anchor.id === 'btnMenu' ? 6 : 4) + 'px';
     m.style.left = Math.min(r.left, innerWidth - m.offsetWidth - 8) + 'px';
     anchor.classList.add('open');
     openMenu.cur = { m, anchor };
@@ -458,9 +473,10 @@
   }
 
   /* ---------- rendering ---------- */
-  // Above draft quality an edit is answered by a quick pass at DRAFT_K, then refined at S.previewK once
-  // edits rest for REFINE_MS. A quality change or a new map renders straight at S.previewK.
-  const DRAFT_K = 0.5, REFINE_MS = 300;
+  // Above draft quality an edit is answered by a quick pass at DRAFT_K, and interactive edits pass fast: true
+  // so coupled cross-layer effects settle in a background pass at S.previewK once edits rest for RECONCILE_MS.
+  // A quality change or a new map renders straight at S.previewK with fast: false.
+  const DRAFT_K = 0.5, RECONCILE_MS = 280;
   let renderQueued = false, rendering = false, wantFull = false, refineTimer = null, refinePending = false;
   function cancelRefine() {
     clearTimeout(refineTimer);
@@ -473,11 +489,12 @@
     $('#busy').hidden = false;
     requestAnimationFrame(() => setTimeout(doRender, 0));
   }
-  function requestRender() { wantFull = false; queueRender(); }
+  function requestRender() { cancelRefine(); wantFull = false; queueRender(); }
   function requestFullRender() { cancelRefine(); wantFull = true; queueRender(); }
   function doRender() {
     renderQueued = false;
     if (!home.hidden) {
+      cancelRefine();
       if (homeTarget && homeTarget.needsRender) paintHome();
       $('#busy').hidden = true;
       return;
@@ -490,30 +507,36 @@
     }
     rendering = true;
     // hex edits only redraw the terrain around the touched hexes (each quality keeps its own terrain cache)
-    const draft = !wantFull && S.previewK > DRAFT_K;
+    const fast = !wantFull;
+    const draft = fast && S.previewK > DRAFT_K;
     wantFull = false;
     clearTimeout(refineTimer);
     refineTimer = null;
     const k = draft ? DRAFT_K : S.previewK, rev = docEditRev, fonts = fontsReady;
+    let needsReconcile = false;
     try {
-      S.rendered = MM.renderMap(doc, k);
+      S.rendered = MM.renderMap(doc, k, { fast });
       renderRev++;
       renderedEditRev = rev;
       renderedFontsReady = fonts;
-      const st = S.rendered.stats;
+      const st = S.rendered.stats || {};
+      needsReconcile = !!(st.stale || draft);
       $('#renderInfo').textContent = '';
+      const modeTag = st.mode === 'partial' ? ' (patch)' : st.mode === 'fast' ? ' (fast)' : '';
       $('#previewQ').title = `Preview quality (export is always full quality)
-Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFixed(0)}ms${st.mode === 'partial' ? ' (patch)' : ''} · total ${st.total.toFixed(0)}ms`;
+Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 0).toFixed(0)}ms${modeTag} · total ${(st.total || 0).toFixed(0)}ms`;
     } catch (e) {
       console.error(e);
       $('#renderInfo').textContent = 'Render error: ' + e.message;
     }
     rendering = false;
-    refinePending = draft;
-    if (draft) refineTimer = setTimeout(() => { refineTimer = null; wantFull = true; queueRender(); }, REFINE_MS);
+    refinePending = needsReconcile;
+    if (needsReconcile) {
+      refineTimer = setTimeout(() => { refineTimer = null; wantFull = true; queueRender(); }, RECONCILE_MS);
+    }
     $('#busy').hidden = !renderQueued;
     drawView();
-    syncDraftPreview();
+    if (!needsReconcile) syncDraftPreview();
   }
 
   const compact = matchMedia('(max-width: 900px)');
@@ -964,8 +987,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       }
     }
     if (S.drawing) {
-      const pts = S.hover ? [...S.drawing.pts, snapPoint(S.hover, S.drawing.type, S.altKey)] : S.drawing.pts;
-      const col = { road: '#fff3c9', river: '#9fd3ff', works: '#f0c48c', field: '#ffe9a8', bigriver: S.bigNew.mode === 'island' ? '#ffc48c' : '#9fd3ff' }[S.drawing.type];
+      const road = S.drawing.type === 'road' || S.drawing.type === 'river';
+      // a road or river shows what the click would add: with Shift, the routed section and where it snaps
+      const plan = road && S.hover ? planClick(S.drawing, S.hover, S.shiftKey, S.altKey) : null;
+      const pts = plan ? [...S.drawing.pts, ...plan.pts] : S.hover ? [...S.drawing.pts, snapPoint(S.hover, S.drawing.type, S.altKey)] : S.drawing.pts;
+      if (plan && plan.to) drawSnapTarget(ctx, px, plan.to);
+      const col ={ road: '#fff3c9', river: '#9fd3ff', works: '#f0c48c', field: '#ffe9a8', bigriver: S.bigNew.mode === 'island' ? '#ffc48c' : '#9fd3ff' }[S.drawing.type];
       if (S.drawing.type === 'bigriver' && S.bigNew.mode === 'path' && pts.length >= 2) {
         // preview of the water the path will make
         ctx.save();
@@ -984,6 +1011,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
         ctx.setLineDash([]); ctx.globalAlpha = 1;
         ctx.beginPath(); ctx.arc(f[0], f[1], 7 * px, 0, Math.PI * 2); guideStroke(ctx, px);
       }
+    }
+    // Shift held over the map with the Road or River tool, before the first click: where it would snap
+    if (!S.drawing && S.shiftKey && S.hover && (S.tool === 'road' || S.tool === 'river') && shiftSnaps(S.tool) && !PS.ready(doc, S.tool)) {
+      const to = PS.target(doc, S.tool, S.hover);
+      if (to) drawSnapTarget(ctx, px, to);
     }
     // a campaign town or its name being dragged: the dot, its roads and its name where they are going
     if (S.live && (S.live.kind === 'point' || S.live.kind === 'pointLabel')) {
@@ -1086,6 +1118,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
 
   /* An area map's guides on the view (never rendered or exported): the area picked with its clear space, the one a
      Merge button points at, the corners while selecting, the borders of a corner being dragged, and the key places. */
+  // where a Shift-click snaps (js/path-snap.js): the hex or area it goes to, or the corner / border point
+  function drawSnapTarget(ctx, px, to) {
+    ctx.save();
+    ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 1.5 * px; ctx.setLineDash([4 * px, 3 * px]);
+    const ring = (P) => { ctx.beginPath(); P.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); guideStroke(ctx, px, 0.35); };
+    if (to.k === 'hex') { const [cx, cy] = MM.Hex.center(to.q, to.r, doc); ring(MM.Hex.corners(cx, cy, doc.hexSize, doc.orient)); }
+    if (to.k === 'area') for (const R of MM.Areas.rings(doc.areas, to.id)) ring(R);
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(to.x, to.y, 6 * px, 0, Math.PI * 2); guideStroke(ctx, px);
+    ctx.restore();
+  }
   function drawAreaGuides(ctx, px) {
     const Ar = MM.Areas, A = doc.areas;
     const outline = (id) => { for (const R of Ar.rings(A, id)) { ctx.beginPath(); R.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); guideStroke(ctx, px); } };
@@ -1096,11 +1139,35 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       const c = S.areaClear;
       if (c && c.id === S.sel.obj.id) { ctx.strokeStyle = c.small ? '#e05a4a' : '#7fd17f'; ctx.setLineDash([3 * px, 3 * px]); ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); guideStroke(ctx, px, 0.4); }
     }
+    if (S.sel && S.sel.type === 'aborder') {
+      const b = S.sel.obj;
+      if (b && b.pts && b.pts.length >= 2) {
+        ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 3 * px; ctx.setLineDash([]); ctx.lineCap = ctx.lineJoin = 'round';
+        ctx.beginPath(); b.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+        guideStroke(ctx, px, 0.5);
+      }
+    }
+    if (S.cutArea) {
+      ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 2 * px; ctx.setLineDash([5 * px, 3 * px]);
+      outline(S.cutArea.id);
+    }
     if (S.hoverArea) { ctx.strokeStyle = '#8fd0ff'; ctx.setLineDash([5 * px, 3 * px]); outline(S.hoverArea.id); }
     ctx.setLineDash([]);
-    if (S.live && S.live.kind === 'acorner') {
+    if (S.live && (S.live.kind === 'acorner' || S.live.kind === 'aborder')) {
       ctx.strokeStyle = doc.style.gridColor; ctx.lineWidth = 1.5 * px; ctx.lineCap = ctx.lineJoin = 'round';
-      for (const b of A.borders) if (b.a === S.live.obj.id || b.b === S.live.obj.id) { ctx.beginPath(); b.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke(); }
+      const list = S.live.kind === 'aborder' ? [S.live.obj] : A.borders.filter((b) => b.a === S.live.obj.id || b.b === S.live.obj.id);
+      for (const b of list) { ctx.beginPath(); b.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke(); }
+    }
+    if (drag && drag.kind === 'cutArea' && drag.pts.length) {
+      ctx.strokeStyle = '#e05a4a'; ctx.lineWidth = 2 * px; ctx.setLineDash([5 * px, 4 * px]); ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.beginPath(); drag.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+      guideStroke(ctx, px, 0.45);
+      ctx.setLineDash([]);
+      for (const p of [drag.pts[0], drag.pts[drag.pts.length - 1]]) {
+        ctx.beginPath(); ctx.arc(p[0], p[1], 3.5 * px, 0, Math.PI * 2);
+        ctx.fillStyle = '#e05a4a'; ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2 * px; ctx.stroke();
+      }
     }
     if (S.tool === 'select' && !graphView()) {
       for (const c of A.corners) {
@@ -1223,8 +1290,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const b of [...bigs.filter((b) => b.island), ...bigs.filter((b) => !b.island)]) if (inPolygon(b.pts, mx, my)) return { type: 'bigriver', obj: b };
     for (const f of [...doc.parcels].reverse()) if (inPolygon(f.pts, mx, my)) return { type: 'field', obj: f };
     if (campaign()) { const p = MM.NetworkPanel.placeAt(doc, mx, my, tol); if (p) return { type: 'place', obj: p }; }
-    // an area map's area, under everything else
-    if (areaMap()) { const a = MM.Areas.areaAt(doc, mx, my); if (a && !a.water) return { type: 'area', obj: a }; }
+    // an area map's border or area, under everything else (priority: corner / key place > border > area)
+    if (areaMap()) {
+      if (S.tool === 'select') { const bh = MM.Areas.borderAt(doc, mx, my, Math.min(tol, 8 / S.view.z)); if (bh) return { type: 'aborder', obj: bh.border }; }
+      const a = MM.Areas.areaAt(doc, mx, my); if (a && !a.water) return { type: 'area', obj: a };
+    }
     return null;
   }
 
@@ -1272,18 +1342,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     for (const r of [...doc.roads, ...doc.rivers]) for (const q of r.pts) if (q) consider(q[0], q[1], Math.hypot(q[0] - p[0], q[1] - p[1]));
     if (S.drawing) for (const q of S.drawing.pts) consider(q[0], q[1], Math.hypot(q[0] - p[0], q[1] - p[1]));
     if (type === 'road') for (const t of doc.towns) consider(t.x, t.y, Math.hypot(t.x - p[0], t.y - p[1]) * 0.7);
-    if (best) return [best.x, best.y];
-    if (!MM.Kinds.hiddenGrid(doc) && ((type === 'road' && S.snapRoad) || (type === 'river' && S.snapRiver))) {
-      const [q, r] = MM.Hex.fromPixel(p[0], p[1], doc);
-      const [cx, cy] = MM.Hex.center(q, r, doc);
-      if (type === 'road') return [cx, cy];
-      // rivers snap to hex vertices
-      const c = MM.Hex.corners(cx, cy, doc.hexSize, doc.orient);
-      let bv = c[0];
-      for (const v of c) if (Math.hypot(v[0] - p[0], v[1] - p[1]) < Math.hypot(bv[0] - p[0], bv[1] - p[1])) bv = v;
-      return [bv[0], bv[1]];
-    }
-    return [p[0], p[1]];
+    // the hex grid and the areas are Shift's (js/path-snap.js): a plain click stays where it is put
+    return best ? [best.x, best.y] : [p[0], p[1]];
   }
 
   /* ---------- painting ---------- */
@@ -1423,6 +1483,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       drag = { kind: 'spaceBox', x0: mx, y0: my, x1: mx, y1: my };
       return;
     }
+    if (S.cutArea && e.button === 0) {
+      drag = { kind: 'cutArea', id: S.cutArea.id, pts: [[mx, my]] };
+      drawView();
+      return;
+    }
     if (t === 'exclude') {
       if (e.button !== 0 && e.button !== 2) return;
       const on = (S.exclude.mode === 'exclude') !== (e.button === 2);
@@ -1444,7 +1509,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if (e.button === 2) { finishPath(); return; }
       if (e.button !== 0) return;
       if (e.detail >= 2) { finishPath(); return; }
-      if (!S.drawing) S.drawing = { type: t, pts: [] };
+      if (!S.drawing) S.drawing = t === 'road' || t === 'river' ? PS.start(t) : { type: t, pts: [] };
+      if (t === 'road' || t === 'river') {
+        // a plain click places a free point; Shift snaps it and routes the line from the click before
+        const o = PS.commit(S.drawing, planClick(S.drawing, [mx, my], e.shiftKey, e.altKey));
+        if (o.why) flash(o.why);
+        if (!S.drawing.pts.length) S.drawing = null;
+        drawView();
+        return;
+      }
       const sp = snapPoint([mx, my], t, e.altKey), first = S.drawing.pts[0];
       // a field closes when you click its first corner again
       if (closesOnFirst(t) && S.drawing.pts.length >= 3 && sp[0] === first[0] && sp[1] === first[1]) { finishPath(); return; }
@@ -1627,6 +1700,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       else if (hit.type === 'pointLabel') { const l = netNames().find((q) => q.n === o); drag = { kind: 'pointLabel', ox: mx - (l ? l.x : o.x), oy: my - (l ? l.y : o.y), hit }; }
       else if (hit.type === 'place') drag = null;
       else if (hit.type === 'acorner') drag = { kind: 'acorner', move: MM.Areas.dragCorner(doc, o.id), ox: mx - o.x, oy: my - o.y, hit };
+      else if (hit.type === 'aborder') {
+        const bh = MM.Areas.borderAt(doc, mx, my, Infinity);
+        drag = { kind: 'aborder', id: o.id, from: { pts: o.pts.map((p) => p.slice()), t0: bh ? bh.t : 0.5, ox: bh ? bh.x : mx, oy: bh ? bh.y : my }, hit };
+      }
       else if (hit.type === 'area') drag = null;
       else if (hit.vi !== undefined) drag = { kind: 'vertex', hit };
       else if (o.net) drag = null; // a network road moves with its towns, not on its own
@@ -1645,6 +1722,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const r = canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
     const [mx, my] = toMap(sx, sy);
     S.altKey = e.altKey;
+    S.shiftKey = e.shiftKey;
     const inside = sx >= 0 && sy >= 0 && sx <= r.width && sy <= r.height;
     S.hover = inside ? [mx, my] : null;
     if (!drag) { if (inside) drawView(); return; }
@@ -1705,7 +1783,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       obj.pts[vi] = null; // don't snap to itself
       const others = obj.pts;
       // a network road's middle points go where they are put; its ends snap to towns
-      const p = snapPoint([mx, my], type, e.altKey || (obj.net && vi > 0 && vi < obj.pts.length - 1));
+      // Shift snaps a road or river point to the hex or area grid, as Shift-clicks do while drawing
+      const grid = e.shiftKey && !obj.net && shiftSnaps(type) ? PS.snapOne(doc, type, [mx, my]) : null;
+      const p = grid || snapPoint([mx, my], type, e.altKey || (obj.net && vi > 0 && vi < obj.pts.length - 1));
       others[vi] = p || save;
       liveChanged(obj);
     } else if (drag.kind === 'coastVertex') {
@@ -1722,6 +1802,13 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     } else if (drag.kind === 'acorner') {
       drag.move(mx - drag.ox, my - drag.oy);
       liveChanged(drag.hit.obj, 'acorner');
+    } else if (drag.kind === 'aborder') {
+      MM.Areas.bendBorder(doc, drag.id, mx, my, drag.from);
+      liveChanged(drag.hit.obj, 'aborder');
+    } else if (drag.kind === 'cutArea') {
+      const last = drag.pts[drag.pts.length - 1];
+      if (Math.hypot(mx - last[0], my - last[1]) * S.view.z >= 3) drag.pts.push([mx, my]);
+      drawView();
     } else if (drag.kind === 'traceMove') {
       const tr = doc.trace;
       tr.x += mx - drag.lx; tr.y += my - drag.ly;
@@ -1794,11 +1881,32 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       drawView();
     }
     if (kind === 'traceMove' || kind === 'traceCorner') buildTraceForm();
-    if (kind === 'acorner') { MM.Areas.cornerDone(doc, dr.hit.obj.id); buildSelection(); buildMapForm(); }
+    if (kind === 'cutArea') {
+      const L = MM.cumLen(dr.pts).at(-1) || 0;
+      if (L * S.view.z < 5) {
+        const hit = MM.Areas.areaAt(doc, dr.pts[0][0], dr.pts[0][1]);
+        if (!hit || hit.id !== dr.id) { S.cutArea = null; buildSelection(); }
+        drawView(); return;
+      }
+      snapshot();
+      const created = MM.Areas.split(doc, dr.id, dr.pts);
+      if (created) {
+        S.cutArea = null;
+        areaStatsMemo = null;
+        buildSelection(); buildMapForm(); changed();
+      } else {
+        dropSnapshotIfUnchanged();
+        flash('Draw a line that enters and exits the area to split it.');
+        drawView();
+      }
+      return;
+    }
+    if (kind === 'acorner') { MM.Areas.cornerDone(doc, dr.hit.obj.id); areaStatsMemo = null; buildSelection(); buildMapForm(); }
+    if (kind === 'aborder') { MM.Areas.borderDone(doc, dr.id); areaStatsMemo = null; buildSelection(); buildMapForm(); }
   }
   window.addEventListener('mouseup', endDrag);
   // switching windows mid-stroke can swallow the mouse up: finish the stroke so its render isn't left waiting
-  window.addEventListener('blur', () => { spaceDown = false; S.altKey = false; endDrag(); });
+  window.addEventListener('blur', () => { spaceDown = false; S.altKey = false; S.shiftKey = false; endDrag(); });
 
   function traceMouseDown(e, mx, my, sx, sy) {
     const t = doc.trace;
@@ -2067,9 +2175,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     const tag = (e.target.tagName || '').toLowerCase();
     if (!home.hidden || document.querySelector('dialog[open]')) return;
     const k = e.key;
+    if (k === 'Shift') { S.shiftKey = true; if (S.tool === 'road' || S.tool === 'river') drawView(); }
     if (k === 'Escape' && S.reserve) {
       if (drag?.kind === 'spaceBox') drag = null;
       S.reserve = false; buildMapForm(); drawView(); return;
+    }
+    if (k === 'Escape' && S.cutArea) {
+      if (drag?.kind === 'cutArea') drag = null;
+      S.cutArea = null; buildSelection(); drawView(); return;
     }
     if (k === 'Escape' && $(':popover-open')) return;
     if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 's') {
@@ -2105,7 +2218,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (S.drawing) {
       if (k === 'Enter') { finishPath(); return; }
       if (k === 'Escape') { S.drawing = null; drawView(); return; }
-      if (k === 'Backspace') { S.drawing.pts.pop(); if (!S.drawing.pts.length) S.drawing = null; drawView(); return; }
+      // a road or river takes back the whole of its last click, a routed section too
+      if (k === 'Backspace') { if (!PS.back(S.drawing)) S.drawing = null; drawView(); return; }
     }
     if (k === 'Delete' || k === 'Backspace') { deleteSelection(); return; }
     if(k==='Escape' && S.tool==='marker') { drag=null; setTool('select'); return; }
@@ -2123,7 +2237,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if (S.tool === 'terrain' && n >= 1 && n <= 5) { S.terrain = ['clear', 'forest', 'field', 'water', 'marsh'][n - 1]; buildToolOptions(); }
     }
   });
-  window.addEventListener('keyup', (e) => { if (e.key === ' ') spaceDown = false; });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === ' ') spaceDown = false;
+    if (e.key === 'Shift') { S.shiftKey = false; if (S.tool === 'road' || S.tool === 'river') drawView(); }
+  });
 
   function deleteSelection() {
     const s = S.sel;
@@ -2162,7 +2279,18 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       return;
     }
     if (s.type === 'key') { snapshot(); MM.Areas.removeKey(doc, s.obj.id); S.sel = null; buildSelection(); buildMapForm(); saveSoon(); drawView(); return; }
-    if (s.type === 'area' || s.type === 'acorner') return flash('Areas change by dragging their corners or merging them (Edit tab), or are made again on the Map tab.');
+    if (s.type === 'aborder') {
+      const l = s.obj.l !== null ? MM.Areas.areaById(doc.areas, s.obj.l) : null;
+      const r = s.obj.r !== null ? MM.Areas.areaById(doc.areas, s.obj.r) : null;
+      if (l && r && !l.water && !r.water) {
+        snapshot();
+        const keep = l.n <= r.n ? l : r, gone = keep === l ? r : l;
+        if (MM.Areas.merge(doc, keep.id, gone.id)) { areaStatsMemo = null; S.sel = { type: 'area', obj: keep }; buildSelection(); buildMapForm(); changed(); }
+        else dropSnapshotIfUnchanged();
+      }
+      return;
+    }
+    if (s.type === 'area' || s.type === 'acorner') return flash('Areas change by dragging their corners or borders, splitting, or merging them (Edit tab), or are made again on the Map tab.');
     snapshot();
     if (isPoly(s.type) && s.vi !== undefined && s.obj.pts.length > 3) {
       s.obj.pts.splice(s.vi, 1);
@@ -2304,6 +2432,16 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       return MM.operationalPalette(doc.style);
   }
   const SETTLEMENT_TIERS_UI = [['village', 'Village'], ['town', 'Town'], ['city', 'City']];
+  // the Road and River tools' note on Shift snapping, for this kind of map (and whether its areas are made yet)
+  function snapHelp(box, t) {
+    if (!shiftSnaps(t)) return;
+    const area = areaMap(), road = t === 'road';
+    const what = road ? (area ? 'the middle of an area; the road is routed through the areas between' : 'the middle of a hex; the road is routed through the hexes between, round water and rough ground')
+      : (area ? 'the border between two areas; from one Shift-click to the next the river follows the borders as drawn' : 'a hex corner; from one Shift-click to the next the river follows the hex edges');
+    let html = `Click places a free point. <kbd>Shift</kbd>-click snaps to ${what}. Mix both in one line; <kbd>Backspace</kbd> takes back a whole routed section.`;
+    if (area && PS.ready(doc, t)) html += ' <b>Make areas</b> in the Map tab first: until then Shift-clicks are free too.';
+    box.append(el('p', { className: 'help', innerHTML: html }));
+  }
   function roadOptions() {
     return MM.ROAD_CLASSES.map(([id, name]) => [id, name]);
   }
@@ -2483,7 +2621,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       brushRow();
     } else if (S.tool === 'road') {
       box.append(row('Class', MM.ui.chips(S.roadCls || 'road', roadOptions(), { onPick: (id) => { S.roadCls = id; buildToolOptions(); } }), { stack: true }));
-      box.append(row('Snap to hex centres', MM.ui.toggle(S.snapRoad, (on) => (S.snapRoad = on))));
+      snapHelp(box, 'road');
     } else if (S.tool === 'fort') {
       box.append(row('Shape', control(S.fortNew, 'shape', { type: 'select', options: [['bastion', 'Bastioned'], ['star', 'Star redoubt']] })));
       box.append(row('Sides', control(S.fortNew, 'sides', { type: 'range', ui: 'stepper', min: 3, max: 8, step: 1 })));
@@ -2494,8 +2632,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     } else if (S.tool === 'field') {
       fieldControls(box, S.fieldNew, null);
     } else if (S.tool === 'river') {
-      box.append(row('Snap to hex corners', MM.ui.toggle(S.snapRiver, (on) => (S.snapRiver = on))));
       riverControls(box, S.riverNew, null);
+      snapHelp(box, 'river');
     } else if (S.tool === 'bigriver') {
       box.append(row('Draw', MM.ui.segments(S.bigNew.mode, [['path', 'Path'], ['outline', 'Outline'], ['island', 'Island']], { onPick: (v) => { S.bigNew.mode = v; S.drawing = null; buildToolOptions(); drawView(); } })));
       if (S.bigNew.mode === 'path') box.append(row('Width (hexes)', control(S.bigNew, 'width', { type: 'range', min: 0.8, max: 5, step: 0.1 }, drawView)));
@@ -2643,6 +2781,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(el('h3', { textContent: 'Key place' }));
       const name = control(o, 'name', { type: 'text' }, () => saveSoon());
       box.append(row('Name', name));
+      box.append(row('Size', MM.ui.segments(o.size || 'auto', [
+        ['auto', 'Auto'],
+        ['small', 'Small'],
+        ['medium', 'Med'],
+        ['large', 'Large'],
+      ], { onPick: (v) => {
+        snapshot();
+        if (v === 'auto') delete o.size; else o.size = v;
+        dropSnapshotIfUnchanged();
+        saveSoon();
+      } }), { stack: true, title: 'Optional target size for this key place\'s area the next time areas are made' }));
       box.append(el('p', { className: 'help', textContent: 'This spot gets an area of its own, roughly centred on it, the next time the areas are made (Map tab). The name is only for you; it is not printed.' }));
       const br = el('div', { className: 'btnrow' });
       br.append(el('button', { textContent: 'Delete', className: 'danger' }, { click: deleteSelection }));
@@ -2653,6 +2802,30 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     if (s.type === 'acorner') {
       box.append(el('h3', { textContent: 'Corner' }));
       box.append(el('p', { className: 'help', textContent: 'Drag it: the borders that meet here bend with it. A corner on the sheet edge slides along the edge.' }));
+      return;
+    }
+    if (s.type === 'aborder') {
+      const l = o.l !== null ? Ar.areaById(A, o.l) : null, r = o.r !== null ? Ar.areaById(A, o.r) : null;
+      const nameOf = (a) => (!a ? 'Edge' : a.water ? 'Water' : `Area ${a.n}`);
+      box.append(el('h3', { textContent: 'Border' }));
+      box.append(row('Length', el('span', { textContent: `${Ar.borderLengthMM(o).toFixed(1)} mm` })));
+      box.append(row('Between', el('span', { textContent: `${nameOf(l)} & ${nameOf(r)}` })));
+      box.append(el('p', { className: 'help', textContent: 'Drag the border to bend it smoothly between its corners.' }));
+      if (l && r && !l.water && !r.water) {
+        box.append(MM.ui.buttons(
+          MM.ui.button('Collapse', () => {
+            snapshot();
+            if (!Ar.collapseBorder(doc, o.id)) { dropSnapshotIfUnchanged(); flash('This border cannot be collapsed safely.'); return; }
+            areaStatsMemo = null; S.sel = null; buildSelection(); buildMapForm(); changed();
+          }, { title: 'Turn this border into a 4-way corner to break the connection between the two areas' }),
+          MM.ui.button('Remove', () => {
+            snapshot();
+            const keep = l.n <= r.n ? l : r, gone = keep === l ? r : l;
+            if (!Ar.merge(doc, keep.id, gone.id)) { dropSnapshotIfUnchanged(); return; }
+            areaStatsMemo = null; S.sel = { type: 'area', obj: keep }; buildSelection(); buildMapForm(); changed();
+          }, { tone: 'danger', title: 'Merge the two areas across this border' }),
+        ));
+      }
       return;
     }
     if (s.group) {
@@ -2669,12 +2842,28 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     box.lastChild.title = 'The largest circle that fits inside the area: the room for counters';
     box.append(row('Across', el('span', { textContent: `${m.across.toFixed(0)} mm` + (wide ? ` · over ${p.max} mm` : ''), style: wide ? 'color:#b9770e' : '' })));
     const nb = Ar.neighbours(A, o.id).filter((a) => !a.water).sort((a, b) => a.n - b.n);
+    box.append(row('Neighbours', el('span', { textContent: String(nb.length) }), { title: 'Land areas sharing a border with this area' }));
+    const cutting = S.cutArea && S.cutArea.id === o.id;
+    box.append(row('Split', MM.ui.buttons(
+      MM.ui.button(cutting ? 'Cancel cut' : 'Draw cut', () => {
+        S.cutArea = cutting ? null : { id: o.id };
+        buildSelection();
+        drawView();
+      }, { pressed: cutting, title: 'Drag a line across this area to split it in two. Escape cancels.' }),
+      MM.ui.button('Halve', () => {
+        snapshot();
+        const created = Ar.autoSplit(doc, o.id);
+        if (!created) { dropSnapshotIfUnchanged(); flash('Could not halve this area cleanly.'); return; }
+        S.cutArea = null; areaStatsMemo = null; buildSelection(); buildMapForm(); changed();
+      }, { title: 'Split this area across its middle, perpendicular to its long axis' }),
+    )));
+    if (cutting) box.append(MM.ui.hint('Drag a line across the area to split it. Press <b>Esc</b> or click outside to cancel.'));
     if (nb.length) {
       const chips = el('div', { className: 'chips' });
       for (const a of nb) chips.append(el('button', { textContent: String(a.n), title: `Merge area ${a.n} into area ${o.n}` }, {
         mouseenter: () => { S.hoverArea = a; drawView(); },
         mouseleave: () => { S.hoverArea = null; drawView(); },
-        click: () => { snapshot(); Ar.merge(doc, o.id, a.id); S.hoverArea = null; S.sel = { type: 'area', obj: o }; buildSelection(); buildMapForm(); changed(); },
+        click: () => { snapshot(); Ar.merge(doc, o.id, a.id); areaStatsMemo = null; S.hoverArea = null; S.sel = { type: 'area', obj: o }; buildSelection(); buildMapForm(); changed(); },
       }));
       box.append(row('Merge with', chips, { stack: true, title: 'The neighbour becomes part of this area, which keeps its number' }));
     }
@@ -2812,13 +3001,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     updateEditEmpty();
     // the Shorelines card's Edit / Done button follows the mode
     if (coastEditing() !== !!buildSelection.coast) { buildSelection.coast = coastEditing(); MM.GeoPanel.build(); }
+    if (S.cutArea && (!s || s.type !== 'area' || s.group || s.obj.id !== S.cutArea.id)) S.cutArea = null;
     if (!s) { buildSelection.last = null; return; }
     if (s.obj !== buildSelection.last) { buildSelection.last = s.obj; setTab('edit'); }
     const o = s.obj, upd = () => changed();
     let focusEl = null;
     if (s.type === 'gnode' || s.type === 'gedge' || s.type === 'gplace') { graphPanel(box, s); return; }
     if (s.type === 'coast') { coastPanel(box, s); return; }
-    if (s.type === 'key' || s.type === 'area' || s.type === 'acorner') { areaPanel(box, s, focusName); return; }
+    if (s.type === 'key' || s.type === 'area' || s.type === 'acorner' || s.type === 'aborder') { areaPanel(box, s, focusName); return; }
     if (campaign() && (s.type === 'point' || s.type === 'pointLabel' || s.type === 'place' || (s.type === 'road' && o.net))) {
       if (s.type === 'road') netRoadPanel(box, o);
       else if (s.type === 'place') placePanel(box, o);
@@ -2923,9 +3113,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       if (!o.cls) o.cls = 'road';
       box.append(row('Class', control(o, 'cls', { type: 'select', options: roadOptions() }, () => { o.w = MM.ROAD_CLASSES.find((c) => c[0] === o.cls)[2]; S.roadCls = o.cls; upd(); buildSelection(); })));
       box.append(row('Width', control(o, 'w', { type: 'range', min: 0.3, max: 2.5, step: 0.05 }, upd)));
-      // same setting as the road tool: dragged points snap to hex centres (Alt still places freely)
-      box.append(row('Snap to hex centres', MM.ui.toggle(S.snapRoad, (on) => (S.snapRoad = on))));
-      box.append(el('p', { className: 'help', innerHTML: `${o.pts.length} points · double-click adds one · <kbd>Del</kbd> removes one` }));
+      box.append(el('p', { className: 'help', innerHTML: `${o.pts.length} points · double-click adds one · <kbd>Del</kbd> removes one${shiftSnaps('road') && !o.net ? ` · <kbd>Shift</kbd>-drag snaps a point to ${areaMap() ? 'an area' : 'a hex'}` : ''}` }));
       box.append(el('div', { className: 'btnrow' }));
       box.lastChild.append(el('button', { textContent: isRail ? 'Delete railroad' : 'Delete road', className: 'danger' }, { click: () => { S.sel = { type: 'road', obj: o }; deleteSelection(); } }));
     } else if (s.type === 'fort') {
@@ -2964,9 +3152,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
       box.append(el('h3', { textContent: 'River' }));
       MM.migrateRiver(o, doc.style);
       riverControls(box, o, () => { upd(); Object.assign(S.riverNew, { size: o.size / riverUnit(), canal: !!o.canal, taperStart: o.taperStart, taperEnd: o.taperEnd }); }, riverUnit());
-      // same setting as the river tool: dragged points snap to hex corners (Alt still places freely)
-      box.append(row('Snap to hex corners', MM.ui.toggle(S.snapRiver, (on) => (S.snapRiver = on))));
-      box.append(el('p', { className: 'help', innerHTML: `${o.pts.length} points · double-click adds one` }));
+      box.append(el('p', { className: 'help', innerHTML: `${o.pts.length} points · double-click adds one${shiftSnaps('river') ? ` · <kbd>Shift</kbd>-drag snaps a point to ${areaMap() ? 'a border' : 'a hex corner'}` : ''}` }));
       box.append(el('div', { className: 'btnrow' }));
       box.lastChild.append(
         el('button', { textContent: 'Reverse direction' }, { click: () => { snapshot(); o.pts.reverse(); [o.taperStart, o.taperEnd] = [o.taperEnd, o.taperStart]; buildSelection(); upd(); } }),
@@ -3171,6 +3357,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     num('max', 'Largest', 20, 400, 'The most an area may measure across. Where woods, hills or rivers squeeze the ground an area can come out wider: those are listed below.');
     box.append(row('Follow features', control(p, 'follow', { type: 'range', min: 0, max: 1.5, step: 0.05 }, () => { saveSoon(); })));
     box.lastChild.title = 'How strongly borders keep to the edges of woods, fields, marsh and hills. Rivers and lakes are always borders.';
+    num('minBorder', 'Min border', 0, 50, 'Borders shorter than this collapse into 4-way corners when areas are made. Set to 0 to turn off.');
     const d = Ar.spacingMM(p), est = Math.round((doc.width / MM.PXMM) * (doc.height / MM.PXMM) / (0.87 * d * d));
     box.append(el('p', { className: 'help', textContent: `About ${est} areas on this sheet. ${A.keys.length ? A.keys.length + ' key place' + (A.keys.length > 1 ? 's' : '') + ' get areas of their own.' : 'Mark places that must have an area of their own with the Key place tool (K).'}` + (p.max < p.min * 1.6 ? ' Largest is close to Smallest, so many areas will come out wider than Largest.' : '') }));
     box.append(MM.ui.buttons(MM.ui.button(A.list.length ? 'Make areas again' : 'Make areas', makeAreas, { tone: 'primary' })));
@@ -3759,14 +3946,6 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     history.snapshot(previous); updateHistory();
     enterEditor();
   }
-  async function recoverPrevious() {
-    try {
-      const previous = drafts.previous();
-      if (!previous) { alert('No previous draft yet.'); return; }
-      if (await confirmReplacement('Recovering the previous draft')) openText(previous);
-    } catch (e) { alert('Could not recover draft: ' + e.message); }
-  }
-
   async function randomMap() {
     if (!await confirmReplacement('Generating a random map')) return;
     snapshot();
@@ -3971,24 +4150,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${st.terrain.toFi
     openExample(ex.name, () => selected);
   };
 
-  // Project menu and editor controls
+  // Home icon, project menu and editor controls
+  $('#btnHome').onclick = showHome;
   menuButton($('#btnMenu'), [
     ['Home', showHome],
     ['New map…', newMapDialog],
-    ['Extend map…', extendMapDialog],
     ['Random map', randomMap],
-    ['Staff map example', () => openExample('Staff map', MM.staffExample)],
-    ['Operational map example', () => openExample('Operational map', MM.operationalExample)],
     '-',
     ['Open…', openMap],
-    ['Recover previous draft', recoverPrevious],
     ['Save project (.json)', saveJSON, 'Ctrl+S'],
-    '-',
-    ['Undo', undo, 'Ctrl+Z'],
-    ['Redo', redo, 'Ctrl+Y'],
-    '-',
-    ['Calibrate print size…', calibrateScreen],
-    ['Keyboard shortcuts', () => toggleHelp(true), '?'],
   ]);
   $('#btnFit').onclick = fitView;
   $('#zoomIn').onclick = () => zoomCenter(1.25);

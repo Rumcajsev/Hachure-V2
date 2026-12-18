@@ -1,0 +1,48 @@
+hook ok · imperial-engrave.js 111157 bytes
+isolated D before 1x 238ms · hash a643f308 · repeatable
+isolated D after 1x 207ms · hash 4f51bcb1 · repeatable
+isolated E before 1x 260ms · hash f6037eae · repeatable
+isolated E after 1x 266ms · hash 3181d0ac · repeatable
+isolated F before 1x 273ms · hash cf175de7 · repeatable
+isolated F after 1x 197ms · hash 6a38a61b · repeatable
+seven D before 1x 336ms · hash 551e9346 · repeatable
+seven D after 1x 396ms · hash b411c8aa · repeatable
+seven E before 1x 377ms · hash 857ce2e9 · repeatable
+seven E after 1x 381ms · hash 6ea5af86 · repeatable
+seven F before 1x 446ms · hash 951b65c0 · repeatable
+seven F after 1x 314ms · hash f3427d83 · repeatable
+narrow D before 1x 419ms · hash 634f2d29 · repeatable
+narrow D after 1x 421ms · hash db22bc5a · repeatable
+narrow E before 1x 383ms · hash b8aa95d5 · repeatable
+narrow E after 1x 320ms · hash 61e67420 · repeatable
+narrow F before 1x 575ms · hash f992fa3c · repeatable
+narrow F after 1x 360ms · hash 2a428925 · repeatable
+hillside D before 1x 410ms · hash 5c913a7e · repeatable
+hillside D after 1x 392ms · hash ef7ef7c6 · repeatable
+hillside E before 1x 428ms · hash 55bb58fc · repeatable
+hillside E after 1x 383ms · hash 283961d9 · repeatable
+hillside F before 1x 550ms · hash a2bb23e6 · repeatable
+hillside F after 1x 442ms · hash 340b03b3 · repeatable
+battlefield D before 1x 2084ms · hash 6f24132a · repeatable
+battlefield D after 1x 1652ms · hash c6a70dc6 · repeatable
+battlefield E before 1x 2055ms · hash 50556d89 · repeatable
+battlefield E after 1x 1860ms · hash c7da0f1b · repeatable
+battlefield F before 1x 3561ms · hash 9ecf6263 · repeatable
+battlefield F after 1x 2432ms · hash dd42b9b0 · repeatable
+presets D bw 2747ms
+presets D tinted 1580ms
+presets D chromo 1924ms
+presets E bw 1168ms
+presets E tinted 1375ms
+presets E chromo 1604ms
+presets F bw 1463ms
+presets F tinted 1685ms
+presets F chromo 1960ms
+metrics D before · core 0.319 · inner seams 0.320 (min 0.231) · ring centres 0.241 · fringe 0.55 ap 0.283 · 0.85 ap 0.175 · open hex 0.226 · paper 0.147
+metrics D after · core 0.407 · inner seams 0.438 (min 0.337) · ring centres 0.366 · fringe 0.55 ap 0.401 · 0.85 ap 0.214 · open hex 0.226 · paper 0.147
+metrics E before · core 0.266 · inner seams 0.332 (min 0.302) · ring centres 0.261 · fringe 0.55 ap 0.270 · 0.85 ap 0.223 · open hex 0.226 · paper 0.147
+metrics E after · core 0.249 · inner seams 0.322 (min 0.287) · ring centres 0.262 · fringe 0.55 ap 0.260 · 0.85 ap 0.167 · open hex 0.226 · paper 0.147
+metrics F before · core 0.268 · inner seams 0.338 (min 0.303) · ring centres 0.268 · fringe 0.55 ap 0.289 · 0.85 ap 0.232 · open hex 0.226 · paper 0.147
+metrics F after · core 0.309 · inner seams 0.335 (min 0.306) · ring centres 0.286 · fringe 0.55 ap 0.289 · 0.85 ap 0.185 · open hex 0.226 · paper 0.147
+images isolated.jpg, isolated-3x.jpg, seven.jpg, seven-3x.jpg, narrow.jpg, narrow-3x.jpg, hillside.jpg, hillside-3x.jpg, battlefield.jpg, battlefield-3x.jpg, presets.jpg
+DONE

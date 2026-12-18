@@ -33,7 +33,7 @@
 :is(#panel, #extendForm) .row.stack > .ctl { justify-content: stretch; }
 :is(#panel, #extendForm) .rowHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
 :is(#panel, #extendForm) .rowHead > .lbl { font-size: 13px; color: var(--ui-label); }
-:is(#panel, #extendForm) .row:has(:is(input, select, textarea):disabled:not(.ui-reset)) > .lbl { color: var(--muted); }
+:is(#panel, #extendForm) .row:has(:is(input, select, textarea):disabled) > .lbl { color: var(--muted); }
 :is(#panel, #extendForm) .rowWithHint > .row { margin-bottom: 2px; }
 :is(#panel, #extendForm) .rowWithHint > .help { margin: 0 0 8px; }
 
@@ -107,11 +107,10 @@ label.check:hover .ui-switch:not(:checked):enabled { border-color: #6a655b; }
 .ui-stepField input:focus { outline: none; }
 .ui-stepField abbr { flex: 1 1 0; color: var(--muted); font-size: 12px; text-decoration: none; white-space: nowrap; }
 
-/* Slider: track, read-only value, optional reset; the default is marked on centred tracks */
+/* Slider: track and read-only value; the default is marked on centred tracks (double-click resets) */
 .ui-slider { position: relative; display: flex; align-items: center; gap: 6px; height: var(--ui-h); }
 .ui-slider.centred::before { content: ''; position: absolute; left: calc(8px + (100% - var(--rest) - 16px) / 2); top: 9px; bottom: 9px; width: 2px; margin-left: -1px; border-radius: 1px; background: #807a6d; pointer-events: none; }
-.ui-slider.hasReset { --rest: 86px; }
-.ui-slider:not(.hasReset) { --rest: 52px; }
+.ui-slider { --rest: 52px; }
 .ui-range { --a: 0; --b: 0; --track: #46433c; --fill: var(--accent);
   appearance: none; -webkit-appearance: none; flex: 1 1 auto; min-width: 0; width: auto !important; height: var(--ui-h); margin: 0; padding: 0; background: transparent; cursor: pointer; }
 .ui-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
@@ -127,10 +126,6 @@ label.check:hover .ui-switch:not(:checked):enabled { border-color: #6a655b; }
 .ui-range:disabled { opacity: .45; cursor: default; }
 .ui-readout { flex: 0 0 46px; text-align: right; color: var(--muted); font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; user-select: none; }
 .ui-readout.changed { color: var(--accent); }
-:is(#panel, #extendForm) .ui-reset, .ui-reset { flex: 0 0 28px; width: 28px; height: 28px; min-height: 0; padding: 0; display: grid; place-items: center; color: var(--accent); background: transparent; border: 1px solid var(--ui-line); border-radius: var(--ui-r-in); }
-.ui-reset:hover:enabled { background: #36342f; border-color: #5a564d; }
-.ui-reset:disabled { color: var(--muted); opacity: .35; cursor: default; }
-.ui-reset svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Hints and validation */
 :is(#panel, #extendForm) .help { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 6px 0 0; }

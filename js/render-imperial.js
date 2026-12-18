@@ -584,6 +584,7 @@
      that only the lettering, grid, overlays, paper or press read, so it errs towards re-engraving. One entry each;
      an evicted entry's canvases are freed. opt.once renders (exports) neither read nor fill these caches. */
   const ENGRAVE_STYLE = new Set(['impRelief', 'impWoods', 'impWoodStyle', 'impWater', 'impPreset']);
+  const TERRAIN_ENGRAVE_STYLE = ['impRelief', 'impWoods', 'impWoodStyle', 'impWater', 'riverWidth'];
   const OVERLAY_STYLE = /^(imp|label|title|subFont|grid|marker|net[A-Z]|area[A-Z])/;
   const OVERLAY_DOC = new Set(['labels', 'markers', 'areas', 'network']);
   const WASH_STYLE = ['impWash', 'impNeatline', 'impAccent', 'impFieldTint', 'impRoadPlate', 'impRoadTint', 'impRoofTint', 'impShoreTint', 'impWaterPlate', 'impWaterTint', 'impWoodPlate', 'impWoodTint'];
@@ -597,17 +598,55 @@
       return JSON.stringify([Wo, Ho, r, preset, d]);
     } catch (e) { return null; }
   }
+  function terrainPlateKey(doc, Wo, Ho, r, preset) {
+    try {
+      const hexes = {};
+      for (const k in doc.hexes) {
+        const h = doc.hexes[k];
+        if (!h) continue;
+        const e = h.e | 0;
+        const t = h.t === 'forest' || h.t === 'field' || h.t === 'water' || h.t === 'marsh' ? h.t : null;
+        if (e || t) hexes[k] = [e, t];
+      }
+      return JSON.stringify([
+        Wo, Ho, r, preset,
+        doc.width, doc.height, doc.hexSize, doc.orient, doc.gridOffset, doc.gridAnchor, doc.seed, doc.texShift || 0,
+        hexes,
+        doc.rivers || [], doc.bigRivers || [],
+        doc.sea ? doc.sea.key || doc.sea : null,
+        doc.parcels || [],
+        TERRAIN_ENGRAVE_STYLE.map((n) => doc.style[n]),
+      ]);
+    } catch (e) { return null; }
+  }
   const freeCanvas = (c) => { if (c) c.width = c.height = 0; };
   const cloneCanvas = (src) => {
     const c = makeCanvas(src.width, src.height), x = c.getContext('2d', { willReadFrequently: true });
     x.drawImage(src, 0, 0);
     return c;
   };
-  let plateMemo = null; // { key, plates: [canvas per target], info }
+  let plateMemo = null; // { key, tKey, plates: [canvas per target], info }
+  let terrainMemo = null; // { key, plates: [canvas per target], baseInfo }
   let washMemo = null; // { key, mulC, mixC }
-  function storePlates(key, plates, info) {
-    if (plateMemo) for (const c of plateMemo.plates) freeCanvas(c);
-    plateMemo = { key, plates, info };
+  function storePlates(key, tKey, plates, info) {
+    if (plateMemo) {
+      for (const c of plateMemo.plates) freeCanvas(c);
+      if (plateMemo.info && plateMemo.info.waterMask) freeCanvas(plateMemo.info.waterMask);
+    }
+    plateMemo = { key, tKey, plates, info };
+  }
+  function storeTerrainPlates(key, plates, baseInfo) {
+    if (terrainMemo) {
+      for (const c of terrainMemo.plates) freeCanvas(c);
+      if (terrainMemo.baseInfo && terrainMemo.baseInfo.waterMask) freeCanvas(terrainMemo.baseInfo.waterMask);
+    }
+    terrainMemo = { key, plates, baseInfo };
+  }
+  function clearTerrainPlates() {
+    if (!terrainMemo) return;
+    for (const c of terrainMemo.plates) freeCanvas(c);
+    if (terrainMemo.baseInfo && terrainMemo.baseInfo.waterMask) freeCanvas(terrainMemo.baseInfo.waterMask);
+    terrainMemo = null;
   }
   function storeWashes(key, mulC, mixC) {
     if (washMemo) { freeCanvas(washMemo.mulC); freeCanvas(washMemo.mixC); }
@@ -639,20 +678,38 @@
     });
     const engraveOpts = { RF, wf, mf, standField, fieldFoot, relief: st.impRelief ?? 1, woods: st.impWoods ?? 1, woodStyle: st.impWoodStyle || 'legacy', water: st.impWater ?? 1, tinted: preset === 'tinted' };
     const pKey = opt.once ? null : plateKey(doc, Wo, Ho, r, preset);
-    let targets, info;
+    const tKey = opt.once ? null : terrainPlateKey(doc, Wo, Ho, r, preset);
+    let targets, info, mode = 'imperial', stale = false;
+    const copyFrom = (plates) => {
+      targets = blank();
+      targets.forEach((t, i) => { t.ctx.save(); t.ctx.setTransform(1, 0, 0, 1, 0, 0); t.ctx.drawImage(plates[i], 0, 0); t.ctx.restore(); });
+    };
     if (pKey === null) {
       // an export (or an uncacheable document): engrave straight onto the plates, as before
       targets = blank();
       info = I.engrave(I.plateCtx(targets, 'relief'), sc, engraveOpts);
-    } else {
-      if (!plateMemo || plateMemo.key !== pKey) {
-        // engrave onto the cache's own plates, so a fresh and a cached render start from the same pixels and state
+    } else if (plateMemo && plateMemo.key === pKey) {
+      copyFrom(plateMemo.plates);
+      info = plateMemo.info;
+    } else if (opt.fast && tKey !== null && ((terrainMemo && terrainMemo.key === tKey) || (plateMemo && plateMemo.tKey === tKey))) {
+      // fast path: terrain/water/parcels unchanged (only roads, works, forts, towns, houses, or their style keys changed)
+      if (!terrainMemo || terrainMemo.key !== tKey) {
         const base = blank();
-        const baseInfo = I.engrave(I.plateCtx(base, 'relief'), sc, engraveOpts);
-        storePlates(pKey, base.map((t) => t.ctx.canvas), baseInfo);
+        const baseInfo = I.engraveTerrain(I.plateCtx(base, 'relief'), sc, engraveOpts);
+        storeTerrainPlates(tKey, base.map((t) => t.ctx.canvas), baseInfo);
       }
-      targets = blank();
-      targets.forEach((t, i) => { t.ctx.save(); t.ctx.setTransform(1, 0, 0, 1, 0, 0); t.ctx.drawImage(plateMemo.plates[i], 0, 0); t.ctx.restore(); });
+      copyFrom(terrainMemo.plates);
+      const vecInfo = I.engraveVectors(I.plateCtx(targets, 'relief'), sc, Object.assign({}, engraveOpts, { wd: terrainMemo.baseInfo.wd }));
+      info = Object.assign({}, terrainMemo.baseInfo, vecInfo);
+      mode = 'fast';
+      stale = true;
+    } else {
+      // engrave onto the cache's own plates, so a fresh and a cached render start from the same pixels and state
+      const base = blank();
+      const baseInfo = I.engrave(I.plateCtx(base, 'relief'), sc, engraveOpts);
+      storePlates(pKey, tKey, base.map((t) => t.ctx.canvas), baseInfo);
+      if (terrainMemo && terrainMemo.key !== tKey) clearTerrainPlates();
+      copyFrom(plateMemo.plates);
       info = plateMemo.info;
     }
     const g = I.plateCtx(targets, 'relief');
@@ -709,7 +766,7 @@
     else {
       const k2 = preset === 'tinted' ? st.impWash ?? 1 : 1;
       // the washes follow the engraving (the woods plate takes no lettering) and their own colour keys
-      const wKey = pKey === null ? null : pKey + '#' + JSON.stringify(WASH_STYLE.map((n) => st[n]));
+      const wKey = pKey === null || stale ? null : pKey + '#' + JSON.stringify(WASH_STYLE.map((n) => st[n]));
       if (wKey !== null && washMemo && washMemo.key === wKey) ({ mulC, mixC } = washMemo);
       else {
         const woodsT = targets.find((t) => t.kind === 'woods');
@@ -740,8 +797,10 @@
     for (const t of targets) t.ctx.canvas.width = t.ctx.canvas.height = 0;
     if (mulC && ownMul) freeCanvas(mulC);
     if (mixC && ownMix) freeCanvas(mixC);
+    if (opt.once && info.waterMask) freeCanvas(info.waterMask);
     tick('press');
-    out.stats = { mode: 'imperial', terrain: 0, total: performance.now() - t0, stages };
+    const engraveMs = (stages.find((s) => s[0] === 'engrave') || [0, 0])[1];
+    out.stats = { mode, stale, terrain: engraveMs, total: performance.now() - t0, stages };
     return out;
   }
 
