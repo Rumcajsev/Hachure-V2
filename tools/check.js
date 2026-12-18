@@ -31,7 +31,7 @@ const server = http.createServer((req, res) => {
     server.close();
     return;
   }
-  if (!/^(index\.html|tools\/check-browser\.html|js\/[\w-]+\.js|assets\/brand\/(saddle\.svg|BarlowCondensed-SemiBold-latin(-ext)?\.woff2|SourceSans3-latin(-ext)?\.woff2)|assets\/[\w-]+\.jpg|css\/(app|ui)\.css)$/.test(file)) {
+  if (!/^(index\.html|tools\/check-browser\.html|js\/[\w-]+\.js|assets\/brand\/(saddle\.svg|BarlowCondensed-SemiBold-latin(-ext)?\.woff2|SourceSans3-latin(-ext)?\.woff2)|assets\/fonts\/[\w-]+\.woff2|assets\/[\w-]+\.jpg|css\/(fonts|app|ui)\.css)$/.test(file)) {
     res.writeHead(404).end();
     return;
   }

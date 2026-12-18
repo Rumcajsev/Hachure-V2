@@ -284,17 +284,9 @@
     return MM.applyPaper(d, paper || MM.defaultPaper());
   };
 
-  /* Web fonts are only fetched once used, so request every weight up front. */
+  /* Web fonts (css/fonts.css) are only fetched once used, so request every weight up front. */
   MM.loadFonts = function () {
-    const link = typeof document !== 'undefined' && document.getElementById('webFonts');
-    const sheetReady = !link || link.dataset.loaded
-      ? Promise.resolve()
-      : new Promise(resolve => {
-          link.addEventListener('load', resolve, { once: true });
-          link.addEventListener('error', resolve, { once: true });
-        });
-    return sheetReady.then(() => {
-      if (link && link.media === 'print' && link.dataset.loaded === '1') link.media = 'all';
+    return Promise.resolve().then(() => {
       const jobs = [];
       for (const f of MM.FONTS) for (const w of [400, 500, 600, 700]) jobs.push(document.fonts.load(`${w} 24px "${f}"`).catch(() => null));
       for (const f of ['Crimson Pro', 'Alegreya', 'Cormorant Garamond', 'Libre Baskerville']) for (const w of [400, 500, 600]) jobs.push(document.fonts.load(`italic ${w} 24px "${f}"`).catch(() => null));

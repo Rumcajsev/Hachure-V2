@@ -39,7 +39,7 @@ Deploy **only** the runtime files:
 Hachure is unusually privacy-friendly by design: **no accounts, no backend database, no cookies**. Drafts, trace images, and UI preferences stay exclusively in the user's browser (`localStorage` and `IndexedDB`), which qualifies as strictly necessary storage under the EU ePrivacy Directive — **no cookie banner required**.
 
 ### Required Pre-Launch Steps
-1. **Self-host Google Fonts (high priority for EU/GDPR):**
+1. **Self-host Google Fonts (high priority for EU/GDPR):** ✅ Done — `css/fonts.css` + `assets/fonts/` (latin and latin-ext, licences in `assets/fonts/LICENSES.txt`).
    - Currently `index.html` loads 11 font families from `fonts.googleapis.com` / `fonts.gstatic.com`, which transmits every visitor's IP address to Google on initial page load (ruled non-compliant without consent by EU courts, e.g. LG München I).
    - Download the `.woff2` files into `assets/fonts/` with a local `@font-face` stylesheet, include the OFL/Apache license file, and remove the Google `<link>` tags. Result: zero third-party network calls on page load.
 2. **Short Privacy Policy (linked from Home screen, Editor menu, and landing page):**
@@ -165,7 +165,7 @@ Every submitted ticket creates a structured GitHub Issue with:
 ## 7. Pre-Launch Checklist (Quick Reference)
 
 - [ ] **Landing & branding:** Add 1-line tagline + footer links (`Privacy`, `Credits`, `Report an issue`) to `#home`; unify `Hex Map Atelier` → `Hachure` (`index.html`, `js/export.js`); add SVG/PNG favicon, `1200×630` OG image, meta tags, `robots.txt`, and `sitemap.xml`
-- [ ] **GDPR & fonts:** Self-host the 11 Google Font families as `.woff2` in `assets/fonts/` with `font-display: swap`, include font license file, and remove Google `<link>` tags
+- [x] **GDPR & fonts:** Self-host the 11 Google Font families as `.woff2` in `assets/fonts/` with `font-display: swap`, include font license file, and remove Google `<link>` tags
 - [ ] **Legal & credits:** Add global **Credits & Privacy** modal (with clickable ODbL / CC-BY 4.0 / Mapzen links) plus standalone `/privacy.html` (and brief Terms of Use)
 - [ ] **Settlements data:** Upload `data/places/` to Cloudflare R2, point `js/places.js` at the R2 custom domain (with local fallback), and replace dev-only error copy
 - [ ] **Basemaps & upstream resilience:** Verify Esri terms or switch basemap tiles to an open/keyed provider; ensure clear fallback messages (e.g., direct coordinate entry when Nominatim throttles)
