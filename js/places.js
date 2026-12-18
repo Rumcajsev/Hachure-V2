@@ -4,7 +4,9 @@
 (function () {
   const MM = window.MM;
   const Geo = MM.Geo;
-  const BASE = 'data/places/';
+  // Local copies (from disk or a local server) read data/places/; the hosted app reads its own Pages project.
+  const local = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  const BASE = local ? 'data/places/' : 'https://places.hachure.app/';
 
   // GeoNames feature codes of class P: what each means, and the group the check layer draws it as
   const CODES = {
@@ -59,7 +61,9 @@
      Throws a readable error when the tiles have not been built on this computer. */
   async function settlements(doc, opt = {}) {
     try { await loadScript(BASE + '_meta.js'); } catch (e) {
-      throw new Error('there is no settlement data on this computer yet. Run once, in the project folder: node tools/geonames.js (it downloads about 630 MB from GeoNames and builds data/places/).');
+      throw new Error(local
+        ? 'there is no settlement data on this computer yet. Run once, in the project folder: node tools/geonames.js (it downloads about 630 MB from GeoNames and builds data/places/).'
+        : 'the settlement data could not be loaded. Check your connection and try again; everything else keeps working.');
     }
     const meta = window.PLACES_META, have = new Set(meta.tiles), m = opt.margin ?? doc.hexSize * Math.sqrt(3);
     const b = Geo.bbox(doc, m), names = [];
