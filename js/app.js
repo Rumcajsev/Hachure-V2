@@ -82,24 +82,25 @@
   const closesOnFirst = (t) => isPoly(t) && !(t === 'bigriver' && S.bigNew.mode === 'path');
 
   /* ---------- tools ---------- */
-  const ICON = {
-    select: '<path d="M5 3l12 8-6 1.5L8 19z"/>',
-    elev: '<path d="M3 19l6-10 4 6 3-4 5 8z"/><path d="M9 9l1.5 2.5"/>',
-    terrain: '<circle cx="8" cy="9" r="3.5"/><circle cx="15" cy="8" r="3"/><circle cx="12" cy="14" r="3.5"/><path d="M12 17.5V21"/>',
-    road: '<path d="M4 20c4-6 3-10 8-12s6-3 8-5"/><path d="M4 20c4-6 3-10 8-12s6-3 8-5" stroke-dasharray="1 3" transform="translate(1.5,1.5)"/>',
-    river: '<path d="M3 7c3-2 5 2 8 0s5-2 8 0M3 13c3-2 5 2 8 0s5-2 8 0M3 19c3-2 5 2 8 0s5-2 8 0"/>',
-    works: '<path d="M3 17l6-7 5 4 7-8"/><path d="M4 12.5l-1.5-1.5M8 8l-1-1.8M13 10.5l.2-2M18 6.5l-.6-1.9" />',
-    fort: '<path d="M12 3l3 4h4l-1 4 3 3-4 1-1 5-4-2-4 2-1-5-4-1 3-3-1-4h4z"/>',
-    town: '<rect x="4" y="11" width="6" height="8"/><rect x="12" y="7" width="8" height="12"/><path d="M14 11h4M14 15h4"/>',
-    house: '<path d="M3 20c5-3 11-5 18-6"/><rect x="7" y="7" width="9" height="5" transform="rotate(-14 11.5 9.5)"/>',
-    label: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
-    marker: '<path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><path d="M10 15l2-6 2 6M10.7 13h2.6"/>',
-    bigriver: '<path d="M2 5c5 1 9-2 13-1s5 2 7 1M2 19c5-1 8 1 12 0s6-2 8-1"/><path d="M8 12c2-2 5-2 7 0-2 2-5 2-7 0z"/>',
-    crossing: '<path d="M3 8c3-2 5 2 8 0s5-2 8 0M3 17c3-2 5 2 8 0s5-2 8 0"/><rect x="9" y="4" width="6" height="16" rx="1"/>',
-    field: '<path d="M4 7l8-3 8 4-1 11-13 1z"/><path d="M7 10l3 8M10 8l4 11M13 7l4 12"/>',
-    trace: '<rect x="3" y="5" width="15" height="12" rx="1"/><path d="M3 14l4-4 4 4 2-2 5 5"/><path d="M15 21l6-6M18 21h3v-3"/>',
-    key: '<path d="M12 21s-6-6.2-6-11a6 6 0 0112 0c0 4.8-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/>',
-    exclude: '<path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><path d="M8 8l8 8M16 8l-8 8"/>',
+  // Tabler Icons (js/icons.js), plus bespoke bigriver and works cartography icons
+  const TOOL_ICON = {
+    select: 'pointer',
+    elev: 'mountain',
+    terrain: 'trees',
+    road: 'route',
+    river: 'ripple',
+    works: 'works',
+    fort: 'building-castle',
+    town: 'buildings',
+    house: 'home',
+    label: 'letter-t',
+    marker: 'hexagon-letter-a',
+    bigriver: 'bigriver',
+    crossing: 'building-bridge-2',
+    field: 'polygon',
+    trace: 'photo-edit',
+    key: 'map-pin',
+    exclude: 'hexagon-off',
   };
   // tools in rail order; groups are separated by a divider
   const TOOL_GROUPS = [
@@ -141,7 +142,7 @@
       if (!tools.length) continue;
       if (nav.childElementCount) nav.append(el('div', { className: 'sep' }));
       for (const [id, title] of tools) {
-        const button = el('button', { title, innerHTML: `<svg viewBox="0 0 24 24">${ICON[id]}</svg>` });
+        const button = el('button', { title, innerHTML: MM.Icons.svg(TOOL_ICON[id]) });
         button.setAttribute('aria-label', title);
         button.dataset.tool = id;
         // Leave Space available for panning after a pointer selection.
@@ -516,6 +517,7 @@
     let needsReconcile = false;
     try {
       S.rendered = MM.renderMap(doc, k, { fast });
+      paintSheetOverview();
       renderRev++;
       renderedEditRev = rev;
       renderedFontsReady = fonts;
@@ -686,11 +688,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   }
   function drawSheet(ctx, z, dpr, board) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#151413';
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--desk').trim();
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(dpr * z, 0, 0, dpr * z, -S.view.x * dpr * z, -S.view.y * dpr * z);
     const m = marginPx(), sh = MM.Layout.sheet(board);
-    ctx.shadowColor = 'rgba(0,0,0,.5)';
+    ctx.shadowColor = getComputedStyle(document.documentElement).getPropertyValue('--shadow').trim();
     ctx.shadowBlur = 18;
     ctx.fillStyle = m || MM.Layout.active(board) ? MM.Layout.background(doc) : '#c9bf8a';
     ctx.fillRect(sh.x, sh.y, sh.w, sh.h);
@@ -1363,11 +1365,16 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
         done.add(key);
         const h = doc.hexes[key] || {};
         const before = JSON.stringify(h);
-        if (S.tool === 'elev') h.e = erase ? 0 : S.level;
-        else if (erase || S.terrain === 'clear') delete h.t;
-        else h.t = S.terrain;
+        if (S.tool === 'elev') {
+          h.e = erase ? 0 : S.level;
+          if (doc.heights) h.he = 1;
+        } else {
+          if (erase || S.terrain === 'clear') delete h.t;
+          else h.t = S.terrain;
+          if (doc.landCover) h.ht = 1;
+        }
         if (!h.e) delete h.e;
-        if (h.e || h.t) doc.hexes[key] = h; else delete doc.hexes[key];
+        if (h.e || h.t || h.ht || h.he) doc.hexes[key] = h; else delete doc.hexes[key];
         if (JSON.stringify(h) !== before) { if (st) st.keys.add(key); else changed(); }
       }
   }
@@ -1800,10 +1807,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       for (const p of drag.hit.obj.pts) { p[0] += dx; p[1] += dy; }
       liveChanged(drag.hit.obj);
     } else if (drag.kind === 'acorner') {
+      drag.moved = true;
       drag.move(mx - drag.ox, my - drag.oy);
       liveChanged(drag.hit.obj, 'acorner');
     } else if (drag.kind === 'aborder') {
-      MM.Areas.bendBorder(doc, drag.id, mx, my, drag.from);
+      if (MM.Areas.bendBorder(doc, drag.id, mx, my, drag.from)) drag.moved = true;
       liveChanged(drag.hit.obj, 'aborder');
     } else if (drag.kind === 'cutArea') {
       const last = drag.pts[drag.pts.length - 1];
@@ -1858,6 +1866,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       return;
     }
     if (kind === 'exRect') MM.Layout.setExcluded(doc, MM.Layout.hexesIn(doc, dr.x0, dr.y0, dr.x1, dr.y1), dr.on);
+    if (kind === 'acorner' && dr.moved) { MM.Areas.cornerDone(doc, dr.hit.obj.id); areaStatsMemo = null; }
+    if (kind === 'aborder' && dr.moved) { MM.Areas.borderDone(doc, dr.id); areaStatsMemo = null; }
     if (kind !== 'pan') dropSnapshotIfUnchanged();
     if (kind === 'paint') endStroke();
     if (kind === 'exPaint' || kind === 'exRect') layoutEdited();
@@ -1901,8 +1911,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       }
       return;
     }
-    if (kind === 'acorner') { MM.Areas.cornerDone(doc, dr.hit.obj.id); areaStatsMemo = null; buildSelection(); buildMapForm(); }
-    if (kind === 'aborder') { MM.Areas.borderDone(doc, dr.id); areaStatsMemo = null; buildSelection(); buildMapForm(); }
+    if ((kind === 'acorner' || kind === 'aborder') && dr.moved) { buildSelection(); buildMapForm(); changed(); }
   }
   window.addEventListener('mouseup', endDrag);
   // switching windows mid-stroke can swallow the mouse up: finish the stroke so its render isn't left waiting
@@ -2317,7 +2326,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       const controls = 'button, input, select, textarea, summary';
       const key = node => [
         node.type || node.tagName,
-        node.closest('details')?.querySelector('summary')?.textContent,
+        node.closest('details')?.dataset.group || node.closest('details')?.querySelector('summary')?.textContent,
         node.closest('.row')?.querySelector('label, span')?.textContent,
         node.getAttribute('aria-label') || node.labels?.[0]?.textContent || node.textContent || node.title,
       ].join('|');
@@ -2716,9 +2725,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     } catch { alert('Could not safely clear stored images.'); }
   }
   function buildTraceForm() {
-    const box = $('#traceForm');
-    clearControls(box);
+    const host = $('#traceSection');
+    rememberGroups(host);
+    clearControls(host);
     const t = doc.trace;
+    const summary = !t ? 'None loaded' : `${t.visible ? Math.round((t.opacity ?? 1) * 100) + '% opacity' : 'Hidden'} · ${t.name}`;
+    host.append(category('Overlay'));
+    const part = inspectorGroup(host, 'trace', 'Trace image', summary, tileSample('map-trace'), false, 'map');
+    const box = part.body;
+    box.id = 'traceForm';
     const cleanup = el('button', { textContent: 'Clear other stored images…' }, { click: clearOldTraces });
     if (!t) {
       const br = el('div', { className: 'btnrow' });
@@ -3171,46 +3186,88 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   }
 
   /* ---------- map form ---------- */
+  // UI state stays out of map files and undo. Read open directly before rebuilding,
+  // since the native toggle event can arrive after an edit has replaced the panel.
+  const inspectorOpen = new Map();
+  function rememberGroups(box) {
+    for (const group of box.querySelectorAll('.ui-group')) inspectorOpen.set(group.dataset.group, group.open && !group.dataset.closing);
+  }
+  function inspectorGroup(parent, key, title, summary, sample, initiallyOpen = false, name) {
+    const part = MM.ui.disclosure(title, { key, summary, sample, open: inspectorOpen.get(key) ?? initiallyOpen, name });
+    parent.append(part.group);
+    return part;
+  }
+  const category = (textContent) => el('h4', { className: 'ui-category', textContent });
+  const tileSample = (name) => {
+    const s = el('span');
+    s.style.backgroundImage = 'url("assets/details/' + name + '.jpg")';
+    return s;
+  };
+
+  function paintSheetOverview() {
+    const cv = $('#mapForm .sheetOverview canvas');
+    if (!cv) return;
+    const p = doc.paper, ctx = cv.getContext('2d');
+    ctx.fillStyle = p.marginColor || '#ffffff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    const x = cv.width * p.margin / p.w, y = cv.height * p.margin / p.h;
+    if (S.rendered) ctx.drawImage(S.rendered, x, y, cv.width - 2*x, cv.height - 2*y);
+  }
+  function sheetOverview(p) {
+    const box = el('div', { className: 'sheetOverview' });
+    const k = 88 / Math.max(p.w, p.h);
+    const cv = el('canvas', { width: Math.max(1, Math.round(p.w*k*2)), height: Math.max(1, Math.round(p.h*k*2)), ariaHidden: 'true' });
+    cv.style.width = cv.width / 2 + 'px';
+    cv.style.height = cv.height / 2 + 'px';
+    const text = el('div', { textContent: 'Usable map area' });
+    text.append(el('strong', { textContent: (+(p.w - 2*p.margin).toFixed(1)) + ' × ' + (+(p.h - 2*p.margin).toFixed(1)) + ' mm' }),
+      doc.width + ' × ' + doc.height + ' px at 1×');
+    box.append(cv, text);
+    return box;
+  }
+
   function buildMapForm() {
     const box = $('#mapForm');
+    rememberGroups(box);
     clearControls(box);
-    const upd = () => { changed(); drawView(); };
     const p = Object.assign({}, doc.paper);
-    const hexBoard = MM.Layout.applies(doc);
-    box.append(...paperControls(p, () => {
+    box.append(sheetOverview(p), category('Sheet'));
+    paintSheetOverview();
+    const size = inspectorGroup(box, 'paper', 'Paper size', (p.size === 'custom' ? 'Custom' : p.size) + ' · ' + p.w + ' × ' + p.h + ' mm', tileSample('imp-paper'), true, 'map');
+    const margins = inspectorGroup(box, 'margins', 'Margins', p.margin + ' mm each side', tileSample('wc-paper'), false, 'map');
+    const fields = paperControls(p, () => {
       snapshot();
       MM.applyPaper(doc, p);
       dropSnapshotIfUnchanged();
-      upd(); fitView(); buildMapForm(); updateExportOptions();
-    }, { background: !hexBoard })); // a hex board sets its background under Layout
-    const ext = el('div', { className: 'btnrow' });
-    ext.append(el('button', { type: 'button', textContent: 'Extend map…', title: 'A bigger (or smaller) sheet, with your map kept on the side you pick' }, { click: extendMapDialog }));
-    box.append(ext, el('p', { className: 'help', textContent: 'Changing the paper above keeps the map in the top-left corner. To grow it on another side, or all round, use Extend map.' }));
-    if (campaign()) {
-      box.append(el('p', { className: 'help', textContent: 'Point to Point (Campaign) maps have no visible hex grid. Set the location, width and terrain detail on the World tab under Location.' }));
-      box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
-      MM.GeoPanel.build();
-      return;
+      changed(); fitView(); buildMapForm(); updateExportOptions();
+    }, { background: !MM.Layout.applies(doc) });
+    size.body.append(...fields.size, MM.ui.button('Extend map…', extendMapDialog),
+      MM.ui.hint('Resizing keeps the top-left corner fixed. Use Extend map to choose another side.'));
+    margins.body.append(...fields.margins);
+
+    const area = areaMap(), world = campaign();
+    box.append(category(area ? 'Terrain & areas' : world ? 'Terrain' : 'Grid'));
+    const summary = () => world ? 'Seed ' + doc.seed : area ? MM.Areas.terrainMM(doc) + ' mm cells · Seed ' + doc.seed :
+      hexFlatsMM(doc.hexSize) + ' mm · ' + (doc.orient === 'pointy' ? 'Pointy top' : 'Flat top');
+    const grid = inspectorGroup(box, 'grid-' + MM.Kinds.of(doc), world ? 'Texture' : area ? 'Terrain detail' : 'Hex grid', summary(), tileSample(world ? 'wc-paper' : area ? 'wc-elevation' : 'wc-grid'), false, 'map');
+    const upd = () => { grid.note.textContent = summary(); changed(); drawView(); };
+    if (world) {
+      grid.body.append(MM.ui.hint('Set terrain detail under Location on the World tab.'));
+    } else if (area) {
+      grid.body.append(row('Cell size', mmStepper(MM.Areas.terrainMM(doc), { min: 1.5, max: 20, step: 0.5 }, (v) => {
+        snapshot(); MM.Areas.setTerrain(doc, v); dropSnapshotIfUnchanged(); upd();
+      })), MM.ui.hint('Smaller hidden cells give finer detail. Changing cell size also scales painted terrain.'));
+    } else {
+      const hexMM = mmStepper(hexFlatsMM(doc.hexSize), { min: 3, max: 200, step: 0.5 }, (v) => { snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); MM.GeoPanel.build(); });
+      grid.body.append(row('Hex size', hexMM, { title: 'Across the flats, in mm' }),
+        row('Orientation', control(doc, 'orient', { type: 'select', options: [['pointy', 'Pointy top'], ['flat', 'Flat top']] }, upd)),
+        row('Top-left hex touches borders', control(doc, 'gridAnchor', { type: 'check' }, upd), { title: 'Changing this moves painted terrain relative to roads, rivers and labels.' }),
+        row('Grid offset across', control(doc, 'gridOffset.x', { type: 'number', step: 1, units: 'px', unitName: 'pixels' }, upd)),
+        row('Grid offset down', control(doc, 'gridOffset.y', { type: 'number', step: 1, units: 'px', unitName: 'pixels' }, upd)));
     }
-    if (areaMap()) {
-      box.append(el('p', { className: 'help', textContent: 'Area maps use a hidden hex grid for painting terrain.' }));
-      box.append(row('Terrain detail', mmStepper(MM.Areas.terrainMM(doc), { min: 1.5, max: 20, step: 0.5 }, (v) => { snapshot(); MM.Areas.setTerrain(doc, v); dropSnapshotIfUnchanged(); upd(); }),
-        { title: 'The size of the hidden hexes woods, water, marsh and hills are painted in: smaller is finer and slower. Painted ground keeps its hexes, so it grows or shrinks with them: set this before painting.' }));
-      box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
-      areasCard(box);
-      MM.GeoPanel.build();
-      return;
-    }
-    const hexMM = mmStepper(hexFlatsMM(doc.hexSize), { min: 3, max: 200, step: 0.5 }, (v) => { snapshot(); doc.hexSize = hexRadiusPx(v); dropSnapshotIfUnchanged(); upd(); MM.GeoPanel.build(); });
-    box.append(row('Hex size', hexMM, { title: 'Across the flats, in mm' }));
-    box.append(row('Orientation', control(doc, 'orient', { type: 'select', options: [['pointy', 'Pointy top'], ['flat', 'Flat top']] }, upd)));
-    box.append(row('Top-left hex touches borders', control(doc, 'gridAnchor', { type: 'check' }, upd)));
-    box.lastChild.title = 'Starts the grid with a whole hex in the top-left corner, touching both the left and the top border. Turning it on or off moves painted terrain relative to roads, rivers and labels.';
-    box.append(row('Grid offset across', control(doc, 'gridOffset.x', { type: 'number', step: 1, units: 'px', unitName: 'pixels' }, upd)));
-    box.append(row('Grid offset down', control(doc, 'gridOffset.y', { type: 'number', step: 1, units: 'px', unitName: 'pixels' }, upd)));
-    box.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd)));
-    box.lastChild.title = 'Drives the watercolour washes, grain and speckles. Change it for a different "sheet of paper".';
-    layoutCard(box);
+    grid.body.append(row('Texture seed', control(doc, 'seed', { type: 'number', step: 1 }, upd), { title: 'Changes the pattern of washes, grain and speckles.' }));
+    if (area) areasCard(box);
+    if (!world && !area) layoutCard(box);
     MM.GeoPanel.build();
   }
 
@@ -3263,28 +3320,38 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   }
   function layoutCard(parent) {
     const L = MM.Layout.get(doc), b = L.border;
-    const box = el('div', { className: 'layoutPanel' });
-    parent.append(el('h3', { textContent: 'Layout' }), box);
-    const colour = (label, name, value, commit) => {
-      box.append(row(label, MM.ui.colour(label === 'Background' ? 'paper' : 'ink', value, commit, { memory: name })));
+    const edgeNames = { clip: 'Clipped hexes', half: 'Half hexes', whole: 'Whole hexes only' };
+    const borderSum = b.style === 'none' ? 'Off' : (b.style === 'double' ? 'Double' : 'Single') + ' · ' + b.width + ' mm';
+    const spaceParts = [];
+    if (L.spaces.length) spaceParts.push(L.spaces.length + (L.spaces.length === 1 ? ' box' : ' boxes'));
+    if (L.excluded.length) spaceParts.push(L.excluded.length + ' hidden');
+    const wrap = el('div', { className: 'layoutPanel' });
+    parent.append(category('Layout'), wrap);
+
+    const edges = inspectorGroup(wrap, 'layout-edges', 'Background & edges', edgeNames[L.edge] || 'Clipped hexes', tileSample('map-edges'), false, 'map').body;
+    const border = inspectorGroup(wrap, 'layout-border', 'Border', borderSum, tileSample('map-border'), false, 'map').body;
+    const spaces = inspectorGroup(wrap, 'layout-spaces', 'Label space', spaceParts.length ? spaceParts.join(' · ') : 'None reserved', tileSample('map-space'), false, 'map').body;
+
+    const colour = (target, label, name, value, commit) => {
+      target.append(row(label, MM.ui.colour(label === 'Background' ? 'paper' : 'ink', value, commit, { memory: name })));
     };
-    colour('Background', 'Background colour', MM.Layout.background(doc), value => {
+    colour(edges, 'Background', 'Background colour', MM.Layout.background(doc), value => {
       snapshot(); doc.paper.marginColor = value; dropSnapshotIfUnchanged(); layoutEdited();
     });
-    layoutSegments(box, 'Hex edges', L.edge, [
+    layoutSegments(edges, 'Hex edges', L.edge, [
       ['clip', 'Clipped hexes', 'M2 3H34V19H2Z M2 13L10 8L18 13L26 8L34 13 M10 8V3M26 8V3M18 13V19'],
       ['half', 'Half hexes', 'M2 4H34V18H2Z M2 4L10 9L18 4L26 9L34 4 M10 9V18M26 9V18'],
       ['whole', 'Whole hexes only', 'M2 6L10 1.5L18 6L26 1.5L34 6V16L26 20.5L18 16L10 20.5L2 16Z M18 6V16'],
     ], (l, v) => { l.edge = v; }, true);
-    if (L.edge !== 'clip') box.append(row('Centre on sheet', MM.ui.toggle(L.centre, on => layoutEdit(l => { l.centre = on; }, true))));
-    box.append(el('hr'));
-    layoutSegments(box, 'Border', b.style, [
+    if (L.edge !== 'clip') edges.append(row('Centre on sheet', MM.ui.toggle(L.centre, on => layoutEdit(l => { l.centre = on; }, true))));
+
+    layoutSegments(border, 'Border', b.style, [
       ['none', 'No border', 'M26 11a8 8 0 1 1-16 0a8 8 0 1 1 16 0 M12.4 16.6L23.6 5.4'],
       ['single', 'Single border', 'M5 11H31'],
       ['double', 'Double border', 'M5 8H31M5 14H31'],
     ], (l, v) => { l.border.style = v; });
     if (b.style !== 'none') {
-      layoutSegments(box, 'Shape', b.shape, [
+      layoutSegments(border, 'Shape', b.shape, [
         ['rect', 'Rectangular border', 'M5 3H31V19H5Z'],
         ['hex', 'Follow hex edges', 'M4 7L11 3L18 7L25 3L32 7V15L25 19L18 15L11 19L4 15Z'],
       ], (l, v) => { l.border.shape = v; });
@@ -3292,11 +3359,11 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       const width = mmStepper(b.width, { min: 0.05, max: 10, step: 0.1, onInput: v => (v === b.width ? stopPreview(width) : previewLayout(width, l => { l.border.width = v; })) },
         v => { layoutPreview = null; layoutEdit(l => { l.border.width = v; }); });
       width.input.addEventListener('blur', () => stopPreview(width));
-      box.append(row('Width', width));
-      colour('Colour', 'Border colour', b.color, value => layoutEdit(l => { l.border.color = value; }));
+      border.append(row('Width', width));
+      colour(border, 'Colour', 'Border colour', b.color, value => layoutEdit(l => { l.border.color = value; }));
     }
-    box.append(el('hr'));
-    layoutSegments(box, 'Label space', null, [
+
+    layoutSegments(spaces, 'Label space', null, [
       ['hide', 'Hide or restore hexes (C)', 'M18 1L27 6V16L18 21L9 16V6Z M14 11H22', () => {
         setProduction(false); S.exclude.mode = 'exclude'; S.exclude.shape = 'brush';
         setTool(S.tool === 'exclude' ? 'select' : 'exclude');
@@ -3310,8 +3377,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       }],
     ], null, false, 'layoutTools');
     syncLayoutTools();
-    if (L.excluded.length) excludedControls(box);
-    L.spaces.forEach((sp, i) => spaceControls(box, sp, i));
+    if (L.excluded.length) excludedControls(spaces);
+    L.spaces.forEach((sp, i) => spaceControls(spaces, sp, i));
   }
   function excludedControls(box) {
     const L = MM.Layout.get(doc);
@@ -3349,17 +3416,18 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   }
   function areasCard(box) {
     const Ar = MM.Areas, A = doc.areas, p = A.params;
-    box.append(el('h3', { textContent: 'Areas' }));
-    const num = (key, label, min, max, tip) => {
-      box.append(row(label, mmStepper(p[key], { min, max, step: 1, decimals: 0 }, (v) => { mergedSnapshot(p, key); p[key] = v; saveSoon(); buildMapForm(); }), { title: tip }));
-    };
-    num('min', 'Smallest', 10, 200, 'The clear space every area must hold: the largest circle that fits inside it, clear of its borders. A 16 mm counter needs about 23 mm; a 2×2 block of them about 45 mm.');
-    num('max', 'Largest', 20, 400, 'The most an area may measure across. Where woods, hills or rivers squeeze the ground an area can come out wider: those are listed below.');
-    box.append(row('Follow features', control(p, 'follow', { type: 'range', min: 0, max: 1.5, step: 0.05 }, () => { saveSoon(); })));
-    box.lastChild.title = 'How strongly borders keep to the edges of woods, fields, marsh and hills. Rivers and lakes are always borders.';
-    num('minBorder', 'Min border', 0, 50, 'Borders shorter than this collapse into 4-way corners when areas are made. Set to 0 to turn off.');
+    const size = inspectorGroup(box, 'area-size', 'Area size', p.min + ' mm clear · ' + p.max + ' mm across', tileSample('area-borders'), false, 'map').body;
+    const borders = inspectorGroup(box, 'area-borders', 'Area borders', 'Min. length ' + p.minBorder + ' mm', tileSample('area-borders'), false, 'map').body;
+    const num = (key, label, min, max) => row(label, mmStepper(p[key], { min, max, step: 1, decimals: 0 }, (v) => {
+      mergedSnapshot(p, key); p[key] = v; saveSoon(); buildMapForm();
+    }));
+    size.append(num('min', 'Clear diameter', 10, 200), num('max', 'Max. width', 20, 400),
+      MM.ui.hint('Each area needs room for a circle of this diameter. A 16 mm square counter needs about 23 mm. Terrain can force some areas wider.'));
+    borders.append(row('Follow terrain', control(p, 'follow', { type: 'range', min: 0, max: 1.5, step: 0.05 }, saveSoon)),
+      MM.ui.hint('Higher values pull borders closer to terrain edges. Rivers and lakes always form borders.'),
+      num('minBorder', 'Min. length', 0, 50), MM.ui.hint('Shorter borders collapse into four-way corners. Set to 0 to keep them.'));
     const d = Ar.spacingMM(p), est = Math.round((doc.width / MM.PXMM) * (doc.height / MM.PXMM) / (0.87 * d * d));
-    box.append(el('p', { className: 'help', textContent: `About ${est} areas on this sheet. ${A.keys.length ? A.keys.length + ' key place' + (A.keys.length > 1 ? 's' : '') + ' get areas of their own.' : 'Mark places that must have an area of their own with the Key place tool (K).'}` + (p.max < p.min * 1.6 ? ' Largest is close to Smallest, so many areas will come out wider than Largest.' : '') }));
+    box.append(el('p', { className: 'help', textContent: `About ${est} areas on this sheet. ${A.keys.length ? A.keys.length + ' key place' + (A.keys.length > 1 ? 's' : '') + ' get areas of their own.' : 'Mark places that must have an area of their own with the Key place tool (K).'}` + (p.max < p.min * 1.6 ? ' Many areas may exceed the maximum width because it is close to the clear diameter.' : '') }));
     box.append(MM.ui.buttons(MM.ui.button(A.list.length ? 'Make areas again' : 'Make areas', makeAreas, { tone: 'primary' })));
     if (!A.list.length) return;
     if (Ar.stale(doc)) box.append(el('p', { className: 'help', textContent: 'The sheet has changed size since the areas were made: make them again to cover it.' }));
@@ -3421,17 +3489,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     const custom = p.size === 'custom';
     const num = (key, min) => mmStepper(p[key], { min, step: 1, decimals: 1, disabled: key !== 'margin' && !custom }, (v) => { p[key] = v; commit(); });
     const mapW = p.w - 2 * p.margin, mapH = p.h - 2 * p.margin;
-    return [
-      row('Paper', sel),
-      row('Orientation', orient),
-      row('Sheet width', num('w', 20), { title: custom ? '' : 'Pick Custom… to set the sheet size' }),
-      row('Sheet height', num('h', 20), { title: custom ? '' : 'Pick Custom… to set the sheet size' }),
-      row('Margin', num('margin', 0)),
-      ...(opt.background === false ? [] : [row('Margin colour', MM.ui.colour('paper', p.marginColor || '#ffffff', value => {
-        p.marginColor = value; commit();
-      }))]),
-      el('p', { className: 'help', textContent: `Map area ${+mapW.toFixed(1)} × ${+mapH.toFixed(1)} mm (${Math.round(mapW * MM.PXMM)} × ${Math.round(mapH * MM.PXMM)} px at 1×).` }),
-    ];
+    return {
+      size: [row('Paper', sel), ...(p.w === p.h ? [] : [row('Orientation', orient)]),
+        ...(custom ? [row('Sheet width', num('w', 20)), row('Sheet height', num('h', 20))] : [])],
+      margins: [row('Margin', num('margin', 0)), ...(opt.background === false ? [] : [
+        row('Margin colour', MM.ui.colour('paper', p.marginColor || '#ffffff', value => { p.marginColor = value; commit(); })),
+      ])],
+      area: MM.ui.hint(`Map area ${+mapW.toFixed(1)} × ${+mapH.toFixed(1)} mm (${Math.round(mapW * MM.PXMM)} × ${Math.round(mapH * MM.PXMM)} px at 1×).`),
+    };
   }
 
   /* ---------- extend map: a new sheet size, with the drawn map kept at the chosen side ---------- */
@@ -3447,7 +3512,8 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     };
     const draw = () => {
       clearControls(form);
-      form.append(...paperControls(p, draw));
+      const fields = paperControls(p, draw);
+      form.append(...fields.size, ...fields.margins, fields.area);
       const grid = el('div', { className: 'anchor' });
       [0, 0.5, 1].forEach((y, j) => [0, 0.5, 1].forEach((x, i) => grid.append(el('button', {
         type: 'button', pressed: x === a.x && y === a.y,
@@ -3548,28 +3614,33 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   }
 
   /* ---------- style form ----------
-     [group, items, tag]: tag is the look the group belongs to (a name in MM.LOOKS), 'campaign' for campaign maps
-     only, or none for a group every look reads. A new look adds its groups here, tagged with its name. */
+     [group, items, tag]. Every look shares one set of groups (STYLE_CATEGORIES, in that order): a look fills the
+     groups it has something for, and a group shows only when some item in it applies. tag is the look the items
+     belong to (a name in MM.LOOKS), 'campaign' / 'area' for those map kinds only, or none for items every look
+     reads; a look hides the shared keys it never reads (its `ignores`, js/styles.js). Within a group the items
+     keep this list's order, so the shared Grid & numbers comes before a look's own and the shared Labels after.
+     A new look adds its items here under the shared group names, tagged with its name. */
   const STYLE_UI = [
-    ['Paper & watercolour', [
+    // watercolour (js/render.js)
+    ['Paper', [
       ['wash.0', 'Wash colour A', 'color'], ['wash.1', 'Wash colour B', 'color'],
       ['washIntensity', 'Wash', 'centred', [-1, 1], 'Flat ground to rich painted glazes'],
       ['grain', 'Paper texture', 'centred', [0, 2.4], 'Smooth paper to rough handmade paper'],
       ['paperAgeing', 'Ageing', 'centred', [-1, 1], 'Fresh sheet to weathered antique paper'],
     ], 'watercolour'],
-    ['Elevation', [
+    ['Relief', [
       ['levels.0', 'Level 0', 'color'], ['levels.1', 'Level 1', 'color'], ['levels.2', 'Level 2', 'color'],
       ['levels.3', 'Level 3', 'color'], ['levels.4', 'Level 4', 'color'], ['levels.5', 'Level 5', 'color'],
       ['slopeColor', 'Stipple colour', 'color'],
-      ['hillContour', 'Shape', 'centred', [-1, 1], 'Per-hex border to bold geometric hill'],
+      ['hillContour', 'Hill shape', 'centred', [-1, 1], 'Per-hex border to bold geometric hill'],
       // relative: the slider's ends are this share of the map kind's own default (0.33 on a battle map, 0.11 on the others)
       ['hillSlope', 'Slope width', 'centred', [0.45, 1.85], 'Narrow escarpment to wide hillside', 'relative'],
       ['slopeShading', 'Shading', 'centred', [-1, 1], 'Light airy slopes to heavy dark stipple'],
     ], 'watercolour'],
     ['Woods', [
       ['forestColors.0', 'Wood colour A', 'color'], ['forestColors.1', 'Wood colour B', 'color'], ['forestTint', 'Background', 'color'],
-      ['forestShape', 'Shape', 'centred', [-1, 1], 'Per-hex border to geometric forest'],
-      ['forestDensity', 'Density', 'centred', [0, 1], 'Sparse to dense'],
+      ['forestShape', 'Edge shape', 'centred', [-1, 1], 'Per-hex border to geometric forest'],
+      ['forestDensity', 'Tree density', 'centred', [0, 1], 'Sparse to dense'],
       ['forestTintAmt', 'Background tint', 'centred', [0, 1], 'Transparent to solid'],
     ], 'watercolour'],
     ['Fields', [
@@ -3582,22 +3653,17 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       ['parcelTint', 'Tint strength', 'centred', [0, 2], 'Faint to rich parcel tints'],
       ['parcelTooth', 'Paper tooth', 'centred', [0, 1.5], 'Smooth to textured parcels'],
     ], 'watercolour'],
+    ['Water', [
+      ['waterColor', 'Water colour', 'color'], ['waterEdge', 'Bank colour', 'color'], ['waterStreak', 'Streak colour', 'color'],
+      ['waterShape', 'Shore shape', 'centred', [-1, 1], 'Per-hex lake to geometric lake'],
+      ['waterStreaks', 'Flow streaks', 'centred', [0, 1], 'Calm water to lively flow streaks'],
+    ], 'watercolour'],
     ['Marsh', [
       ['marshColor', 'Water dashes', 'color'], ['marshTint', 'Under-tint', 'color'], ['marshReed', 'Reed colour', 'color'],
-      ['marshShape', 'Shape', 'centred', [-1, 1], 'Per-hex border to geometric marsh'],
+      ['marshShape', 'Edge shape', 'centred', [-1, 1], 'Per-hex border to geometric marsh'],
       ['marshWetness', 'Wetness', 'centred', [-1, 1], 'Dry bog to flooded fen'],
       ['marshVegetation', 'Vegetation', 'centred', [-1, 1], 'Sparse dashes to dense reeds'],
     ], 'watercolour'],
-    ['Water', [
-      ['waterColor', 'Water colour', 'color'], ['waterEdge', 'Bank colour', 'color'], ['waterStreak', 'Streak colour', 'color'],
-      ['waterShape', 'Shape', 'centred', [-1, 1], 'Per-hex lake to geometric lake'],
-      ['waterStreaks', 'Flow streaks', 'centred', [0, 1], 'Calm water to lively flow streaks'],
-    ], 'watercolour'],
-    ['Fieldworks', [
-      ['worksColor', 'Parapet & ditch', 'color'], ['worksEarth', 'Earth', 'color'], ['fortGround', 'Fort parade ground', 'color'],
-      ['worksWidth', 'Size', 'centred', [0.4, 2.2], 'Fine to heavy fortifications'],
-      ['worksDetail', 'Detail', 'centred', [-1, 1], 'Clean linework to rugged hand-drawn detail'],
-    ]],
     // the verge (roadClearance) keeps each map kind's own default and has no slider
     ['Roads', [
       ['roadColor', 'Road colour', 'color'], ['railColor', 'Railroad colour', 'color'],
@@ -3611,11 +3677,12 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       ['townStone', 'Grey stone town', 'color'], ['townGlacis', 'Glacis round it', 'color'], ['townRampart', 'Stone rampart', 'color'],
       ['buildingScale', 'Building size', 'centred', [0.45, 2.2], 'Small to large buildings'],
     ], 'watercolour'],
-    ['Labels', [
-      ['labelFont', 'Settlement font', 'select', MM.FONTS], ['labelWeight', 'Weight', 'select', [400, 500, 600, 700], true],
-      ['labelColor', 'Colour', 'color'], ['labelSize', 'Default size', 'range', 0.08, 0.6, 0.01],
-      ['labelSpacing', 'Letter spacing', 'range', -0.5, 3, 0.05], ['labelRot', 'Default rotation', 'range', -180, 180, 1],
-      ['labelUpper', 'Settlement names in capitals', 'check'],
+
+    // shared by every look that draws them (MM._render, js/render.js)
+    ['Fieldworks', [
+      ['worksColor', 'Parapet & ditch', 'color'], ['worksEarth', 'Earth', 'color'], ['fortGround', 'Fort parade ground', 'color'],
+      ['worksWidth', 'Size', 'centred', [0.4, 2.2], 'Fine to heavy fortifications'],
+      ['worksDetail', 'Detail', 'centred', [-1, 1], 'Clean linework to rugged hand-drawn detail'],
     ]],
     // campaign maps only (js/campaign.js): the points' dots and names, in mm
     ['Network points', [
@@ -3630,80 +3697,91 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       ['areaGap', 'Open at the corners', 'range', 0, 10, 0.1],
       ['areaNumbers', 'Area numbers', 'check'], ['areaNumberSize', 'Number size', 'range', 1.5, 8, 0.1],
     ], 'area'],
-    ['Hex grid & markers', [
+    ['Grid & numbers', [
       ['gridMode', 'Grid', 'select', [['ticks', 'Edge ticks'], ['corners', 'Corner marks'], ['lines', 'Full lines'], ['none', 'Hidden']]],
       ['gridColor', 'Grid colour', 'color'], ['gridAlpha', 'Grid opacity', 'range', 0, 1, 0.01],
       ['gridWidth', 'Line weight', 'range', 0.005, 0.06, 0.001], ['gridTick', 'Tick / mark length', 'range', 0.1, 1, 0.01],
       ['gridHand', 'Hand-drawn', 'range', 0, 1, 0.01],
       ['markerFill', 'Marker fill', 'color'], ['markerText', 'Marker letter', 'color'],
     ]],
-    // staff map (js/render-staff.js); its road and elevation switches are in staffSection
-    ['Survey colours', [
-      ['staffPaper', 'Paper', 'color'], ['staffForest', 'Woodland', 'color'], ['staffContour', 'Contours', 'color'],
-      ['staffRoad', 'Main roads', 'color'], ['staffWater', 'Water', 'color'],
-      ['staffBuilding', 'Buildings', 'color'], ['staffCity', 'City ground', 'color'],
+
+    // staff map (js/render-staff.js); 'switch' items are the on/off switches in STYLE_SWITCHES
+    ['Paper', [['staffPaper', 'Paper', 'color']], 'staff'],
+    ['Relief', [
+      ['staffContour', 'Contours', 'color'],
+      ['staffTint', 'Level tint', 'switch'], ['staffShade', 'Relief shading', 'switch'],
+      ['staffMajor', 'Major contours', 'switch'], ['staffMinor', 'Intermediate contours', 'switch'],
+      ['staffNumbers', 'Elevation numbers', 'switch'],
     ], 'staff'],
     ['Woods', [
+      ['staffForest', 'Woodland', 'color'],
       ['staffRough', 'Forest edge', 'centred', [0, 1.4], 'Smooth to rough woodland edge'],
       ['staffTrees', 'Tree symbols', 'centred', [0, 1], 'Sparse to dense tree symbols'],
     ], 'staff'],
-    ['Roads & settlements', [
+    ['Water', [['staffWater', 'Water', 'color']], 'staff'],
+    ['Roads', [
+      ['staffRoad', 'Main roads', 'color'], ['staffGeometry', 'Straight roads', 'switch'],
       ['roadWidth', 'Road width', 'centred', [0.35, 2.0], 'Narrow to wide roads', 'relative'],
+    ], 'staff'],
+    ['Settlements', [
+      ['staffBuilding', 'Buildings', 'color'], ['staffCity', 'City ground', 'color'],
       ['buildingScale', 'Building size', 'centred', [0.3, 1.5], 'Small to large buildings'],
     ], 'staff'],
-    // operational map (js/render-operational.js); its seasonal chips are in opPaletteSection
-    ['Paper & relief', [
+    ['Grid & numbers', [['staffCheck', 'Check hexes', 'switch']], 'staff'],
+
+    // operational map (js/render-operational.js); its seasonal swatch tiles are in opSeasonDrawer
+    ['Paper', [
       ['opBands.0', 'Paper', 'color'], ['opPaperTint', 'Ground mottling', 'color'],
+      ['opGrain', 'Paper grain', 'centred', [0, 2], 'Smooth to grainy paper'],
+    ], 'operational'],
+    ['Relief', [
       ['opBands.1', 'Level 1', 'color'], ['opBands.2', 'Level 2', 'color'], ['opBands.3', 'Level 3', 'color'],
       ['opBands.4', 'Level 4', 'color'], ['opBands.5', 'Level 5', 'color'],
       ['opRelief', 'Slope contrast', 'centred', [0, 2], 'Flat to bold relief shading'],
-      ['opGrain', 'Paper grain', 'centred', [0, 2], 'Smooth to grainy paper'],
+      ['opPeaks', 'Summits', 'check'], ['opLevels', 'Elevation numbers', 'check'],
     ], 'operational'],
     ['Woods', [
       ['opWood', 'Forest canopy', 'color'], ['opLeaf', 'Foliage markings', 'color'],
       ['opDensity', 'Tree density', 'centred', [0.15, 2], 'Sparse to dense foliage markings'],
       ['opCover', 'Forest coverage', 'centred', [0.7, 1.3], 'Tight to generous canopy'],
     ], 'operational'],
-    ['Fields, water & marsh', [
+    ['Fields', [
       ['opField', 'Field ground', 'color'], ['opDitch', 'Drainage ditches', 'color'],
       ['opCrops.0', 'Parcel tint 1', 'color'], ['opCrops.1', 'Parcel tint 2', 'color'],
       ['opCrops.2', 'Parcel tint 3', 'color'], ['opCrops.3', 'Parcel tint 4', 'color'],
-      ['opMarsh', 'Marsh ground', 'color'], ['opReed', 'Marsh reeds', 'color'],
+    ], 'operational'],
+    ['Water', [
       ['opWater', 'Water fill', 'color'], ['opBank', 'Water banks', 'color'],
       // one slider over opLakeSmooth and opShore (opShoreParams, js/render-operational.js); 0 keeps them as saved
       ['opShoreline', 'Shoreline', 'centred', [-1, 1], 'Crisp geometric to soft irregular banks'],
     ], 'operational'],
-    ['Routes & settlements', [
+    ['Marsh', [['opMarsh', 'Marsh ground', 'color'], ['opReed', 'Marsh reeds', 'color']], 'operational'],
+    ['Roads', [
       ['opRoad', 'Main road', 'color'], ['opLane', 'Secondary road', 'color'], ['opTrack', 'Track dashes', 'color'], ['opRail', 'Railroad', 'color'],
       ['opVerge', 'Road edging', 'color'], ['opBridge', 'Bridge deck', 'color'],
       ['opDirect', 'Straight roads', 'check'], ['roadWidth', 'Road width', 'centred', [0.35, 1.8], 'Narrow to wide roads', 'relative'],
+    ], 'operational'],
+    ['Settlements', [
+      ['opTowns', 'Settlements', 'select', [['auto', 'By tier'], ['dots', 'All circles'], ['blocks', 'All buildings']]],
       ['opDot', 'Village circle', 'color'], ['opRim', 'Town border', 'color'], ['opCity', 'City ground', 'color'],
       ['opRoof', 'Town buildings', 'color'], ['opCityRoof', 'City buildings', 'color'],
-      ['opTowns', 'Settlements', 'select', [['auto', 'By tier'], ['dots', 'All circles'], ['blocks', 'All buildings']]],
       ['buildingScale', 'Building size', 'centred', [0.3, 1.5], 'Small to large buildings'],
     ], 'operational'],
-    ['Lettering & numbers', [
+    ['Labels', [
       ['opLabelFont', 'Place name font', 'select', MM.FONTS],
-      ['opInk', 'Town & city ink', 'color'], ['opVillageInk', 'Village ink', 'color'],
-      ['opHalo', 'Label halo', 'color'], ['opCoord', 'Hex numbers ink', 'color'],
-      ['opCoords', 'Hex numbers', 'check'], ['opPeaks', 'Summits', 'check'], ['opLevels', 'Elevation numbers', 'check'],
+      ['opInk', 'Town & city ink', 'color'], ['opVillageInk', 'Village ink', 'color'], ['opHalo', 'Label halo', 'color'],
     ], 'operational'],
-    // imperial survey (js/render-imperial.js); its printing-method chips are in impPresetSection
-    ['Engraving', [
-      ['impRelief', 'Hachures', 'centred', [0, 2], 'Faint to heavy hill hachures'],
-      ['impWoodStyle', 'Woodland', 'select', MM.imperialWoodStyles.map(([k, label]) => [k, label])],
-      ['impWoods', 'Wood density', 'centred', [0.3, 1.8], 'Sparse to dense woodland marks'],
-      ['impWater', 'Water-lining', 'centred', [0, 1.6], 'Plain to closely lined water'],
-      ['roadWidth', 'Road width', 'centred', [0.35, 2.0], 'Narrow to wide roads', 'relative'],
-      ['buildingScale', 'Building size', 'centred', [0.3, 1.5], 'Small to large buildings'],
-    ], 'imperial'],
-    ['Paper & press', [
+    ['Grid & numbers', [['opCoords', 'Hex numbers', 'check'], ['opCoord', 'Hex numbers ink', 'color']], 'operational'],
+
+    // imperial survey (js/render-imperial.js); its printing-method tiles are in impPrintingDrawer
+    ['Paper', [
       ['impPaper', 'Rag paper', 'color'], ['impInk', 'Ink', 'color'], ['impInkThin', 'Thin ink', 'color'],
       ['impTooth', 'Paper tooth', 'centred', [0, 2], 'Smooth to toothy paper'],
       ['impPatina', 'Age patina', 'centred', [0, 2], 'Fresh to aged sheet'],
       ['impBite', 'Intaglio bite', 'centred', [0, 2], 'Clean to inky, broken lines'],
       ['impNeatline', 'Neatline border', 'check'],
     ], 'imperial'],
+    // Hand tints shows with the Hand-Tinted printing, Colour plates with Chromo (buildStyleForm)
     ['Hand tints', [
       ['impWash', 'Wash strength', 'centred', [0, 2], 'Pale to strong washes'],
       ['impWaterTint', 'Open water', 'color'], ['impShoreTint', 'Water at the bank', 'color'],
@@ -3716,12 +3794,39 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       ['impPlates', 'Plate strength', 'centred', [0, 2], 'Faint to strong colour plates'],
       ['impAccent', 'Flat tints', 'centred', [0, 2], 'Faint to strong flat tints'],
     ], 'imperial'],
-    ['Lettering', [
-      ['impLettering', 'Type', 'select', [['hybrid', 'Cormorant & Crimson'], ['cormorant', 'Cormorant throughout'], ['baskerville', 'Baskerville & Crimson']]],
-      ['impType', 'Lettering ink', 'color'],
+    ['Relief', [
+      ['impRelief', 'Hachures', 'centred', [0, 2], 'Faint to heavy hill hachures'],
       ['impSpots', 'Spot heights', 'select', [['off', 'None'], ['metres', 'In metres'], ['levels', 'As levels']]],
     ], 'imperial'],
+    ['Woods', [
+      ['impWoodStyle', 'Woodland', 'select', MM.imperialWoodStyles.map(([k, label]) => [k, label])],
+      ['impWoods', 'Wood density', 'centred', [0.3, 1.8], 'Sparse to dense woodland marks'],
+    ], 'imperial'],
+    ['Water', [['impWater', 'Water-lining', 'centred', [0, 1.6], 'Plain to closely lined water']], 'imperial'],
+    ['Roads', [['roadWidth', 'Road width', 'centred', [0.35, 2.0], 'Narrow to wide roads', 'relative']], 'imperial'],
+    ['Settlements', [['buildingScale', 'Building size', 'centred', [0.3, 1.5], 'Small to large buildings']], 'imperial'],
+    ['Labels', [
+      ['impLettering', 'Type', 'select', [['hybrid', 'Cormorant & Crimson'], ['cormorant', 'Cormorant throughout'], ['baskerville', 'Baskerville & Crimson']]],
+      ['impType', 'Lettering ink', 'color'],
+    ], 'imperial'],
+
+    // shared, after each look's own lettering (a look's font and inks come first)
+    ['Labels', [
+      ['labelFont', 'Settlement font', 'select', MM.FONTS], ['labelWeight', 'Weight', 'select', [400, 500, 600, 700], true],
+      ['labelColor', 'Colour', 'color'], ['labelSize', 'Default size', 'range', 0.08, 0.6, 0.01],
+      ['labelSpacing', 'Letter spacing', 'range', -0.5, 3, 0.05], ['labelRot', 'Default rotation', 'range', -180, 180, 1],
+      ['labelUpper', 'Settlement names in capitals', 'check'],
+    ]],
   ];
+  // the shared groups, in order, under their category headings
+  const STYLE_CATEGORIES = [
+    ['Paper & colour', ['Paper', 'Hand tints', 'Colour plates']],
+    ['Land & water', ['Relief', 'Woods', 'Fields', 'Field parcels', 'Water', 'Marsh']],
+    ['Routes & settlements', ['Roads', 'Settlements', 'Fieldworks', 'Network points']],
+    ['Labels & markings', ['Labels', 'Area borders', 'Grid & numbers']],
+  ];
+  // numbers printed on the hexes: hidden with the grid (MM.Kinds.hiddenGrid)
+  const HEX_NUMBER_KEYS = new Set(['opCoords', 'opCoord', 'opPeaks', 'opLevels', 'staffNumbers', 'staffCheck']);
   // style sliders: sizes and spacings move on a ratio scale; real units keep their units instead of 1.00×
   const STYLE_LOG = new Set(['washScale', 'slopeWidth', 'slopeDotSize', 'slopeDotSpacing', 'forestDotSize', 'forestDotSpacing',
     'marshSpacing', 'worksWidth', 'roadWidth', 'buildingScale', 'labelSize', 'gridWidth', 'gridTick']);
@@ -3732,58 +3837,88 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     netDot: (v) => `${v.toFixed(2)} mm`, netKeyDot: (v) => `${v.toFixed(2)} mm`, netLabel: (v) => `${v.toFixed(1)} mm`, netKeyLabel: (v) => `${v.toFixed(1)} mm`,
   };
 
-  const swatches = (list) => `<span class="sws" aria-hidden="true">${list.map((c) => `<span class="sw" style="background:${c}"></span>`).join('')}</span>`;
-  /* Operational look: seasonal colour presets (MM.operationalPresets), populating editable op* colour pickers. */
-  function opPaletteSection() {
-    const sec = el('section'), presets = MM.operationalPresets;
-    const active = MM.operationalPresetName(doc.style.opPreset);
-    const chips = MM.ui.chips(active, Object.entries(presets).map(([key, p]) => ({ value: key, title: p.note,
-      html: swatches([p.bands[0], p.bands[3], p.wood, p.road, p.water]) + p.name })), {
+  /* Compact swatch-tile drawer for Watercolour seasons. Returns null when colours no longer match a stock preset. */
+  function wcSeasonDrawer() {
+    const body = el('div', { className: 'ui-lookDrawerBody' });
+    const note = el('p', { className: 'ui-lookNote' });
+    const choices = Object.entries(MM.PALETTES).map(([key, p]) => ({
+      value: key, label: p.label, title: `Apply ${p.label.toLowerCase()} colours`,
+      swatches: [p.levels[0], p.levels[3], p.forestColors[0], p.riverFill],
+    }));
+    const tiles = MM.ui.chips(MM.matchPalette(doc.style), choices, {
+      layout: 'tiles', ariaLabel: 'Season',
+      onPick: (key) => { snapshot(); MM.applyPalette(doc.style, key); buildStyleForm(); buildToolOptions(); changed(); },
+    });
+    const sync = () => {
+      const match = MM.matchPalette(doc.style);
+      tiles.setSelected(match);
+      note.textContent = match ? `${MM.PALETTES[match].label} preset · colours only` : 'Custom colours · click a season to apply';
+    };
+    sync();
+    body.append(tiles, note);
+    return { node: body, sync };
+  }
+  /* Operational look: seasonal swatch-tile drawer populating editable op* colour pickers. */
+  function opSeasonDrawer() {
+    const body = el('div', { className: 'ui-lookDrawerBody' }), presets = MM.operationalPresets;
+    const note = el('p', { className: 'ui-lookNote' });
+    const choices = Object.entries(presets).map(([key, p]) => ({
+      value: key, label: p.name, title: p.note,
+      swatches: [p.bands[0], p.bands[3], p.wood, p.road, p.water],
+    }));
+    const tiles = MM.ui.chips(MM.matchOperationalPalette(doc.style), choices, {
+      layout: 'tiles', ariaLabel: 'Season',
       onPick: (key) => { snapshot(); MM.applyOperationalPalette(doc.style, key); buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
     });
-    sec.append(el('h3', { textContent: 'Season', title: 'Seasons change colours only; strengths, sizes, fonts and geometry stay.' }), chips);
-    sec.append(el('p', { className: 'help', textContent: (presets[active] || presets.summer).note }));
-    return sec;
+    const sync = () => {
+      const match = MM.matchOperationalPalette(doc.style);
+      tiles.setSelected(match);
+      note.textContent = match ? presets[match].note : 'Custom colours · click a season to apply';
+    };
+    sync();
+    body.append(tiles, note);
+    return { node: body, sync };
   }
-  /* Imperial Survey: the printing method. Each keeps its own colours, so switching loses nothing. */
-  function impPresetSection() {
-    const sec = el('section'), st = doc.style;
-    const chips = MM.ui.chips(st.impPreset || 'bw', MM.imperialPresets.map(([value, label, title]) => ({ value, label, title })), {
+  /* Imperial Survey: printing-method tile drawer. Each keeps its own colours, so switching loses nothing. */
+  const IMP_DOTS = { bw: ['#f2ebdc', '#888071', '#25231e'], tinted: ['#f2ebdc', '#b8cf9c', '#88b9c6'], chromo: ['#b06c42', '#5280a8', '#25231e'] };
+  const IMP_SHORT = { bw: 'Copperplate', tinted: 'Hand-Tinted', chromo: 'Chromo' };
+  function impPrintingDrawer() {
+    const body = el('div', { className: 'ui-lookDrawerBody' }), st = doc.style;
+    const active = st.impPreset || 'bw';
+    const note = el('p', { className: 'ui-lookNote', textContent: (MM.imperialPresets.find((p) => p[0] === active) || MM.imperialPresets[0])[2] });
+    const tiles = MM.ui.chips(active, MM.imperialPresets.map(([value, label, title]) => ({
+      value, label: IMP_SHORT[value] || label, title: `${label}: ${title}`, dots: IMP_DOTS[value],
+    })), {
+      layout: 'tiles', ariaLabel: 'Printing method',
       onPick: (key) => { snapshot(); st.impPreset = key; buildStyleForm(); buildToolOptions(); changed(); },
     });
-    sec.append(el('h3', { textContent: 'Printing', title: 'How the engraved plate is printed. Every colour stays editable.' }), chips);
-    sec.append(el('p', { className: 'help', textContent: MM.imperialPresets.find((p) => p[0] === (st.impPreset || 'bw'))[2] }));
-    return sec;
+    body.append(tiles, note);
+    return { node: body, sync: () => {} };
   }
-  /* Staff look: roads and elevation as switches. Tint and shading are one saved key (staffMode A–D); each switch's
-     strength slider (centred on the look's default) shows while it is on. Check hexes also appears in exports. */
-  function staffSection() {
-    const sec = el('section'), st = doc.style;
-    const tint = () => ['B', 'D'].includes(st.staffMode), shade = () => ['C', 'D'].includes(st.staffMode);
-    const setMode = (t, h) => { st.staffMode = t ? (h ? 'D' : 'B') : (h ? 'C' : 'A'); };
-    const toggle = (label, read, write, tip, strength) => {
-      let level = null;
-      const box = MM.ui.toggle(read(), (on) => { snapshot(); write(on); if (level) level.hidden = !read(); changed(); }, { title: tip });
-      sec.append(row(label, box, { title: tip }));
-      if (strength) {
-        const [key, max, min] = strength;
-        level = row('Strength', centredSlider(st, key, MM.DEFAULT_STYLE[key], [min, max], 'Lighter to stronger'));
-        level.querySelector('input').setAttribute('aria-label', label + ' strength');
-        level.hidden = !read();
-        sec.append(level);
-      }
-    };
-    sec.append(el('h3', { textContent: 'Roads & relief' }));
-    toggle('Straight roads', () => st.staffGeometry === 'straight', (v) => { st.staffGeometry = v ? 'straight' : 'smooth'; }, 'Straight runs with rounded bends; off for smooth curves');
-    toggle('Level tint', tint, (v) => setMode(v, shade()), 'Darken each level up', ['staffTint', 0.21, 0.005]);
-    toggle('Relief shading', shade, (v) => setMode(tint(), v), 'Light the slopes from the north-west', ['staffShade', 0.65, 0.01]);
-    toggle('Major contours', () => st.staffMajor !== false, (v) => { st.staffMajor = v; }, 'A line between game levels');
-    toggle('Intermediate contours', () => !!st.staffMinor, (v) => { st.staffMinor = v; }, 'Fine lines between the levels');
-    if (!MM.Kinds.hiddenGrid(doc)) {
-      toggle('Elevation numbers', () => !!st.staffNumbers, (v) => { st.staffNumbers = v; }, 'Level numbers on raised hexes, in the map and the export');
-      toggle('Check hexes', () => !!st.staffCheck, (v) => { st.staffCheck = v; }, 'Each hex centre shows its terrain (W woods, M marsh, L lake, F field, C clear) and level, including in exports');
+  /* Staff look's on/off switches ('switch' items in STYLE_UI). Level tint and relief shading share the saved key
+     staffMode A–D; a switch with a strength shows its slider (centred on the look's default) while it is on. */
+  const staffMode = (st) => ({ tint: ['B', 'D'].includes(st.staffMode), shade: ['C', 'D'].includes(st.staffMode) });
+  const setStaffMode = (st, tint, shade) => { st.staffMode = tint ? (shade ? 'D' : 'B') : (shade ? 'C' : 'A'); };
+  const STYLE_SWITCHES = {
+    staffGeometry: { read: (st) => st.staffGeometry === 'straight', write: (st, v) => { st.staffGeometry = v ? 'straight' : 'smooth'; }, tip: 'Straight runs with rounded bends; off for smooth curves' },
+    staffTint: { read: (st) => staffMode(st).tint, write: (st, v) => setStaffMode(st, v, staffMode(st).shade), tip: 'Darken each level up', strength: [0.005, 0.21] },
+    staffShade: { read: (st) => staffMode(st).shade, write: (st, v) => setStaffMode(st, staffMode(st).tint, v), tip: 'Light the slopes from the north-west', strength: [0.01, 0.65] },
+    staffMajor: { read: (st) => st.staffMajor !== false, write: (st, v) => { st.staffMajor = v; }, tip: 'A line between game levels' },
+    staffMinor: { read: (st) => !!st.staffMinor, write: (st, v) => { st.staffMinor = v; }, tip: 'Fine lines between the levels' },
+    staffNumbers: { read: (st) => !!st.staffNumbers, write: (st, v) => { st.staffNumbers = v; }, tip: 'Level numbers on raised hexes, in the map and the export' },
+    staffCheck: { read: (st) => !!st.staffCheck, write: (st, v) => { st.staffCheck = v; }, tip: 'Each hex centre shows its terrain (W woods, M marsh, L lake, F field, C clear) and level, including in exports' },
+  };
+  function styleSwitch(sec, key, label) {
+    const st = doc.style, { read, write, tip, strength } = STYLE_SWITCHES[key];
+    let level = null;
+    const box = MM.ui.toggle(read(st), (on) => { snapshot(); write(st, on); if (level) level.hidden = !read(st); changed(); }, { title: tip });
+    sec.append(row(label, box, { title: tip }));
+    if (strength) {
+      level = row('Strength', centredSlider(st, key, MM.DEFAULT_STYLE[key], strength, 'Lighter to stronger'));
+      level.querySelector('input').setAttribute('aria-label', label + ' strength');
+      level.hidden = !read(st);
+      sec.append(level);
     }
-    return sec;
   }
 
   /* A centred slider (−100 … 0 … +100, double-click resets to 0) over a style value: 0 is `def`, the ends are
@@ -3796,28 +3931,58 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     });
   }
 
+  const lookCaptions = { watercolour: 'Painted washes', imperial: 'Engraved slopes', staff: 'Fine contour lines', operational: 'Flat colour bands' };
+  const lookImage = name => 'assets/look-' + name + '.jpg';
+  // Each group's caption and close-up tile in assets/details/: one value, or one per look (watercolour's is the fallback).
+  const detailSamples = {
+    Paper: [{ watercolour: 'Wash · Grain · Ageing', staff: 'Paper colour', operational: 'Paper · Mottling · Grain', imperial: 'Paper · Ink · Press' },
+      { watercolour: 'wc-paper', staff: 'st-survey', operational: 'op-relief', imperial: 'imp-paper' }],
+    'Hand tints': ['Wash strength · Feature colours', 'imp-tints'],
+    'Colour plates': ['Relief · Water · Plate strength', 'imp-plates'],
+    Relief: [{ watercolour: 'Hill shape · Slope shading', staff: 'Contours · Tint · Shading', operational: 'Level colours · Slope contrast', imperial: 'Hachures · Spot heights' },
+      { watercolour: 'wc-elevation', staff: 'st-roads', operational: 'op-relief', imperial: 'imp-engraving' }],
+    Woods: [{ watercolour: 'Tree density · Forest edges', staff: 'Woodland · Edge · Trees', operational: 'Canopy · Density · Coverage', imperial: 'Woodland style · Density' },
+      { watercolour: 'wc-woods', staff: 'st-woods', operational: 'op-woods', imperial: 'imp-engraving' }],
+    Fields: [{ watercolour: 'Hatching colour · Strength', operational: 'Field ground · Ditches · Crops' }, { watercolour: 'wc-fields', operational: 'op-fields' }],
+    'Field parcels': ['Parcel colours · Texture', 'wc-parcels'],
+    Water: [{ watercolour: 'Shoreline · Flow streaks', staff: 'Water colour', operational: 'Water · Banks · Shoreline', imperial: 'Water-lining' },
+      { watercolour: 'wc-water', staff: 'st-survey', operational: 'op-fields', imperial: 'imp-engraving' }],
+    Marsh: [{ watercolour: 'Wetness · Reeds', operational: 'Marsh ground · Reeds' }, { watercolour: 'wc-marsh', operational: 'op-fields' }],
+    Roads: [{ watercolour: 'Road width · Bridges · Railways', staff: 'Colour · Straight roads · Width', operational: 'Road colours · Straight roads · Width', imperial: 'Road width' },
+      { watercolour: 'wc-roads', staff: 'st-roads', operational: 'op-routes', imperial: 'imp-engraving' }],
+    Settlements: [{ watercolour: 'Buildings · Roofs · Walls', staff: 'Buildings · City ground · Size', operational: 'Town symbols · Colours · Size', imperial: 'Building size' },
+      { watercolour: 'wc-settlements', staff: 'st-survey', operational: 'op-routes', imperial: 'imp-engraving' }],
+    Fieldworks: [{ watercolour: 'Fortifications · Earthworks', staff: 'Size · Detail · Parade ground' }, 'wc-fieldworks'],
+    'Network points': ['Town dots · Names', 'campaign-points'],
+    Labels: [{ watercolour: 'Place names · Size · Spacing', operational: 'Font · Inks · Halo · Size', imperial: 'Typeface · Ink · Size' },
+      { watercolour: 'wc-labels', operational: 'op-lettering', imperial: 'imp-lettering' }],
+    'Area borders': ['Line weight · Area numbers', 'area-borders'],
+    'Grid & numbers': [{ watercolour: 'Grid lines · Marker colours', staff: 'Grid · Check hexes · Markers', operational: 'Grid · Hex numbers · Markers' }, 'wc-grid'],
+  };
+  const forLook = (v, look) => (v && typeof v === 'object' ? (v[look] ?? v.watercolour) : v);
+  function detailHeader(group, look) {
+    const [caption, art] = detailSamples[group] || ['', null];
+    const sample = el('span'), file = forLook(art, look);
+    sample.style.backgroundImage = 'url("' + (file ? 'assets/details/' + file + '.jpg' : lookImage(look)) + '")';
+    return { sample, summary: forLook(caption, look) || '' };
+  }
+
   function buildStyleForm() {
     const box = $('#styleForm');
+    rememberGroups(box);
     clearControls(box);
     const L = MM.Kinds.lookFor(doc), look = L.name;
     // Look: which renderer draws the map. Each keeps its own settings, so switching back and forth loses nothing.
-    const looks = MM.ui.chips(look, Object.values(MM.LOOKS).filter((l) => MM.Kinds.hasLook(doc, l)).map(({ name, label, tip }) => ({ value: name, label, title: tip })), {
+    // Presets (seasons / printing method) expand inside the active card; looks without presets (Staff) stay closed.
+    const drawers = { watercolour: wcSeasonDrawer(), imperial: impPrintingDrawer(), operational: opSeasonDrawer() };
+    const syncActiveDrawer = () => { if (drawers[look]) drawers[look].sync(); };
+    const looks = MM.ui.chips(look, Object.values(MM.LOOKS).filter((l) => MM.Kinds.hasLook(doc, l)).map(({ name, label, tip }) => ({
+      value: name, label, title: tip, image: lookImage(name), caption: lookCaptions[name], drawer: drawers[name]?.node,
+    })), {
+      ariaLabel: 'Map style',
       onPick: (name) => { snapshot(); doc.style.look = name; buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
     });
-    const lookSec = el('section');
-    lookSec.append(el('h3', { textContent: 'Look', title: 'Which art style draws the map. Each keeps its own settings.' }), looks);
-    box.append(lookSec);
-    if (look === 'operational') box.append(opPaletteSection());
-    if (look === 'staff') box.append(staffSection());
-    if (look === 'imperial') box.append(impPresetSection());
-    // a season can be applied again (it resets its colours), so the chip that is on still applies
-    const seasons = el('div', { className: 'chips ui-chips' });
-    for (const name in MM.PALETTES) {
-      const p = MM.PALETTES[name];
-      seasons.append(MM.ui.button('', () => { snapshot(); MM.applyPalette(doc.style, name); buildStyleForm(); buildToolOptions(); changed(); },
-        { pressed: doc.style.palette === name, title: `Apply ${p.label.toLowerCase()} colours`, icon: swatches([p.levels[0], p.levels[3], p.forestColors[0], p.riverFill]) + p.label }));
-    }
-    const more = el('button', { className: 'icon', ariaLabel: 'Style file options', title: 'Style file: reset, export, import', innerHTML: '⋯' });
+    const more = el('button', { className: 'icon', ariaLabel: 'Style file options', title: 'Style file: export, import, reset', innerHTML: MM.Icons.svg('dots') });
     menuButton(more, [
       ['Export style…', () => download(new Blob([MM.Files.encode(doc.style, 'style')], { type: 'application/json' }), 'map-style.json')],
       ['Import style…', () => pickFile((txt) => { const style = MM.Files.readStyle(txt); snapshot(); doc.style = style; buildStyleForm(); buildToolOptions(); changed(); })],
@@ -3825,47 +3990,57 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, MM.Kinds.STYLE[MM.Kinds.of(doc)]))); buildStyleForm(); buildToolOptions(); changed(); }],
     ]);
     const head = el('div', { className: 'stylehead' });
-    head.append(el('h3', { textContent: L.seasons ? 'Season' : 'Style file', title: L.seasons ? 'Seasons change colours only; strengths, sizes and fonts stay.' : 'Reset, export or import the style' }), more);
-    const top = el('section');
-    top.append(head);
-    if (L.seasons) top.append(seasons);
-    box.append(top);
-    // one group open at a time; remember which across rebuilds
-    const kindStyle = MM.Kinds.STYLE[MM.Kinds.of(doc)];
+    head.append(el('h3', { textContent: 'Map style', title: 'Which art style draws the map. Each keeps its own settings.' }), more);
+    const lookSec = el('section');
+    lookSec.append(head, looks);
+    box.append(lookSec);
+    const details = el('section');
+    details.append(el('h3', { textContent: 'Map details' }));
+    box.append(details);
+    // gather each shared group's items for this map kind and look, then lay the groups out by category
+    const groups = new Map(), ignores = new Set(L.ignores || []), hidden = MM.Kinds.hiddenGrid(doc);
     for (const [group, items, tag] of STYLE_UI) {
-      // each kind of map shows the groups it has something to style with (js/kinds.js); a look's own groups show in it
+      // each kind of map shows the groups it has something to style with (js/kinds.js); a look's own items show in it
       if (!MM.Kinds.showsStyle(doc, group, tag)) continue;
       if (tag && !MM.Kinds.KINDS.includes(tag) && tag !== look) continue;
       if (look === 'imperial' && ((group === 'Hand tints' && doc.style.impPreset !== 'tinted') || (group === 'Colour plates' && doc.style.impPreset !== 'chromo'))) continue;
-      const d = el('details', { className: 'acc', open: S.styleOpen === group });
-      d.append(el('summary', { textContent: group }));
-      d.addEventListener('toggle', () => {
-        if (d.open) { S.styleOpen = group; box.querySelectorAll('details.acc').forEach((o) => { if (o !== d) o.open = false; }); }
-        else if (S.styleOpen === group) S.styleOpen = null;
-      });
-      const body = el('div', { className: 'accbody' });
-      const hidden = MM.Kinds.hiddenGrid(doc);
-      for (const [key, label, type, a, b, c] of items) {
-        if (look === 'operational' && (key === 'labelFont' || key === 'labelWeight' || key === 'labelColor')) continue;
-        if (hidden && (key === 'opCoords' || key === 'opPeaks' || key === 'opLevels' || key === 'opCoord')) continue;
-        if (type === 'centred') {
-          // a kind's own starting value is the slider's middle; 'relative' ends are shares of it
-          const def = key in kindStyle ? kindStyle[key] : MM.getPath(MM.DEFAULT_STYLE, key);
-          body.append(row(label, centredSlider(doc.style, key, def, c === 'relative' ? [a[0] * def, a[1] * def] : a, b)));
-          continue;
-        }
-        let spec;
-        if (type === 'range') {
-          // a kind's own starting values are its defaults, and its sliders reach them
-          const def = key in kindStyle ? kindStyle[key] : MM.getPath(MM.DEFAULT_STYLE, key);
-          spec = { type, min: def < a ? def * 0.5 : a, max: def > b ? def * 2 : b, step: c, def, log: STYLE_LOG.has(key), unit: STYLE_UNITS[key] };
-        }
-        else if (type === 'select') spec = { type, options: a, numeric: !!b };
-        else spec = { type };
-        body.append(row(label, control(doc.style, key, spec, () => { changed(); if (key.startsWith('levels') || key.startsWith('forest') || key === 'fieldColor' || key.startsWith('parcel') || key === 'waterColor' || key === 'marshColor' || key.startsWith('opBands') || key === 'opWood' || key === 'opField' || key.startsWith('opCrops') || key === 'opWater' || key === 'opMarsh' || key.startsWith('staff') || key.startsWith('imp')) buildToolOptions(); })));
+      for (const item of items) {
+        if (ignores.has(item[0]) || (hidden && HEX_NUMBER_KEYS.has(item[0]))) continue;
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(item);
       }
-      d.append(body);
-      box.append(d);
+    }
+    const kindStyle = MM.Kinds.STYLE[MM.Kinds.of(doc)];
+    const listed = new Set(STYLE_CATEGORIES.flatMap(([, names]) => names));
+    const layout = STYLE_CATEGORIES.map(([name, names], i, all) =>
+      [name, [...names, ...(i === all.length - 1 ? [...groups.keys()].filter((g) => !listed.has(g)) : [])].filter((g) => groups.has(g))]);
+    for (const [categoryName, names] of layout) {
+      if (!names.length) continue;
+      const section = el('div');
+      section.append(category(categoryName));
+      details.append(section);
+      for (const group of names) {
+        const { sample, summary } = detailHeader(group, look);
+        const { body } = inspectorGroup(section, look + ':' + group, group, summary, sample, false, 'style');
+        for (const [key, label, type, a, b, c] of groups.get(group)) {
+          if (type === 'switch') { styleSwitch(body, key, label); continue; }
+          if (type === 'centred') {
+            // a kind's own starting value is the slider's middle; 'relative' ends are shares of it
+            const def = key in kindStyle ? kindStyle[key] : MM.getPath(MM.DEFAULT_STYLE, key);
+            body.append(row(label, centredSlider(doc.style, key, def, c === 'relative' ? [a[0] * def, a[1] * def] : a, b)));
+            continue;
+          }
+          let spec;
+          if (type === 'range') {
+            // a kind's own starting values are its defaults, and its sliders reach them
+            const def = key in kindStyle ? kindStyle[key] : MM.getPath(MM.DEFAULT_STYLE, key);
+            spec = { type, min: def < a ? def * 0.5 : a, max: def > b ? def * 2 : b, step: c, def, log: STYLE_LOG.has(key), unit: STYLE_UNITS[key] };
+          }
+          else if (type === 'select') spec = { type, options: a, numeric: !!b };
+          else spec = { type };
+          body.append(row(label, control(doc.style, key, spec, () => { changed(); syncActiveDrawer(); if (key.startsWith('levels') || key.startsWith('forest') || key === 'fieldColor' || key.startsWith('parcel') || key === 'waterColor' || key === 'marshColor' || key.startsWith('opBands') || key === 'opWood' || key === 'opField' || key.startsWith('opCrops') || key === 'opWater' || key === 'opMarsh' || key.startsWith('staff') || key.startsWith('imp')) buildToolOptions(); })));
+        }
+      }
     }
   }
 
@@ -4150,15 +4325,51 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     openExample(ex.name, () => selected);
   };
 
+  // Appearance belongs to this browser, independent of the map and its undo history.
+  const root = document.documentElement;
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  function syncTheme() {
+    const mode = root.dataset.appearance;
+    const dark = mode === 'auto' ? systemDark.matches : mode === 'dark';
+    root.dataset.theme = dark ? 'dark' : 'light';
+    for (const img of document.querySelectorAll('.homeMenu header img')) {
+      img.src = 'assets/brand/saddle.svg#' + (dark ? 'espresso' : 'app');
+    }
+    sheetCache = null;
+    if (home.hidden) drawView();
+  }
+  systemDark.addEventListener('change', () => {
+    if (root.dataset.appearance === 'auto') syncTheme();
+  });
+  syncTheme();
+
+  const options = $('#optionsDialog');
+  const appearance = MM.ui.segments(root.dataset.appearance, [['light', 'Light'], ['dark', 'Dark'], ['auto', 'Auto']], {
+    ariaLabel: 'Appearance',
+    onPick(mode) {
+      root.dataset.appearance = mode;
+      try { localStorage.setItem('hachure-theme', mode); } catch { /* Session only. */ }
+      syncTheme();
+    },
+  });
+  $('#appearance').append(row('Appearance', appearance, { stack: true, hint: 'Auto follows your system’s light or dark setting.' }));
+  options.querySelector('.btnrow').append(MM.ui.button('Done', () => options.close(), { tone: 'primary' }));
+  function openOptions() {
+    options.showModal();
+    appearance.querySelector('[aria-pressed=true]').focus();
+  }
+  $('#homeOptions').onclick = openOptions;
+
   // Home icon, project menu and editor controls
   $('#btnHome').onclick = showHome;
   menuButton($('#btnMenu'), [
-    ['Home', showHome],
     ['New map…', newMapDialog],
     ['Random map', randomMap],
     '-',
     ['Open…', openMap],
     ['Save project (.json)', saveJSON, 'Ctrl+S'],
+    '-',
+    ['Options…', openOptions],
   ]);
   $('#btnFit').onclick = fitView;
   $('#zoomIn').onclick = () => zoomCenter(1.25);

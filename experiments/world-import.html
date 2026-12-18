@@ -1,0 +1,1435 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hachure · Direct-Apply World Import Prototype</title>
+<style>
+:root {
+  --h-bg: #1e1d1a;
+  --h-panel: #262420;
+  --h-panel2: #2f2c27;
+  --h-field: #1a1916;
+  --h-well: #151412;
+  --h-line: #3e3a33;
+  --h-line2: #595348;
+  --h-text: #f2ecdd;
+  --h-muted: #b0a798;
+  --h-accent: #d3ad60;
+  --h-on-accent: #1f1912;
+  --h-ok: #78b878;
+  --h-warn: #e8b04b;
+  --h-danger: #e06c64;
+  --h-shadow: rgba(0, 0, 0, .35);
+  --h-r: 8px;
+  --h-r-in: 5px;
+  --h-h: 29px;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 13px/1.4 system-ui, -apple-system, sans-serif;
+  color: var(--foreground, var(--h-text));
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+.proto {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+/* Top prototype bar */
+.protoBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius, 10px);
+  background: var(--h-panel);
+  border: 1px solid var(--h-line);
+  color: var(--h-text);
+}
+.protoBar .steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.protoBar .lbl {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--h-muted);
+  margin-right: 4px;
+  font-weight: 700;
+}
+.pillBtn {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 13px;
+  border: 1px solid var(--h-line);
+  background: transparent;
+  color: var(--h-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: all .14s ease;
+}
+.pillBtn:hover { border-color: var(--h-line2); color: var(--h-text); }
+.pillBtn[aria-pressed="true"] {
+  background: var(--h-accent);
+  color: var(--h-on-accent);
+  border-color: var(--h-accent);
+  font-weight: 600;
+}
+
+/* Workspace */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 334px;
+  gap: 12px;
+  align-items: start;
+}
+@media (max-width: 680px) {
+  .workspace { grid-template-columns: 1fr; }
+}
+
+/* Left: Map Viewport */
+.viewport {
+  position: relative;
+  height: 620px;
+  border-radius: var(--radius, 10px);
+  overflow: hidden;
+  background: #2b2924;
+  border: 1px solid var(--h-line);
+  box-shadow: 0 4px 18px var(--h-shadow);
+  user-select: none;
+}
+.viewport canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+/* Floating canvas pills */
+.canvasPills {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.canvasPill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 10px 5px 12px;
+  border-radius: 999px;
+  background: rgba(26, 24, 21, .92);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--h-line2);
+  color: var(--h-text);
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .4);
+}
+.canvasPill .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--h-accent);
+}
+.canvasPill .pillAct {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 11px;
+  border: 1px solid var(--h-line2);
+  background: var(--h-panel2);
+  color: var(--h-text);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.canvasPill .pillAct:hover { border-color: var(--h-accent); }
+
+.importCard {
+  pointer-events: auto;
+  width: min(320px, 92%);
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(26, 24, 21, .94);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--h-line2);
+  color: var(--h-text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
+}
+.importCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.importBar {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--h-line);
+  margin: 8px 0;
+  overflow: hidden;
+}
+.importBar > i {
+  display: block;
+  height: 100%;
+  background: var(--h-accent);
+  border-radius: 3px;
+  transition: width .2s ease;
+}
+.importTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--h-muted);
+}
+.importTags span.done { color: var(--h-ok); }
+.importTags span.active { color: var(--h-accent); font-weight: 600; }
+
+/* Bottom bar over canvas: hint + direct-apply undo toast */
+.canvasFoot {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+.canvasHint {
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(26, 24, 21, .82);
+  color: var(--h-muted);
+  font-size: 11px;
+}
+.undoToast[hidden] { display: none; }
+.undoToast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 7px;
+  background: rgba(26, 24, 21, .92);
+  border: 1px solid var(--h-line2);
+  color: var(--h-text);
+  font-size: 11.5px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
+}
+.undoToast button {
+  border: 0;
+  background: transparent;
+  color: var(--h-accent);
+  font-weight: 600;
+  padding: 2px 4px;
+  font-size: 11.5px;
+}
+
+/* World Picker Modal */
+.pickerOverlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(18, 17, 15, .82);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 10;
+}
+.pickerOverlay[hidden] { display: none; }
+.pickerModal {
+  width: min(350px, 100%);
+  background: var(--h-panel);
+  border: 1px solid var(--h-line2);
+  border-radius: 12px;
+  padding: 16px;
+  color: var(--h-text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+}
+.pickerModal h3 { margin: 0 0 4px; font-size: 15px; }
+.pickerModal p { margin: 0 0 12px; font-size: 12px; color: var(--h-muted); }
+.presetList { display: grid; gap: 6px; margin-bottom: 12px; }
+.presetBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--h-line);
+  background: var(--h-field);
+  color: var(--h-text);
+}
+.presetBtn:hover { border-color: var(--h-line2); }
+.presetBtn[aria-pressed="true"] {
+  border-color: var(--h-accent);
+  background: color-mix(in srgb, var(--h-accent) 14%, var(--h-field));
+}
+.presetBtn strong { display: block; font-size: 13px; font-weight: 600; }
+.presetBtn small { display: block; font-size: 11.5px; color: var(--h-muted); margin-top: 1px; }
+.presetBtn .badge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: var(--h-panel2);
+  color: var(--h-muted);
+}
+
+/* Right: Inspector Panel */
+.inspector {
+  background: var(--h-panel);
+  border: 1px solid var(--h-line);
+  border-radius: var(--radius, 10px);
+  color: var(--h-text);
+  overflow: hidden;
+  box-shadow: 0 4px 18px var(--h-shadow);
+}
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border-bottom: 1px solid var(--h-line);
+  background: var(--h-field);
+}
+.tabs span {
+  text-align: center;
+  padding: 8px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--h-muted);
+}
+.tabs span.active {
+  color: var(--h-accent);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--h-accent);
+  background: var(--h-panel);
+}
+.panelBody {
+  padding: 12px 14px 16px;
+  height: 585px;
+  overflow-y: auto;
+}
+
+.cat {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--h-accent);
+  margin: 14px 0 6px;
+}
+.cat:first-child { margin-top: 2px; }
+
+/* Location overview */
+.locCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--h-r);
+  background: var(--h-field);
+  border: 1px solid var(--h-line);
+}
+.locCard strong { display: block; font-size: 13px; font-weight: 600; }
+.locCard small { display: block; font-size: 11px; color: var(--h-muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+.staleBanner {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border-radius: var(--h-r);
+  background: color-mix(in srgb, var(--h-warn) 13%, var(--h-field));
+  border: 1px solid color-mix(in srgb, var(--h-warn) 45%, transparent);
+}
+.staleBanner strong { display: block; font-size: 12.5px; color: var(--h-warn); }
+.staleBanner p { margin: 3px 0 8px; font-size: 11.5px; color: var(--h-muted); }
+
+.emptyBox {
+  padding: 18px 14px;
+  border-radius: var(--h-r);
+  background: var(--h-field);
+  border: 1px dashed var(--h-line2);
+  text-align: center;
+}
+.emptyBox strong { display: block; font-size: 14px; margin-bottom: 5px; }
+.emptyBox p { margin: 0 0 12px; font-size: 12px; color: var(--h-muted); line-height: 1.45; }
+
+/* Accordion cards */
+details.card { border-top: 1px solid var(--h-line); }
+details.card:last-of-type { border-bottom: 1px solid var(--h-line); }
+details.card > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 0;
+}
+details.card > summary::-webkit-details-marker { display: none; }
+.statusDot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.statusDot.ok { background: var(--h-ok); }
+.statusDot.stale { background: var(--h-warn); }
+.statusDot.muted { background: var(--h-line2); }
+
+.cardLabels { flex: 1; min-width: 0; }
+.cardTitle { display: block; font-size: 13px; font-weight: 600; color: var(--h-text); }
+.cardNote { display: block; font-size: 11px; color: var(--h-muted); margin-top: 1px; }
+.cardNote.stale { color: var(--h-warn); }
+details.card[open] > summary .cardTitle,
+details.card > summary:hover .cardTitle { color: var(--h-accent); }
+.chev {
+  width: 14px;
+  height: 14px;
+  color: var(--h-muted);
+  flex: none;
+  transform: rotate(-90deg);
+  transition: transform .16s ease;
+}
+details.card[open] > summary .chev { transform: none; color: var(--h-accent); }
+.cardBody { padding: 2px 0 11px; }
+
+/* Rows & controls */
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 152px;
+  align-items: center;
+  gap: 8px;
+  margin: 7px 0;
+  min-height: var(--h-h);
+}
+.row .lbl { font-size: 12px; color: #d6cfc0; line-height: 1.25; }
+.row .lbl small { display: block; font-size: 10.5px; color: var(--h-muted); }
+.row.check { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; }
+.row.refRow { grid-template-columns: 26px minmax(0, 1fr) 88px; gap: 6px; }
+
+.subGroup {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--h-line) 65%, transparent);
+}
+.subGroup > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--h-muted);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--h-h);
+  padding: 0 10px;
+  border-radius: var(--h-r);
+  border: 1px solid var(--h-line2);
+  background: var(--h-panel2);
+  color: var(--h-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.btn:hover:enabled { border-color: var(--h-accent); }
+.btn.primary { background: var(--h-accent); border-color: var(--h-accent); color: var(--h-on-accent); font-weight: 600; }
+.btn.small { height: 25px; padding: 0 8px; font-size: 11px; }
+.btn.pressed { background: var(--h-accent); border-color: var(--h-accent); color: var(--h-on-accent); font-weight: 600; }
+.btn:disabled { opacity: .42; cursor: default; }
+.btnRow { display: flex; gap: 6px; margin-top: 8px; }
+.btnRow > .btn { flex: 1 1 0; }
+
+.seg {
+  display: flex;
+  height: var(--h-h);
+  padding: 2px;
+  background: var(--h-well);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-r);
+}
+.seg button {
+  flex: 1 1 0;
+  border: 0;
+  border-radius: var(--h-r-in);
+  background: transparent;
+  color: var(--h-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0 3px;
+}
+.seg button[aria-pressed="true"] {
+  background: var(--h-accent);
+  color: var(--h-on-accent);
+  font-weight: 600;
+}
+
+select.ctl {
+  height: var(--h-h);
+  width: 100%;
+  padding: 0 7px;
+  border-radius: var(--h-r);
+  border: 1px solid var(--h-line);
+  background: var(--h-field);
+  color: var(--h-text);
+  font-size: 12px;
+}
+
+.sliderWrap { display: flex; align-items: center; gap: 6px; }
+.sliderWrap input[type="range"] { flex: 1; min-width: 0; accent-color: var(--h-accent); cursor: pointer; }
+.sliderWrap output { width: 34px; text-align: right; font-size: 11px; color: var(--h-muted); font-variant-numeric: tabular-nums; }
+
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 34px;
+  height: 19px;
+  border-radius: 10px;
+  background: #3a3631;
+  border: 1px solid #5a534a;
+  cursor: pointer;
+  margin: 0;
+}
+.switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #e0d9cb;
+  transition: transform .15s ease;
+}
+.switch:checked { background: var(--h-accent); border-color: var(--h-accent); }
+.switch:checked::before { transform: translateX(15px); background: var(--h-on-accent); }
+
+.eyeBtn {
+  width: 25px;
+  height: 25px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--h-line);
+  background: var(--h-field);
+  color: var(--h-muted);
+  padding: 0;
+}
+.eyeBtn[aria-pressed="true"] {
+  border-color: var(--h-accent);
+  color: var(--h-accent);
+  background: color-mix(in srgb, var(--h-accent) 12%, var(--h-field));
+}
+.eyeBtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+.help { margin: 5px 0 0; font-size: 11px; color: var(--h-muted); line-height: 1.4; }
+.disabledCard { opacity: .48; pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="proto">
+  <div class="protoBar">
+    <div class="steps" role="group" aria-label="Prototype stage">
+      <span class="lbl">Stage</span>
+      <button type="button" class="pillBtn" data-stage="unplaced">1. Unplaced</button>
+      <button type="button" class="pillBtn" data-stage="importing">2. Auto-import</button>
+      <button type="button" class="pillBtn" data-stage="ready">3. Direct tune</button>
+      <button type="button" class="pillBtn" data-stage="stale">4. Map moved</button>
+    </div>
+    <div class="steps" role="group" aria-label="Area preset">
+      <span class="lbl">Area</span>
+      <button type="button" class="pillBtn" data-area="waterloo">Waterloo (Hex)</button>
+      <button type="button" class="pillBtn" data-area="venice">Venice (Coastal)</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <!-- Left: Interactive Hex Map Canvas -->
+    <div class="viewport">
+      <canvas id="mapCanvas"></canvas>
+      <div class="canvasPills" id="canvasPills"></div>
+      <div class="canvasFoot">
+        <div class="canvasHint" id="canvasHint">Click any hex to simulate hand-painting</div>
+        <div class="undoToast" id="undoToast" hidden></div>
+      </div>
+
+      <!-- World Picker Modal -->
+      <div class="pickerOverlay" id="pickerModal" hidden>
+        <div class="pickerModal">
+          <h3>Choose map area</h3>
+          <p>Selecting an area automatically imports and applies elevation, terrain, shorelines, rivers, and roads.</p>
+          <div class="presetList" id="presetList"></div>
+          <div class="btnRow">
+            <button type="button" class="btn" id="pickerCancel">Cancel</button>
+            <button type="button" class="btn primary" id="pickerConfirm">Place &amp; import map</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Direct-Apply World Inspector -->
+    <aside class="inspector">
+      <div class="tabs">
+        <span>Edit</span>
+        <span>Map</span>
+        <span class="active">World</span>
+        <span>Style</span>
+      </div>
+      <div class="panelBody" id="panelBody"></div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(() => {
+  const AREAS = {
+    waterloo: {
+      id: 'waterloo',
+      name: 'Waterloo, Belgium',
+      coords: '50.674° N, 4.413° E',
+      scale: '450 m/hex · 3.2 × 3.2 km',
+      hasSea: false,
+      autoStep: 10,
+      badge: 'Inland · Hills, woods & roads',
+      settlements: [
+        { name: 'Mont-Saint-Jean', x: 0.48, y: 0.22 },
+        { name: 'La Haye Sainte', x: 0.49, y: 0.49 },
+        { name: 'Hougoumont', x: 0.24, y: 0.56 },
+        { name: 'La Belle Alliance', x: 0.52, y: 0.78 },
+        { name: 'Plancenoit', x: 0.78, y: 0.75 },
+      ],
+    },
+    venice: {
+      id: 'venice',
+      name: 'Venice Lagoon, Italy',
+      coords: '45.437° N, 12.336° E',
+      scale: '500 m/hex · 3.6 × 3.6 km',
+      hasSea: true,
+      autoStep: 5,
+      badge: 'Coastal · Sea, islands & canals',
+      settlements: [
+        { name: 'Venezia', x: 0.52, y: 0.46 },
+        { name: 'Murano', x: 0.62, y: 0.24 },
+        { name: 'Mestre', x: 0.19, y: 0.28 },
+        { name: 'Lido', x: 0.80, y: 0.68 },
+      ],
+    },
+  };
+
+  const COLS = 11, ROWS = 8;
+  function buildGrid(areaId) {
+    const hexes = [];
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const nx = (c + (r % 2) * 0.5) / COLS;
+        const ny = r / ROWS;
+        let elevM = 105, treePct = 0, fieldPct = 0, marshPct = 0, seaShare = 0;
+        if (areaId === 'waterloo') {
+          const northRidge = Math.exp(-Math.pow((ny - 0.26) / 0.16, 2)) * 28;
+          const southRidge = Math.exp(-Math.pow((ny - 0.74) / 0.18, 2)) * 24;
+          const hill = Math.sin(nx * 5.2 + 0.5) * 6;
+          elevM = Math.round(104 + northRidge + southRidge + hill);
+          // Continuous tree cover % so Forest density (Less / Balanced / More) visibly changes hexes!
+          const w1 = Math.exp(-Math.pow((nx - 0.18) / 0.16, 2) - Math.pow((ny - 0.62) / 0.20, 2));
+          const w2 = Math.exp(-Math.pow((nx - 0.82) / 0.15, 2) - Math.pow((ny - 0.22) / 0.20, 2));
+          treePct = Math.round(Math.min(1, Math.max(w1, w2)) * 90);
+          fieldPct = (nx > 0.30 && nx < 0.76 && ny > 0.24 && ny < 0.74 && treePct < 45) ? 75 : 15;
+          marshPct = (nx > 0.67 && ny > 0.52 && ny < 0.70) ? 62 : 0;
+        } else {
+          const distIsland = Math.hypot((nx - 0.52) * 1.1, (ny - 0.48) * 1.4);
+          const distLido = Math.abs(nx - (0.83 - ny * 0.12));
+          if (nx < 0.24 + Math.sin(ny * 4) * 0.05) {
+            seaShare = nx > 0.19 ? 0.32 : 0.04;
+            elevM = Math.round(4 + (0.28 - nx) * 35);
+            treePct = ny < 0.52 ? 68 : 25;
+            fieldPct = ny >= 0.52 ? 70 : 15;
+          } else if (distIsland < 0.17) {
+            seaShare = distIsland > 0.12 ? 0.38 : 0.10;
+            elevM = 6;
+          } else if (distLido < 0.065) {
+            seaShare = 0.42;
+            elevM = 5;
+            treePct = 58;
+          } else {
+            seaShare = 0.92;
+            elevM = 0;
+          }
+        }
+        hexes.push({ key: `${c},${r}`, c, r, nx, ny, elevM, treePct, fieldPct, marshPct, seaShare });
+      }
+    }
+    return hexes;
+  }
+
+  const defaultSettings = (areaId) => ({
+    // Elevation
+    elevOn: true,
+    elevStep: AREAS[areaId].autoStep,
+    elevAuto: true,
+    elevKeepHand: true,
+    // Terrain
+    terrainOn: true,
+    includeFields: true,
+    forestDensity: 'balanced', // 'less' (65%) | 'balanced' (50%) | 'more' (35%)
+    includeMarsh: true,
+    terrainKeepHand: true,
+    // Shorelines
+    coastOn: true,
+    coastAlign: 'guided', // 'natural' | 'guided' | 'hex'
+    coastDetail: 55,
+    coastShare: 0.5,      // 0.25 | 0.5 | 0.75
+    coastHexRule: 'clear', // 'clear' | 'all' | 'none'
+    // Rivers
+    riversOn: true,
+    riverCourse: 'edges', // 'edges' | 'real'
+    riverFreedom: 50,
+    riverW: 'med',
+    canalW: 'narrow',
+    streamW: 'narrow',
+    ditchW: 'off',
+    riverKeepHand: true,
+    // Roads (4 clean cartographic tiers replacing 9 OSM highway tags)
+    roadsOn: true,
+    roadMain: 'chaussee',   // motorway, trunk, primary
+    roadRegional: 'road',   // secondary, tertiary
+    roadLocal: 'road',      // minor / unclassified
+    roadTrack: 'track',     // track, path, service
+    roadKeepHand: true,
+  });
+
+  const state = {
+    stage: 'ready', // 'unplaced' | 'importing' | 'ready' | 'stale'
+    areaId: 'waterloo',
+    openCard: 'roads',
+    pickerChoice: 'waterloo',
+    importProgress: 0,
+    importTimer: null,
+    grid: buildGrid('waterloo'),
+    cfg: defaultSettings('waterloo'),
+    handPainted: new Map(), // key -> 'forest' | 'clear'
+    history: [], // undo snapshots
+    lastAction: '',
+    ref: {
+      base: { on: false, opacity: 0.55, style: 'topo' },
+      places: { on: false, opacity: 0.9 },
+      hillshade: { on: false, opacity: 0.55 },
+      rawCover: { on: false, opacity: 0.5 },
+    },
+  };
+
+  function commit(label, fn) {
+    state.history.push({ cfg: { ...state.cfg }, hand: new Map(state.handPainted) });
+    if (state.history.length > 25) state.history.shift();
+    fn();
+    state.lastAction = label;
+    renderAll();
+  }
+
+  function undo() {
+    const prev = state.history.pop();
+    if (!prev) return;
+    state.cfg = prev.cfg;
+    state.handPainted = prev.hand;
+    state.lastAction = '';
+    renderAll();
+  }
+
+  // ---------- Stage & Area ----------
+  function setArea(areaId) {
+    state.areaId = areaId;
+    state.pickerChoice = areaId;
+    state.grid = buildGrid(areaId);
+    state.handPainted.clear();
+    state.cfg = defaultSettings(areaId);
+    state.history = [];
+    state.lastAction = '';
+    if (areaId === 'venice') state.openCard = 'coast';
+    renderAll();
+  }
+
+  function runAutoImport(targetAreaId) {
+    if (state.importTimer) clearInterval(state.importTimer);
+    if (targetAreaId && targetAreaId !== state.areaId) {
+      state.areaId = targetAreaId;
+      state.grid = buildGrid(targetAreaId);
+      state.handPainted.clear();
+      state.cfg = defaultSettings(targetAreaId);
+    }
+    state.stage = 'importing';
+    state.importProgress = 10;
+    state.lastAction = '';
+    renderAll();
+    state.importTimer = setInterval(() => {
+      state.importProgress = Math.min(100, state.importProgress + 18);
+      if (state.importProgress >= 100) {
+        clearInterval(state.importTimer);
+        state.importTimer = null;
+        state.stage = 'ready';
+        state.lastAction = `Imported ${AREAS[state.areaId].name}`;
+      }
+      renderAll();
+    }, 220);
+  }
+
+  function setStage(stage) {
+    if (state.importTimer) { clearInterval(state.importTimer); state.importTimer = null; }
+    if (stage === 'importing') { runAutoImport(state.areaId); return; }
+    state.stage = stage;
+    renderAll();
+  }
+
+  // ---------- Computed map state (always direct-applied!) ----------
+  const LEVEL_COLORS = ['#efe6cf', '#e2d2ae', '#d1b98a', '#be9f67', '#a68249'];
+  const TERRAIN_COLORS = {
+    forest: 'rgba(84, 122, 74, 0.72)',
+    field: 'rgba(205, 186, 118, 0.42)',
+    water: 'rgba(72, 134, 184, 0.80)',
+    marsh: 'rgba(112, 148, 126, 0.65)',
+  };
+
+  function getHexLevel(h) {
+    if (!state.cfg.elevOn) return 0;
+    let lo = Infinity;
+    for (const x of state.grid) if (x.elevM < lo) lo = x.elevM;
+    return Math.min(4, Math.max(0, Math.floor((h.elevM - lo) / state.cfg.elevStep)));
+  }
+
+  function getHexTerrain(h) {
+    if (state.cfg.terrainKeepHand && state.handPainted.has(h.key)) return state.handPainted.get(h.key);
+    const area = AREAS[state.areaId];
+    if (area.hasSea && state.cfg.coastOn && state.cfg.coastHexRule !== 'none' && h.seaShare >= state.cfg.coastShare) {
+      return 'water';
+    }
+    if (!state.cfg.terrainOn) return 'clear';
+    const treeNeed = state.cfg.forestDensity === 'less' ? 65 : state.cfg.forestDensity === 'more' ? 35 : 50;
+    if (state.cfg.includeMarsh && h.marshPct >= 40) return 'marsh';
+    if (h.treePct >= treeNeed) return 'forest';
+    if (state.cfg.includeFields && h.fieldPct >= 50) return 'field';
+    return 'clear';
+  }
+
+  // ---------- Canvas rendering ----------
+  const canvas = document.getElementById('mapCanvas');
+  const ctx = canvas.getContext('2d');
+  let cssW = 420, cssH = 620;
+
+  function syncCanvasSize() {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    cssW = rect.width; cssH = rect.height;
+    const bw = Math.round(cssW * dpr), bh = Math.round(cssH * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  new ResizeObserver(() => { syncCanvasSize(); drawMap(); }).observe(canvas);
+
+  function hexGeometry() {
+    const W = cssW, H = cssH;
+    const padX = 24, padY = 44;
+    const R = Math.min((W - padX * 2) / ((COLS + 0.5) * Math.sqrt(3)), (H - padY * 2) / (ROWS * 1.5 + 0.5));
+    const dx = R * Math.sqrt(3), dy = R * 1.5;
+    const ox = (W - (COLS - 0.5) * dx) / 2 + dx * 0.25;
+    const oy = (H - (ROWS - 1) * dy) / 2;
+    return { R, dx, dy, ox, oy };
+  }
+
+  function hexCenter(h, g) {
+    return [g.ox + (h.c + (h.r % 2) * 0.5) * g.dx, g.oy + h.r * g.dy];
+  }
+
+  function hexPath(cx, cy, R) {
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = Math.PI / 6 + (i * Math.PI) / 3;
+      const x = cx + Math.cos(a) * R, y = cy + Math.sin(a) * R;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  function drawRoadStyle(pts, style) {
+    if (style === 'off') return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    if (style === 'chaussee') {
+      ctx.strokeStyle = '#5a3a22';
+      ctx.lineWidth = 4.6;
+      ctx.stroke();
+      ctx.strokeStyle = '#f3e5c8';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+    } else if (style === 'road') {
+      ctx.strokeStyle = '#6f5135';
+      ctx.lineWidth = 2.3;
+      ctx.stroke();
+    } else if (style === 'track') {
+      ctx.strokeStyle = '#7e6346';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawMap() {
+    syncCanvasSize();
+    const W = cssW, H = cssH;
+    ctx.clearRect(0, 0, W, H);
+
+    ctx.fillStyle = '#efe6cf';
+    ctx.fillRect(14, 14, W - 28, H - 28);
+    ctx.strokeStyle = '#c5b89a';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(14.5, 14.5, W - 29, H - 29);
+
+    const g = hexGeometry();
+    const p = state.importProgress;
+    const showElev = state.stage !== 'unplaced' && (state.stage !== 'importing' || p >= 25);
+    const showTerrain = state.stage !== 'unplaced' && (state.stage !== 'importing' || p >= 50);
+    const showRivers = state.stage !== 'unplaced' && (state.stage !== 'importing' || p >= 72);
+    const showRoads = state.stage !== 'unplaced' && (state.stage !== 'importing' || p >= 90);
+
+    // 1. Hex fills
+    for (const h of state.grid) {
+      const [cx, cy] = hexCenter(h, g);
+      hexPath(cx, cy, g.R);
+      const lvl = showElev ? getHexLevel(h) : 0;
+      ctx.fillStyle = LEVEL_COLORS[lvl];
+      ctx.fill();
+
+      if (showTerrain) {
+        const t = getHexTerrain(h);
+        if (t && TERRAIN_COLORS[t]) {
+          ctx.fillStyle = TERRAIN_COLORS[t];
+          ctx.fill();
+        }
+        if (t === 'forest') {
+          ctx.fillStyle = 'rgba(42, 68, 36, 0.45)';
+          for (let i = 0; i < 4; i++) {
+            const ax = cx + Math.cos(i * 1.7 + h.c) * g.R * 0.36;
+            const ay = cy + Math.sin(i * 2.1 + h.r) * g.R * 0.32;
+            ctx.beginPath(); ctx.arc(ax, ay, 2.7, 0, Math.PI * 2); ctx.fill();
+          }
+        }
+      }
+
+      ctx.strokeStyle = 'rgba(72, 62, 46, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      if (state.stage !== 'unplaced' && state.handPainted.has(h.key)) {
+        ctx.beginPath();
+        ctx.arc(cx, cy - g.R * 0.52, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#c45b2c';
+        ctx.fill();
+      }
+    }
+
+    // 2. Coastline
+    if (showTerrain && AREAS[state.areaId].hasSea && state.cfg.coastOn) {
+      const align = state.cfg.coastAlign;
+      const xBase = W * 0.27;
+      ctx.save();
+      ctx.beginPath();
+      const pts = align === 'hex'
+        ? [[xBase, 100], [xBase + 18, 170], [xBase + 18, 280], [xBase - 12, 360], [xBase - 12, 460], [xBase + 10, 520]]
+        : align === 'guided'
+        ? [[xBase + 6, 100], [xBase + 18, 210], [xBase + 4, 310], [xBase - 8, 410], [xBase + 10, 520]]
+        : [[xBase + 12, 100], [xBase + 26, 195], [xBase + 10, 290], [xBase - 14, 390], [xBase + 6, 470], [xBase + 16, 520]];
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.strokeStyle = '#255c8c';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Rivers
+    if (showRivers && state.cfg.riversOn) {
+      const zig = state.cfg.riverCourse === 'edges' ? (1 - state.cfg.riverFreedom / 100) * 14 : 0;
+      const wMap = { off: 0, narrow: 1.9, med: 3.6, wide: 5.8 };
+      const drawW = (pts, width, dash) => {
+        if (!width) return;
+        ctx.save();
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#3674ab';
+        ctx.lineWidth = width;
+        if (dash) ctx.setLineDash(dash);
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawW([[W * 0.10, H * 0.45], [W * 0.28, H * 0.41 - zig], [W * 0.46, H * 0.48 + zig], [W * 0.65, H * 0.43 - zig * 0.8], [W * 0.88, H * 0.49]], wMap[state.cfg.riverW]);
+      drawW([[W * 0.14, H * 0.68], [W * 0.36, H * 0.64], [W * 0.58, H * 0.66]], wMap[state.cfg.canalW]);
+      drawW([[W * 0.65, H * 0.43 - zig * 0.8], [W * 0.72, H * 0.32 + zig * 0.5], [W * 0.78, H * 0.20]], wMap[state.cfg.streamW]);
+      drawW([[W * 0.28, H * 0.41 - zig], [W * 0.24, H * 0.31], [W * 0.20, H * 0.24]], wMap[state.cfg.ditchW], [3, 3]);
+    }
+
+    // 4. Roads (4 clean cartographic tiers!)
+    if (showRoads && state.cfg.roadsOn) {
+      // Main highway (Brussels–Charleroi chaussée)
+      drawRoadStyle([[W * 0.49, H * 0.17], [W * 0.50, H * 0.44], [W * 0.52, H * 0.83]], state.cfg.roadMain);
+      // Regional road (Ohain ridge road)
+      drawRoadStyle([[W * 0.12, H * 0.35], [W * 0.49, H * 0.33], [W * 0.88, H * 0.39]], state.cfg.roadRegional);
+      // Local lane (to Plancenoit)
+      drawRoadStyle([[W * 0.51, H * 0.62], [W * 0.68, H * 0.68], [W * 0.82, H * 0.76]], state.cfg.roadLocal);
+      // Track (to Hougoumont)
+      drawRoadStyle([[W * 0.49, H * 0.51], [W * 0.34, H * 0.55], [W * 0.22, H * 0.60]], state.cfg.roadTrack);
+    }
+
+    // 5. Reference overlays
+    if (state.stage !== 'unplaced') {
+      if (state.ref.base.on) {
+        ctx.save();
+        ctx.globalAlpha = state.ref.base.opacity;
+        ctx.fillStyle = state.ref.base.style === 'sat' ? '#243426' : '#f4f0e4';
+        ctx.fillRect(14, 14, W - 28, H - 28);
+        ctx.strokeStyle = state.ref.base.style === 'sat' ? 'rgba(255,255,255,.22)' : 'rgba(180, 96, 64, .45)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(W * 0.25, H * 0.25, W * 0.5, H * 0.5);
+        ctx.restore();
+      }
+      if (state.ref.hillshade.on) {
+        ctx.save();
+        ctx.globalAlpha = state.ref.hillshade.opacity;
+        const grad = ctx.createLinearGradient(0, 14, 0, H - 14);
+        grad.addColorStop(0, 'rgba(255,255,255,.3)');
+        grad.addColorStop(0.28, 'rgba(255,255,255,.55)');
+        grad.addColorStop(0.5, 'rgba(20,20,20,.5)');
+        grad.addColorStop(0.75, 'rgba(255,255,255,.45)');
+        grad.addColorStop(1, 'rgba(20,20,20,.35)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(14, 14, W - 28, H - 28);
+        ctx.restore();
+      }
+      if (state.ref.rawCover.on) {
+        ctx.save();
+        ctx.globalAlpha = state.ref.rawCover.opacity;
+        ctx.fillStyle = '#006400'; ctx.fillRect(W * 0.08, H * 0.48, W * 0.24, H * 0.22);
+        ctx.fillStyle = '#f096ff'; ctx.fillRect(W * 0.34, H * 0.28, W * 0.38, H * 0.36);
+        ctx.restore();
+      }
+      if (state.ref.places.on) {
+        ctx.save();
+        ctx.globalAlpha = state.ref.places.opacity;
+        for (const s of AREAS[state.areaId].settlements) {
+          const sx = 14 + s.x * (W - 28), sy = 14 + s.y * (H - 28);
+          ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2);
+          ctx.fillStyle = '#b93c28'; ctx.fill();
+          ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.font = '600 11px system-ui';
+          ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.9)';
+          ctx.strokeText(s.name, sx + 7, sy + 4);
+          ctx.fillStyle = '#1d1b18';
+          ctx.fillText(s.name, sx + 7, sy + 4);
+        }
+        ctx.restore();
+      }
+    }
+
+    if (state.stage === 'unplaced') {
+      ctx.save();
+      ctx.font = '600 13px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(84, 74, 58, 0.55)';
+      ctx.fillText('Blank hex map · Pick an area to auto-import', W / 2, H / 2);
+      ctx.restore();
+    }
+  }
+
+  // Click hex to simulate hand-painting
+  canvas.addEventListener('click', (e) => {
+    if (state.stage === 'unplaced' || state.stage === 'importing') return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const g = hexGeometry();
+    let best = null, bd = g.R * 0.95;
+    for (const h of state.grid) {
+      const [cx, cy] = hexCenter(h, g);
+      const d = Math.hypot(mx - cx, my - cy);
+      if (d < bd) { bd = d; best = h; }
+    }
+    if (!best) return;
+    commit('Hand-painted hex', () => {
+      const cur = getHexTerrain(best);
+      state.handPainted.set(best.key, cur === 'forest' ? 'clear' : 'forest');
+    });
+  });
+
+  // ---------- Canvas Pills & Undo Toast ----------
+  function renderPills() {
+    const box = document.getElementById('canvasPills');
+    box.replaceChildren();
+    document.getElementById('canvasHint').hidden = state.stage === 'unplaced' || state.stage === 'importing';
+
+    const toast = document.getElementById('undoToast');
+    if (state.lastAction && state.stage === 'ready') {
+      toast.hidden = false;
+      toast.innerHTML = `<span>${state.lastAction}</span>${state.history.length ? '<button type="button" id="undoBtn">Undo</button>' : ''}`;
+      const ub = toast.querySelector('#undoBtn');
+      if (ub) ub.onclick = undo;
+    } else {
+      toast.hidden = true;
+    }
+
+    if (state.stage === 'importing') {
+      const p = state.importProgress;
+      const card = document.createElement('div');
+      card.className = 'importCard';
+      card.innerHTML = `
+        <div class="importCardHead">
+          <span>Importing ${AREAS[state.areaId].name}…</span>
+          <button type="button" class="pillAct" id="cancelImportBtn">Cancel</button>
+        </div>
+        <div class="importBar"><i style="width:${p}%"></i></div>
+        <div class="importTags">
+          <span class="${p >= 25 ? 'done' : 'active'}">${p >= 25 ? '✓' : '•'} Elevation</span>
+          <span class="${p >= 50 ? 'done' : p >= 25 ? 'active' : ''}">${p >= 50 ? '✓' : '•'} Terrain</span>
+          <span class="${p >= 72 ? 'done' : p >= 50 ? 'active' : ''}">${p >= 72 ? '✓' : '•'} Rivers</span>
+          <span class="${p >= 95 ? 'done' : p >= 72 ? 'active' : ''}">${p >= 95 ? '✓' : '•'} Roads</span>
+        </div>`;
+      box.append(card);
+      card.querySelector('#cancelImportBtn').onclick = () => setStage('unplaced');
+      return;
+    }
+
+    const activeRefs = [
+      state.ref.base.on && `Base map`,
+      state.ref.places.on && 'Settlements',
+      state.ref.hillshade.on && 'Hillshade',
+      state.ref.rawCover.on && 'Raw cover',
+    ].filter(Boolean);
+    if (state.stage !== 'unplaced' && activeRefs.length) {
+      const pill = document.createElement('div');
+      pill.className = 'canvasPill';
+      pill.innerHTML = `<span class="dot"></span><span>Reference: ${activeRefs.join(', ')}</span>
+        <button type="button" class="pillAct" id="pillHideRef">Hide</button>`;
+      box.append(pill);
+      pill.querySelector('#pillHideRef').onclick = () => {
+        state.ref.base.on = state.ref.places.on = state.ref.hillshade.on = state.ref.rawCover.on = false;
+        renderAll();
+      };
+    }
+  }
+
+  // ---------- Picker modal ----------
+  const pickerModal = document.getElementById('pickerModal');
+  function openPicker() {
+    state.pickerChoice = state.areaId;
+    const list = document.getElementById('presetList');
+    list.replaceChildren();
+    for (const a of Object.values(AREAS)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'presetBtn';
+      btn.setAttribute('aria-pressed', String(state.pickerChoice === a.id));
+      btn.innerHTML = `<div><strong>${a.name}</strong><small>${a.scale}</small></div><span class="badge">${a.badge}</span>`;
+      btn.onclick = () => { state.pickerChoice = a.id; openPicker(); };
+      list.append(btn);
+    }
+    pickerModal.hidden = false;
+  }
+  document.getElementById('pickerCancel').onclick = () => { pickerModal.hidden = true; };
+  document.getElementById('pickerConfirm').onclick = () => { pickerModal.hidden = true; runAutoImport(state.pickerChoice); };
+
+  // ---------- Inspector Panel ----------
+  const EYE_ON = '<svg viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0-4 0"/><path d="M21 12q-3.6 6-9 6t-9-6q3.6-6 9-6t9 6"/></svg>';
+  const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673A8.7 8.7 0 0 1 12 18q-5.4 0-9-6q1.908-3.18 4.32-4.674m2.86-1.146A9 9 0 0 1 12 6q5.4 0 9 6q-1 1.665-2.138 2.87M3 3l18 18"/></svg>';
+  const CHEV = '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+
+  function el(tag, props = {}, ...children) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'className') n.className = v;
+      else if (k === 'text') n.textContent = v;
+      else if (k === 'html') n.innerHTML = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2).toLowerCase(), v);
+      else n.setAttribute(k, v);
+    }
+    for (const c of children) if (c) n.append(c);
+    return n;
+  }
+
+  function makeCard(id, title, note, status, fillFn) {
+    const det = el('details', { className: 'card' });
+    if (state.openCard === id) det.open = true;
+    const sum = el('summary', {},
+      el('span', { className: 'statusDot ' + status }),
+      el('span', { className: 'cardLabels' },
+        el('span', { className: 'cardTitle', text: title }),
+        el('span', { className: 'cardNote ' + (status === 'stale' ? 'stale' : ''), text: note })
+      ),
+      el('span', { html: CHEV })
+    );
+    sum.addEventListener('click', (e) => {
+      e.preventDefault();
+      state.openCard = state.openCard === id ? null : id;
+      renderAll();
+    });
+    const body = el('div', { className: 'cardBody' });
+    if (det.open) fillFn(body);
+    det.append(sum, body);
+    return det;
+  }
+
+  function seg(value, options, onPick) {
+    const w = el('div', { className: 'seg' });
+    for (const [val, label] of options) {
+      w.append(el('button', { type: 'button', text: label, 'aria-pressed': String(val === value), onClick: () => onPick(val) }));
+    }
+    return w;
+  }
+
+  function toggleRow(label, checked, onChange) {
+    const chk = el('input', { type: 'checkbox', className: 'switch' });
+    chk.checked = checked;
+    chk.onchange = () => onChange(chk.checked);
+    return el('label', { className: 'row check' }, el('span', { className: 'lbl', text: label }), chk);
+  }
+
+  function selectRow(label, sub, value, options, onChange) {
+    const sel = el('select', { className: 'ctl' }, ...options.map(([v, t]) => el('option', { value: v, text: t })));
+    sel.value = value;
+    sel.onchange = () => onChange(sel.value);
+    const lbl = el('span', { className: 'lbl', text: label }, sub ? el('small', { text: sub }) : null);
+    return el('div', { className: 'row' }, lbl, sel);
+  }
+
+  function renderPanel() {
+    const body = document.getElementById('panelBody');
+    body.replaceChildren();
+    const area = AREAS[state.areaId], C = state.cfg;
+
+    if (state.stage === 'unplaced') {
+      body.append(
+        el('div', { className: 'cat', text: 'Real world' }),
+        el('div', { className: 'emptyBox' },
+          el('strong', { text: 'Place your map on real ground' }),
+          el('p', { text: 'Pick an area on the world map. Elevation, terrain, shorelines, rivers, and roads import automatically in one step.' }),
+          el('button', { type: 'button', className: 'btn primary', text: 'Pick on world map…', onClick: openPicker })
+        )
+      );
+      return;
+    }
+
+    // Location card
+    body.append(
+      el('div', { className: 'cat', text: 'Location' }),
+      el('div', { className: 'locCard' },
+        el('div', {},
+          el('strong', { text: area.name }),
+          el('small', { text: `${area.coords} · ${area.scale}` })
+        ),
+        el('button', { type: 'button', className: 'btn small', text: 'Change…', onClick: openPicker })
+      )
+    );
+
+    if (state.stage === 'stale') {
+      body.append(
+        el('div', { className: 'staleBanner' },
+          el('strong', { text: 'Map area changed' }),
+          el('p', { text: 'Imported layers are out of date for the new ground. Refreshing updates all layers and keeps hand edits.' }),
+          el('button', { type: 'button', className: 'btn primary small', text: 'Refresh all layers', onClick: () => runAutoImport(state.areaId) })
+        )
+      );
+    }
+
+    if (state.stage === 'importing') {
+      body.append(
+        el('div', { className: 'cat', text: 'Map data' }),
+        el('p', { className: 'help', text: 'Fetching and applying elevation, terrain, rivers, and roads…' })
+      );
+      return;
+    }
+
+    const st = (on) => state.stage === 'stale' ? 'stale' : on ? 'ok' : 'muted';
+    body.append(el('div', { className: 'cat', text: 'Map data' }));
+
+    // 1. Elevation
+    body.append(makeCard('elev', 'Elevation',
+      state.stage === 'stale' ? 'Out of date' : !C.elevOn ? 'Off' : `${C.elevStep} m/level${C.elevAuto ? ' (Auto)' : ''}`,
+      st(C.elevOn), (box) => {
+        box.append(toggleRow('Use real elevation', C.elevOn, (v) => commit(v ? 'Enabled elevation' : 'Disabled elevation', () => { C.elevOn = v; })));
+        const sl = el('input', { type: 'range', min: 5, max: 25, step: 1, value: C.elevStep });
+        const out = el('output', { text: C.elevStep + ' m' });
+        sl.oninput = () => { C.elevStep = +sl.value; C.elevAuto = C.elevStep === area.autoStep; out.textContent = C.elevStep + ' m'; drawMap(); };
+        sl.onchange = () => commit(`Elevation: ${C.elevStep} m/level`, () => { C.elevStep = +sl.value; C.elevAuto = C.elevStep === area.autoStep; });
+        const wrap = el('div', { className: C.elevOn ? '' : 'disabledCard' },
+          el('div', { className: 'row' }, el('span', { className: 'lbl', text: 'Metres per level' }), el('div', { className: 'sliderWrap' }, sl, out)),
+          el('div', { className: 'row' },
+            el('span', { className: 'lbl', text: 'Preset' }),
+            el('button', { type: 'button', className: 'btn small' + (C.elevAuto ? ' pressed' : ''), text: `Auto (${area.autoStep} m)`,
+              onClick: () => commit(`Elevation: Auto (${area.autoStep} m)`, () => { C.elevStep = area.autoStep; C.elevAuto = true; }) })
+          ),
+          toggleRow('Keep hand-painted', C.elevKeepHand, (v) => commit('Updated elevation protection', () => { C.elevKeepHand = v; })),
+          el('p', { className: 'help', text: '104–138 m on this map · Updates map directly as you adjust.' })
+        );
+        box.append(wrap);
+      }));
+
+    // 2. Terrain
+    const nHand = state.handPainted.size;
+    body.append(makeCard('terrain', 'Terrain',
+      state.stage === 'stale' ? 'Out of date' : !C.terrainOn ? 'Off' : nHand ? `${C.forestDensity} woods · ${nHand} hand-painted` : `${C.includeFields ? 'Woods, fields, marsh' : 'Woods & marsh'}`,
+      st(C.terrainOn), (box) => {
+        box.append(toggleRow('Use real terrain', C.terrainOn, (v) => commit(v ? 'Enabled terrain' : 'Disabled terrain', () => { C.terrainOn = v; })));
+        const wrap = el('div', { className: C.terrainOn ? '' : 'disabledCard' },
+          toggleRow('Fields (cropland)', C.includeFields, (v) => commit(v ? 'Included fields' : 'Hid fields', () => { C.includeFields = v; })),
+          el('div', { className: 'row' },
+            el('span', { className: 'lbl', text: 'Forest density' }),
+            seg(C.forestDensity, [['less', 'Less'], ['balanced', 'Balanced'], ['more', 'More']], (v) => commit(`Forest density: ${v}`, () => { C.forestDensity = v; }))
+          ),
+          toggleRow('Marsh & wetlands', C.includeMarsh, (v) => commit(v ? 'Included marsh' : 'Hid marsh', () => { C.includeMarsh = v; })),
+          toggleRow(`Keep hand-painted${nHand ? ` (${nHand})` : ''}`, C.terrainKeepHand, (v) => commit(v ? 'Protected hand edits' : 'Overwrote hand edits', () => { C.terrainKeepHand = v; }))
+        );
+        box.append(wrap);
+      }));
+
+    // 3. Shorelines
+    body.append(makeCard('coast', 'Shorelines',
+      !area.hasSea ? 'No sea in this area' : state.stage === 'stale' ? 'Out of date' : !C.coastOn ? 'Off' : `${C.coastAlign[0].toUpperCase() + C.coastAlign.slice(1)} · ${Math.round(C.coastShare * 100)}% sea`,
+      !area.hasSea ? 'muted' : st(C.coastOn), (box) => {
+        if (!area.hasSea) {
+          box.append(el('p', { className: 'help', text: 'No sea or ocean coast falls inside this area. Switch to Venice (Coastal) above to see shoreline settings.' }));
+          return;
+        }
+        box.append(toggleRow('Use real shorelines', C.coastOn, (v) => commit(v ? 'Enabled shorelines' : 'Disabled shorelines', () => { C.coastOn = v; })));
+        const sl = el('input', { type: 'range', min: 10, max: 100, step: 5, value: C.coastDetail });
+        const out = el('output', { text: C.coastDetail < 40 ? 'Low' : C.coastDetail < 75 ? 'Med' : 'High' });
+        sl.oninput = () => { C.coastDetail = +sl.value; out.textContent = C.coastDetail < 40 ? 'Low' : C.coastDetail < 75 ? 'Med' : 'High'; drawMap(); };
+        sl.onchange = () => commit('Updated shoreline detail', () => { C.coastDetail = +sl.value; });
+        const wrap = el('div', { className: C.coastOn ? '' : 'disabledCard' },
+          el('div', { className: 'row' }, el('span', { className: 'lbl', text: 'Alignment' }),
+            seg(C.coastAlign, [['natural', 'Natural'], ['guided', 'Guided'], ['hex', 'Hex']], (v) => commit(`Shoreline: ${v}`, () => { C.coastAlign = v; }))),
+          el('div', { className: 'row' }, el('span', { className: 'lbl', text: 'Detail' }), el('div', { className: 'sliderWrap' }, sl, out)),
+          el('div', { className: 'row' }, el('span', { className: 'lbl', text: 'Water hexes' }),
+            seg(C.coastShare, [[0.25, '25%'], [0.5, '50%'], [0.75, '75%']], (v) => commit(`Water hexes: ${v * 100}% sea`, () => { C.coastShare = v; }))),
+          el('div', { className: 'row' }, el('span', { className: 'lbl', text: 'Sync hexes' }),
+            seg(C.coastHexRule, [['clear', 'Keep edits'], ['all', 'All'], ['none', 'Off']], (v) => commit(`Shore hex rule: ${v}`, () => { C.coastHexRule = v; })))
+        );
+        box.append(wrap);
+      }));
+
+    // 4. Rivers (clean 4 water rows — no 13 OSM tag chips!)
+    const activeW = [C.riverW !== 'off' && 'Rivers', C.canalW !== 'off' && 'Canals', C.streamW !== 'off' && 'Streams', C.ditchW !== 'off' && 'Ditches'].filter(Boolean);
+    body.append(makeCard('rivers', 'Rivers',
+      state.stage === 'stale' ? 'Out of date' : !C.riversOn ? 'Off' : activeW.length ? `${C.riverCourse === 'edges' ? 'Hex edges' : 'Natural'} · ${activeW.join(', ')}` : 'All water off',
+      st(C.riversOn && activeW.length), (box) => {
+        box.append(toggleRow('Use real rivers', C.riversOn, (v) => commit(v ? 'Enabled rivers' : 'Disabled rivers', () => { C.riversOn = v; })));
+        const wOpts = [['off', 'Off'], ['narrow', 'Narrow (0.06 hex)'], ['med', 'Medium (0.15 hex)'], ['wide', 'Wide (0.3 hex)']];
+        const sl = el('input', { type: 'range', min: 0, max: 100, step: 5, value: C.riverFreedom });
+        const out = el('output', { text: C.riverFreedom + '%' });
+        sl.oninput = () => { C.riverFreedom = +sl.value; out.textContent = C.riverFreedom + '%'; drawMap(); };
+        sl.onchange = () => commit(`River freedom: ${C.riverFreedom}%`, () => { C.riverFreedom = +sl.value; });
+        const wrap = el('div', { className: C.riversOn ? '' : 'disabledCard' },
+          el('div', { className: 'row' }, el('span', { className: 'lbl', text: 'Course' }),
+            seg(C.riverCourse, [['edges', 'Hex edges'], ['real', 'Natural']], (v) => commit(`River course: ${v === 'edges' ? 'Hex edges' : 'Natural'}`, () => { C.riverCourse = v; }))),
+          C.riverCourse === 'edges' ? el('div', { className: 'row' }, el('span', { className: 'lbl', text: 'Freedom' }), el('div', { className: 'sliderWrap' }, sl, out)) : null,
+          selectRow('Rivers', null, C.riverW, wOpts, (v) => commit(`Rivers: ${v}`, () => { C.riverW = v; })),
+          selectRow('Canals', null, C.canalW, wOpts, (v) => commit(`Canals: ${v}`, () => { C.canalW = v; })),
+          selectRow('Streams', null, C.streamW, wOpts.slice(0, 3), (v) => commit(`Streams: ${v}`, () => { C.streamW = v; })),
+          selectRow('Ditches & drains', null, C.ditchW, wOpts.slice(0, 2), (v) => commit(`Ditches: ${v}`, () => { C.ditchW = v; })),
+          toggleRow('Keep hand-drawn rivers', C.riverKeepHand, (v) => commit('Updated river protection', () => { C.riverKeepHand = v; }))
+        );
+        box.append(wrap);
+      }));
+
+    // 5. Roads (4 clean cartographic tiers — replaces 9 raw OSM highway tags!)
+    const activeR = [C.roadMain !== 'off' && 'Main', C.roadRegional !== 'off' && 'Regional', C.roadLocal !== 'off' && 'Local', C.roadTrack !== 'off' && 'Tracks'].filter(Boolean);
+    body.append(makeCard('roads', 'Roads',
+      state.stage === 'stale' ? 'Out of date' : !C.roadsOn ? 'Off' : activeR.length ? activeR.join(', ') : 'All roads off',
+      st(C.roadsOn && activeR.length), (box) => {
+        box.append(toggleRow('Use real roads', C.roadsOn, (v) => commit(v ? 'Enabled roads' : 'Disabled roads', () => { C.roadsOn = v; })));
+        const rOpts = [['off', 'Off'], ['chaussee', 'Chaussée'], ['road', 'Road'], ['track', 'Track']];
+        const wrap = el('div', { className: C.roadsOn ? '' : 'disabledCard' },
+          selectRow('Main roads', 'Highways & primary', C.roadMain, rOpts, (v) => commit(`Main roads: ${v}`, () => { C.roadMain = v; })),
+          selectRow('Regional roads', 'Secondary & tertiary', C.roadRegional, rOpts, (v) => commit(`Regional roads: ${v}`, () => { C.roadRegional = v; })),
+          selectRow('Local lanes', 'Village & country roads', C.roadLocal, rOpts, (v) => commit(`Local lanes: ${v}`, () => { C.roadLocal = v; })),
+          selectRow('Tracks & paths', 'Farm & forest tracks', C.roadTrack, [['off', 'Off'], ['road', 'Road'], ['track', 'Track']], (v) => commit(`Tracks: ${v}`, () => { C.roadTrack = v; })),
+          toggleRow('Keep hand-drawn roads', C.roadKeepHand, (v) => commit('Updated road protection', () => { C.roadKeepHand = v; })),
+          el('p', { className: 'help', text: 'Maps real-world road classes directly to Hachure road styles—no raw OSM tags.' })
+        );
+        box.append(wrap);
+      }));
+
+    // Reference overlays (strictly decoupled)
+    body.append(el('div', { className: 'cat', text: 'Reference overlays' }));
+    const refOn = [state.ref.base.on && 'Base map', state.ref.places.on && 'Settlements', state.ref.hillshade.on && 'Hillshade', state.ref.rawCover.on && 'Raw cover'].filter(Boolean);
+    body.append(makeCard('ref', 'Compare with real world', refOn.length ? refOn.join(', ') : 'Off', refOn.length ? 'ok' : 'muted', (box) => {
+      const refRow = (key, label) => {
+        const item = state.ref[key];
+        const eye = el('button', {
+          type: 'button', className: 'eyeBtn', 'aria-pressed': String(item.on),
+          title: (item.on ? 'Hide ' : 'Show ') + label, html: item.on ? EYE_ON : EYE_OFF,
+          onClick: () => { item.on = !item.on; renderAll(); },
+        });
+        const sl = el('input', { type: 'range', min: 0.15, max: 1, step: 0.05, value: item.opacity });
+        sl.disabled = !item.on;
+        sl.oninput = () => { item.opacity = +sl.value; drawMap(); };
+        return el('div', { className: 'row refRow' }, eye, el('span', { className: 'lbl', text: label }), sl);
+      };
+      box.append(
+        refRow('base', 'Base map'),
+        state.ref.base.on ? el('div', { className: 'row' },
+          el('span', { className: 'lbl', text: 'Style' }),
+          seg(state.ref.base.style, [['topo', 'Topo'], ['sat', 'Satellite']], (v) => { state.ref.base.style = v; renderAll(); })
+        ) : null,
+        refRow('places', 'Settlements'),
+        el('details', { className: 'subGroup' },
+          el('summary', {}, el('span', { text: 'Raw source data (debug / tracing)' }), el('span', { text: '▾' })),
+          refRow('hillshade', 'Raw hillshade'),
+          refRow('rawCover', 'Raw land cover')
+        ),
+        el('p', { className: 'help', text: 'View-only overlays. Never exported.' })
+      );
+    }));
+  }
+
+  function renderTopBar() {
+    document.querySelectorAll('[data-stage]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.stage === state.stage)));
+    document.querySelectorAll('[data-area]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.area === state.areaId)));
+  }
+
+  function renderAll() {
+    renderTopBar();
+    renderPanel();
+    renderPills();
+    drawMap();
+  }
+
+  document.querySelectorAll('[data-stage]').forEach((b) => b.addEventListener('click', () => setStage(b.dataset.stage)));
+  document.querySelectorAll('[data-area]').forEach((b) => b.addEventListener('click', () => setArea(b.dataset.area)));
+  renderAll();
+})();
+</script>
+</body>
+</html>

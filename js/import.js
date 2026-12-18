@@ -199,21 +199,46 @@
   /* ---------- rule: terrain ---------- */
   // main type -> painted terrain; everything else is clear (no terrain). Elevation is never touched.
   const TERRAIN = { 10: 'forest', 40: 'field', 80: 'water', 90: 'marsh', 95: 'marsh' };
+  const FOREST_NEEDS = { less: 0.65, balanced: 0.5, more: 0.35 };
   const terrainOf = (main) => TERRAIN[main] || null;
+  function coverTerrain(rec, forestNeed, marsh, fields) {
+    if (!rec) return null;
+    if (forestNeed === 0.5 && marsh) {
+      const t = terrainOf(rec[0]);
+      return t === 'field' && !fields ? null : t;
+    }
+    if (rec[0] === 80) return 'water';
+    if (marsh && (rec[0] === 90 || rec[0] === 95)) return 'marsh';
+    if (classShare(rec, 10) >= forestNeed) return 'forest';
+    if (fields && (rec[0] === 40 || (rec[0] === 10 && classShare(rec, 40) >= 0.35))) return 'field';
+    return null;
+  }
+  const handCount = (doc, flag) => { let n = 0; for (const k in doc.hexes) if (doc.hexes[k] && doc.hexes[k][flag]) n++; return n; };
   /* What the terrain rule would do. only: 'all' (every hex the land cover covers) or 'empty' (only hexes with no
      terrain yet; a hex painted clear by hand counts as empty). Returns { result: {'q,r': terrain|null} for every
      hex it applies to, changes: [['q,r', terrain|null]], counts: {terrain|'clear': hexes} }.
-     o.fields false: cropland stays clear (a campaign map, where field hatching would cover most of the sheet). */
+     o.fields false: cropland stays clear; o.marsh false: wetlands stay clear; o.forestNeed: tree share threshold
+     (0.35..0.65, default 0.5); o.keepHand: skip hexes marked hand-painted (h.ht). */
   /* With imported shores on the map (doc.coast, js/coast.js), the sea decides which hexes are water: o.sea, or the
      map's own (MM.Coast.gameSea; null when the shores leave the hexes alone). A hex the sea covers to its share
      (sea.need) is water; one it only reaches takes the terrain of its land (see seaTerrain). */
   function terrainPlan(doc, lc, only = 'all', o = {}) {
-    const result = {}, changes = [], counts = {}, fields = o.fields !== false;
+    const result = {}, changes = [], counts = {}, fields = o.fields !== false, marsh = o.marsh !== false;
+    const forestNeed = o.forestNeed ?? 0.5, keepHand = !!o.keepHand;
     const sea = o.sea !== undefined ? o.sea : MM.Coast && MM.Coast.gameSea ? MM.Coast.gameSea(doc) : null;
     for (const key in lc.hexes) {
-      const cur = (doc.hexes[key] && doc.hexes[key].t) || null;
+      const hx = doc.hexes[key], cur = (hx && hx.t) || null;
+      if (keepHand && hx && hx.ht) continue;
       if (only === 'empty' && cur) continue;
-      let t = sea ? seaTerrain(lc, key, sea.at(key), sea.need) : terrainOf(lc.hexes[key][0]);
+      let t = sea ? seaTerrain(lc, key, sea.at(key), sea.need) : coverTerrain(lc.hexes[key], forestNeed, marsh, fields);
+      if (sea && t !== 'water') {
+        if (t === 'marsh' && !marsh) t = null;
+        if (forestNeed !== 0.5 && t !== 'marsh') {
+          const share = classShare(lc.hexes[key], 10);
+          if (share >= forestNeed) t = 'forest';
+          else if (t === 'forest') t = null;
+        }
+      }
       if (t === 'field' && !fields) t = null;
       result[key] = t;
       counts[t || 'clear'] = (counts[t || 'clear'] || 0) + 1;
@@ -234,12 +259,13 @@
   }
   // what a hex's land side is drawn as (a water hex at the shore): the main type of its land alone, or null
   const landTerrain = (lc, key, fields = true) => { const t = terrainOf(landMain(lc, key)); return t === 'water' || (t === 'field' && !fields) ? null : t; };
-  function applyTerrain(doc, changes) {
+  function applyTerrain(doc, changes, clearHand = false) {
     for (const [key, t] of changes) {
       const h = doc.hexes[key] || {};
       if (t) h.t = t; else delete h.t;
+      if (clearHand) delete h.ht;
       if (!h.e) delete h.e;
-      if (h.e || h.t) doc.hexes[key] = h; else delete doc.hexes[key];
+      if (h.e || h.t || h.ht || h.he) doc.hexes[key] = h; else delete doc.hexes[key];
     }
   }
 
@@ -302,7 +328,7 @@
      only: 'all' or 'empty' (only hexes with no elevation yet; level 0 counts as none). Returns { base, step, top,
      result: {'q,r': level}, changes: [['q,r', level]], counts: [hexes per level] }. */
   function levelsPlan(doc, hd, o = {}) {
-    const step = o.step || hd.step || autoStep(hd, o.autoTop), maxLevel = o.maxLevel ?? 5, only = o.only || 'all';
+    const step = o.step || hd.step || autoStep(hd, o.autoTop), maxLevel = o.maxLevel ?? 5, only = o.only || 'all', keepHand = !!o.keepHand;
     const base = o.base ?? levelBase(hd); // o.base: keep an earlier base (Extend map filling in new ground)
     const band = (m) => Math.max(0, Math.min(maxLevel, Math.floor((m - base) / step)));
     const raw = {};
@@ -310,7 +336,8 @@
     const result = {}, changes = [], counts = new Array(maxLevel + 1).fill(0);
     let top = 0;
     for (const k in raw) {
-      const cur = (doc.hexes[k] && doc.hexes[k].e) | 0;
+      const hx = doc.hexes[k], cur = (hx && hx.e) | 0;
+      if (keepHand && hx && hx.he) continue;
       if (only === 'empty' && cur) continue;
       const [q, r] = Hex.parse(k), tally = new Map();
       for (const [a, b] of Hex.neighbors(q, r)) { const v = raw[Hex.key(a, b)]; if (v !== undefined) tally.set(v, (tally.get(v) || 0) + 1); }
@@ -325,17 +352,18 @@
     }
     return { base, step, top, result, changes, counts };
   }
-  function applyLevels(doc, changes) {
+  function applyLevels(doc, changes, clearHand = false) {
     for (const [key, e] of changes) {
       const h = doc.hexes[key] || {};
       if (e) h.e = e; else delete h.e;
-      if (h.e || h.t) doc.hexes[key] = h; else delete doc.hexes[key];
+      if (clearHand) delete h.he;
+      if (h.e || h.t || h.ht || h.he) doc.hexes[key] = h; else delete doc.hexes[key];
     }
   }
 
   MM.Import = {
-    CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, STEPS, AUTO_TOP, breather, record,
-    readCover, coverRecord, stale, grown, countMains, terrainOf, terrainPlan, applyTerrain,
+    CODES, FEATURES, OPEN, NEIGHBOUR, TERRAIN, FOREST_NEEDS, STEPS, AUTO_TOP, breather, record,
+    readCover, coverRecord, stale, grown, countMains, terrainOf, terrainPlan, applyTerrain, handCount,
     classShare, landMain, landTerrain, seaTerrain,
     readHeights, heightsRecord, autoStep, medianRange, levelBase, topLevel, levelsPlan, applyLevels,
   };

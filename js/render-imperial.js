@@ -833,6 +833,8 @@
     label: 'Imperial Survey', tip: '19th-century engraved survey: Dufour hachures, copperplate woods and water-lining on rag paper',
     render: renderImperial, drawsAreas: true, drawsNetwork: true, prefix: 'imp', swatches: imperialSwatches,
     labelFont: (st) => (st.impLettering === 'baskerville' ? 'Libre Baskerville' : 'Cormorant Garamond'),
+    // lettering is impLettering and impType; works and forts are engraved in the plate's own inks and weights
+    ignores: ['labelFont', 'labelColor', 'worksColor', 'worksEarth', 'fortGround', 'worksWidth', 'worksDetail'],
     defaults: {
       impPreset: 'bw', impLettering: 'hybrid', impSpots: 'off', impNeatline: false,
       // woodland style (js/imperial-woods.js): new maps use F; maps saved before the choice keep 'legacy' (MM.migrateImperialStyle)

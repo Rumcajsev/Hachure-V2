@@ -337,7 +337,7 @@ function staffSwatches(st){
 }
 MM.defineLook('staff',{
  label:'Staff map',tip:'Polish topographic survey: green woods, brown contours, orange roads',render:renderStaff,drawsAreas:true,drawsNetwork:true,
- prefix:'staff',straightRoads:(st)=>st.staffGeometry==='straight',swatches:staffSwatches,
+ prefix:'staff',ignores:['worksColor','worksEarth'],straightRoads:(st)=>st.staffGeometry==='straight',swatches:staffSwatches,
  defaults:{staffForest:'#c4d9a8',staffPaper:'#faf8ef',staffRoad:'#e8a355',staffWater:'#a4d5e7',staffContour:'#ae7043',staffBuilding:'#272620',staffCity:'#dfd2b8',staffMajor:true,staffMinor:true,staffRough:1,staffTrees:.6,staffTint:.106,staffShade:.29,staffNumbers:false,staffMode:'D',staffGeometry:'straight',staffCheck:false},
 });
 

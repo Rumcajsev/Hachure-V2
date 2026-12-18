@@ -719,6 +719,7 @@
     const A = doc.areas, near = new Set();
     for (const b of A.borders) if (b.a === id || b.b === id) { if (b.l !== null) near.add(b.l); if (b.r !== null) near.add(b.r); }
     for (const aid of near) { const a = areaById(A, aid), m = measure(A, aid); if (a) { a.x = round1(m.x); a.y = round1(m.y); } }
+    if (MM.AreaTerrain) MM.AreaTerrain.sync(doc);
   }
   // subdivide a polyline so it has enough interior vertices to bend smoothly
   function subdivideForBend(pts) {
@@ -778,6 +779,7 @@
       const a = areaById(A, aid), m = measure(A, aid);
       if (a) { a.x = round1(m.x); a.y = round1(m.y); }
     }
+    if (MM.AreaTerrain) MM.AreaTerrain.sync(doc);
   }
   // remove degree-0 corners and merge degree-2 corners sitting between two borders of the same two areas
   function cleanupTopology(A, W, H) {
@@ -877,6 +879,7 @@
       for (const aid of affected) { const a = areaById(A, aid), m = measure(A, aid); if (a) { a.x = round1(m.x); a.y = round1(m.y); } }
     }
     if (opt.markEdited !== false) A.edited = true;
+    if (opt.syncTerrain !== false && MM.AreaTerrain) MM.AreaTerrain.sync(doc);
     return true;
   }
   // collapse internal land-land borders shorter than minMM (in mm), shortest first, deterministically
@@ -894,7 +897,7 @@
         if (L < sl - 1e-6 || (Math.abs(L - sl) <= 1e-6 && shortest && b.id < shortest.id)) { sl = L; shortest = b; }
       }
       if (!shortest) break;
-      if (collapseBorder(doc, shortest.id, { markEdited: false, measureAreas: false })) count++;
+      if (collapseBorder(doc, shortest.id, { markEdited: false, measureAreas: false, syncTerrain: false })) count++;
       else skipped.add(shortest.id);
     }
     return count;
@@ -910,6 +913,8 @@
     cleanupTopology(A, doc.width, doc.height);
     const m = measure(A, keep);
     K.x = round1(m.x); K.y = round1(m.y);
+    if (A.terrain && A.terrain.by) delete A.terrain.by[gone];
+    if (MM.AreaTerrain) MM.AreaTerrain.sync(doc);
     A.edited = true;
     return true;
   }
@@ -1141,6 +1146,10 @@
       orig.x = round1(m1.x); orig.y = round1(m1.y);
       newArea.x = round1(m2.x); newArea.y = round1(m2.y);
     }
+    if (A.terrain && A.terrain.by && A.terrain.by[areaId]) {
+      A.terrain.by[newArea.id] = Object.assign({}, A.terrain.by[areaId]);
+    }
+    if (MM.AreaTerrain) MM.AreaTerrain.sync(doc);
     A.edited = true;
     return newArea;
   }

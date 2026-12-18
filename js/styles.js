@@ -99,6 +99,7 @@
                               look's prefix never touch this look's caches. None for watercolour: its keys are the base.
          defaults,            those keys' starting values, added to MM.DEFAULT_STYLE
          labelFont(st),       the font the look letters names in (picking campaign names on the map must match it)
+         ignores,             shared style keys the look never reads; the Art style form hides their controls
          seasons,             true when the season colour presets apply
          drawsAreas,          true when render draws an area map's borders itself (MM._render.drawAreas, in its
                               own layer order); otherwise renderMap draws them on top of the finished map
@@ -108,7 +109,7 @@
          kinds,               the kinds of map it can draw (js/kinds.js), when not all of them
          straightRoads(st),   true when roads are drawn as straight runs with rounded bends instead of smooth curves
        })
-     Its settings go in the Art style panel as STYLE_UI groups tagged with its name (js/app.js). Shared pieces of
+     Its settings go in the Art style panel as STYLE_UI items tagged with its name, inside the shared groups (js/app.js). Shared pieces of
      drawing (grid, markers, fieldworks, forts, town walls, campaign points) are in MM._render (js/render.js). */
   const defaultSwatches = (st) => ({
     levels: st.levels,
@@ -117,7 +118,7 @@
   });
   MM.LOOKS = {};
   MM.defineLook = function (name, spec) {
-    const look = Object.assign({ name, label: name, tip: '', prefix: null, defaults: {}, labelFont: (st) => st.labelFont, swatches: defaultSwatches, seasons: false }, spec);
+    const look = Object.assign({ name, label: name, tip: '', prefix: null, defaults: {}, ignores: [], labelFont: (st) => st.labelFont, swatches: defaultSwatches, seasons: false }, spec);
     for (const key in look.defaults) if (!(key in MM.DEFAULT_STYLE)) MM.DEFAULT_STYLE[key] = JSON.parse(JSON.stringify(look.defaults[key]));
     MM.LOOKS[name] = look;
     return look;
@@ -174,6 +175,20 @@
     const p = MM.PALETTES[name];
     for (const k of COLOUR_KEYS) style[k] = Array.isArray(p[k]) ? p[k].slice() : p[k];
     style.palette = name;
+  };
+
+  /* Returns the matching season preset key if every colour key matches it exactly, or null if customised. */
+  const sameColour = (a, b) => {
+    if (Array.isArray(b)) return Array.isArray(a) && a.length === b.length && b.every((v, i) => sameColour(a[i], v));
+    return typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+  };
+  MM.matchPalette = function (style) {
+    if (!style) return null;
+    for (const name in MM.PALETTES) {
+      const p = MM.PALETTES[name];
+      if (COLOUR_KEYS.every((k) => sameColour(style[k], p[k]))) return name;
+    }
+    return null;
   };
 
   MM.FONTS = ['Zilla Slab', 'Crimson Pro', 'Cormorant Garamond', 'Libre Baskerville', 'Oswald', 'Alegreya', 'Alegreya SC', 'IM Fell English SC', 'Patrick Hand SC', 'Architects Daughter', 'Georgia'];
@@ -249,6 +264,7 @@
     for (const rec of [doc.landCover, doc.heights, doc.lines, doc.coast]) if (rec && rec.area) rec.area = [rec.area[0] + sh.x, rec.area[1] + sh.y, rec.area[2] + sh.x, rec.area[3] + sh.y].map((v) => +v.toFixed(1));
     if (doc.lines) { // OSM lines (js/import-lines.js): flat x, y lists in map units
       for (const l of doc.lines.lines) for (let i = 0; i < l.p.length; i += 2) { l.p[i] = +(l.p[i] + sh.x).toFixed(1); l.p[i + 1] = +(l.p[i + 1] + sh.y).toFixed(1); }
+      if (Array.isArray(doc.lines.roads)) for (const l of doc.lines.roads) for (let i = 0; i < l.p.length; i += 2) { l.p[i] = +(l.p[i] + sh.x).toFixed(1); l.p[i + 1] = +(l.p[i + 1] + sh.y).toFixed(1); }
       doc.lines.at.q += sh.q; doc.lines.at.r += sh.r;
     }
     const t = MM.Hex.texShift(doc);

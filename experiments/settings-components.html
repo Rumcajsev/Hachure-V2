@@ -1,21 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Inspector settings</title>
+<link rel="stylesheet" href="../css/ui.css">
 <style>
 /* Tokens copied from css/app.css so the prototype reads as the editor, plus the inspector's sizing scale. */
 :root {
   color-scheme: dark;
   --bg: #1d1c1a; --panel: #262522; --panel2: #2e2d29; --line: #3b3934; --line2: #4c4941;
   --text: #e6e1d3; --label: #d8d2c3; --muted: #9d978a; --accent: #c9a75a; --accent2: #8f2f27;
-  --warn: #f0c36a; --error: #ef9986; --field: #1b1a18; --well: #191917;
+  --warn: #f0c36a; --error: #ef9986; --danger: #ef9986; --field: #1b1a18; --well: #191917;
+  --on-accent: #1d1c1a; --focus: #e6c982; --shadow: rgba(0, 0, 0, .45); --strong: #fffaf0; --subtle: rgba(255, 255, 255, .06);
   /* One control height, two radii, one spacing scale. */
   --h: 34px; --r: 8px; --r-in: 5px;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   /* Inspector: label column plus a fixed right-hand control column. */
-  --panelW: 360px; --ctlW: 224px; --gap: 12px;
+  --panelW: 372px; --ctlW: 208px; --pad: 18px; --rowGap: 14px; --swatch: 26px; --gap: 12px;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
@@ -68,7 +70,7 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .tab[hidden] { display: none; }
 
 /* 1. Sections: sentence-case heading, divider between sections, one vertical rhythm inside. */
-section { display: flex; flex-direction: column; gap: var(--s3); padding: 18px var(--s4) 20px; border-bottom: 1px solid var(--line); }
+section { display: flex; flex-direction: column; gap: var(--rowGap); padding: 18px var(--pad) 20px; border-bottom: 1px solid var(--line); }
 section:last-child { border-bottom: 0; }
 h3 { margin: 0 0 2px; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text); }
 hr { width: 100%; margin: var(--s1) 0; border: 0; border-top: 1px solid var(--line); }
@@ -101,24 +103,24 @@ label.check:hover .switch:not(:checked) { border-color: #6a655b; }
 .seg button + button::before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 1px; background: #464540; }
 .seg button[aria-pressed=true]::before, .seg button[aria-pressed=true] + button::before { display: none; }
 .seg button:hover:enabled { background: transparent; box-shadow: inset 0 0 0 2px var(--well), inset 0 0 0 40px #34332f; color: white; border: 0; }
-.seg button[aria-pressed=true] { color: white; box-shadow: inset 0 0 0 2px var(--well), inset 0 0 0 40px #595854, inset 0 3px 0 0 #ffffff1c; }
-.seg button[aria-pressed=true]:hover { box-shadow: inset 0 0 0 2px var(--well), inset 0 0 0 40px #615f5a, inset 0 3px 0 0 #ffffff1c; }
+.seg button[aria-pressed=true] { background: var(--accent); color: #1d1c1a; font-weight: 600; box-shadow: 0 1px 2px #0006; }
+.seg button[aria-pressed=true]:hover { background: #d8b86c; }
 .seg button span { overflow: hidden; text-overflow: ellipsis; }
 .seg svg { width: 16px; height: 14px; stroke-width: 1.5; }
 .seg .serif { font: 14px Georgia, serif; } .seg .italic { font: italic 14px Georgia, serif; } .seg .sans { font-size: 13.5px; }
 
 /* 6. Colour strip and mixer (js/colours.js) */
-.colourStrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.3fr); gap: 5px; width: 100%; }
-.colourStrip > button { height: var(--h); padding: 0; border: 1px solid #ffffff2e; border-radius: var(--r-in); }
+.colourStrip { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 7px; width: 100%; }
+.colourStrip > button { flex: none; width: var(--swatch); height: var(--swatch); padding: 0; border: 1px solid #ffffff2e; border-radius: var(--r-in); }
 .colourStrip > button:hover:enabled { border-color: #ffffff60; }
 .colourStrip > button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
 .colourStrip > button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .colourStrip .tick { width: 14px; height: 14px; stroke-width: 2.2; }
 .colourStrip > button:not([aria-pressed=true]) .tick { display: none; }
-.colourStrip > button.customColour { background: var(--panel2); gap: 3px; }
-.colourStrip .wheel { width: 16px; height: 16px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1.5px #1d1c1acc;
-  background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
-.colourStrip .chev { width: 9px; height: 9px; stroke-width: 2; }
+.colourStrip > button.customColour { display: grid; place-items: center; background: transparent; border: 1px dashed #5a5349; color: var(--muted); }
+.colourStrip > button.customColour svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.colourStrip > button.customColour.hasColour { color: #fff; border-color: #ffffff99; }
+.colourStrip > button.customColour.hasColour.onLight { color: #1d1c1a; border-color: #1d1c1a80; }
 .colourPop { position: fixed; inset: auto; margin: 0; padding: 14px; width: 236px; background: var(--panel2); color: var(--text); border: 1px solid #555147; border-radius: 10px; box-shadow: 0 8px 24px #0007; }
 .colourPlane { height: 116px; background-image: linear-gradient(transparent,black), linear-gradient(to right,white,transparent); position: relative; border-radius: var(--r-in); cursor: crosshair; touch-action: none; }
 .colourPlane i { position: absolute; width: 14px; height: 14px; border: 2px solid white; box-shadow: 0 0 2px 1px #0009; border-radius: 50%; transform: translate(-50%,-50%); pointer-events: none; }
@@ -147,15 +149,15 @@ label.check:hover .switch:not(:checked) { border-color: #6a655b; }
 /* 8. Full-width slider: 32px hit area, 4px track with fill, 18px thumb; centred sliders mark their default. */
 .slider { position: relative; display: flex; align-items: center; width: 100%; height: 32px; }
 .slider.centred::before { content: ''; position: absolute; left: 50%; top: 7px; bottom: 7px; width: 2px; margin-left: -1px; border-radius: 1px; background: #807a6d; }
-.range { --a: 0; --b: 0; --track: #46433c; --fill: var(--accent);
+.range { position: relative; z-index: 1; --a: 0; --b: 0; --track: #46433c; --fill: var(--accent);
   appearance: none; -webkit-appearance: none; position: relative; z-index: 1; width: 100%; height: 32px; margin: 0; background: transparent; cursor: pointer; }
 .range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
   background: linear-gradient(to right, var(--track) calc(9px + var(--a) * (100% - 18px)), var(--fill) 0 calc(9px + var(--b) * (100% - 18px)), var(--track) 0); }
 .range::-moz-range-track { height: 4px; border-radius: 2px;
   background: linear-gradient(to right, var(--track) calc(9px + var(--a) * (100% - 18px)), var(--fill) 0 calc(9px + var(--b) * (100% - 18px)), var(--track) 0); }
 .range::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%;
-  background: #efe7d4; border: 2px solid var(--accent); box-shadow: 0 1px 3px #0009; transition: transform .1s; }
-.range::-moz-range-thumb { box-sizing: border-box; width: 18px; height: 18px; border-radius: 50%; background: #efe7d4; border: 2px solid var(--accent); box-shadow: 0 1px 3px #0009; }
+  background: var(--accent); border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--accent), 0 1px 3px #0009; transition: transform .1s; }
+.range::-moz-range-thumb { box-sizing: border-box; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--accent), 0 1px 3px #0009; }
 .range:hover::-webkit-slider-thumb { transform: scale(1.1); }
 .range:focus-visible { outline: none; }
 .range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px #e6c98299, 0 1px 3px #0009; }
@@ -247,6 +249,8 @@ label.check:hover .switch:not(:checked) { border-color: #6a655b; }
   </aside>
 </div>
 
+<script src="../js/icons.js"></script>
+<script src="../js/ui.js"></script>
 <script>
 'use strict';
 /* ---------- document, undo and preview ----------
@@ -545,7 +549,6 @@ const isLight = hex => { const [r, g, b] = rgb(hex); return .299 * r + .587 * g 
 const PAPERS = ['#ffffff', '#f7f3e8', '#efe4cc', '#dccfb7', '#dededb'];
 const INKS = ['#1b1915', '#513728', '#13324a', '#394737', '#8f2f27'];
 const TICK = icon('M3.5 8.5l3 3 6-7', '0 0 16 16').replace('<svg', '<svg class="tick"');
-const CHEV = icon('M2 3.5l2.5 2.5L7 3.5', '0 0 9 9').replace('<svg', '<svg class="chev"');
 function colourStrip(label, value, colours, commitFn, { memory, disabled = false } = {}) {
   let selected = colours.indexOf(value.toLowerCase());
   const strip = el('div', { className: 'colourStrip', role: 'group', ariaLabel: label, data: { kind: 6 } });
@@ -575,8 +578,9 @@ function colourStrip(label, value, colours, commitFn, { memory, disabled = false
     buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === selected)));
     custom.setAttribute('aria-pressed', String(selected < 0));
     custom.style.backgroundColor = selected < 0 ? value : '';
-    custom.style.color = selected < 0 ? (isLight(value) ? '#1d1c1a' : '#fff') : '';
-    custom.innerHTML = '<i class="wheel" aria-hidden="true"></i>' + CHEV;
+    custom.classList.toggle('hasColour', selected < 0);
+    custom.classList.toggle('onLight', selected < 0 && isLight(value));
+    custom.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>';
     const mem = rememberedColours.get(memory);
     custom.title = 'Custom colour…' + (mem ? ' ' + mem.toUpperCase() : '');
     custom.setAttribute('aria-label', custom.title);
@@ -747,7 +751,22 @@ function build() {
   );
   tools.append(toolRow, cmds, hint('A pressed tool stays on until used or cancelled. Commands act once and are never saved as settings.'));
 
-  pane.append(sheet, border, labels, tools);
+  const sample = section('Collapsible settings');
+  const picker = MM.ui.disclosure('Map style', { summary: 'Watercolour', open: true });
+  const wcDrawer = document.createElement('div');
+  wcDrawer.className = 'ui-lookDrawerBody';
+  wcDrawer.append(MM.ui.chips('summer', [
+    { value: 'spring', label: 'Spring', swatches: ['#cac97f', '#79ae78', '#3c8b3c', '#2a95a9'] },
+    { value: 'summer', label: 'Summer', swatches: ['#c4b977', '#7c9f74', '#2d6a3a', '#1f8296'] },
+    { value: 'autumn', label: 'Autumn', swatches: ['#a8ab97', '#988455', '#8e4624', '#245a93'] },
+    { value: 'winter', label: 'Winter', swatches: ['#e4e2d8', '#c2ccca', '#2c463a', '#84abba'] },
+  ], { layout: 'tiles', ariaLabel: 'Sample season' }));
+  picker.body.append(MM.ui.chips('watercolour', [
+    { value: 'watercolour', label: 'Watercolour', image: '../assets/look-watercolour.jpg', caption: 'Painted washes', drawer: wcDrawer },
+    { value: 'staff', label: 'Staff map', image: '../assets/look-staff.jpg', caption: 'Fine contour lines' },
+  ], { ariaLabel: 'Sample style', onPick: v => { picker.note.textContent = v === 'staff' ? 'Staff map' : 'Watercolour'; } }));
+  sample.append(picker.group);
+  pane.append(sheet, border, labels, tools, sample);
   if (focusKey) {
     const target = pane.querySelector(`[data-key="${focusKey}"]`);
     const list = !target ? [] : target.matches(FOCUSABLE) ? [target] : [...target.querySelectorAll(FOCUSABLE)];

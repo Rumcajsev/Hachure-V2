@@ -10,7 +10,10 @@
   let uid = 0;
   const nextId = (p) => `${p}-${++uid}`;
   const svg = (d, vb = '0 0 16 16', cls = '') => `<svg aria-hidden="true" viewBox="${vb}"${cls ? ` class="${cls}"` : ''}><path d="${d}"/></svg>`;
-  const ICONS = { minus: svg('M3.5 8h9'), plus: svg('M3.5 8h9M8 3.5v9') };
+  const ICONS = {
+    minus: MM.Icons ? MM.Icons.svg('minus') : svg('M5 12h14', '0 0 24 24'),
+    plus: MM.Icons ? MM.Icons.svg('plus') : svg('M12 5v14m-7-7h14', '0 0 24 24'),
+  };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const decimalsOf = (step) => Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
   const fmtNum = (v, step) => String(+(+v).toFixed(decimalsOf(step)));
@@ -32,7 +35,7 @@
   /* Arrow keys move focus between a group's buttons, like a toolbar. */
   function arrowNav(group) {
     group.addEventListener('keydown', (e) => {
-      const list = [...group.querySelectorAll(':scope > button:enabled')], i = list.indexOf(document.activeElement);
+      const list = [...group.querySelectorAll(':scope > button:enabled, :scope > .ui-lookCard > button:enabled')], i = list.indexOf(document.activeElement);
       const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
       if (i < 0 || !d) return;
       e.preventDefault();
@@ -149,26 +152,204 @@
   }
 
 
+  const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const DISCLOSURE_ANIM = { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+  const disclosureAnims = new WeakMap();
+
+  function animateDisclosure(group, body, open) {
+    const prev = disclosureAnims.get(group);
+    const fromH = prev ? body.getBoundingClientRect().height : (open ? 0 : body.getBoundingClientRect().height);
+    const fromO = prev ? (parseFloat(getComputedStyle(body).opacity) || 0) : (open ? 0 : 1);
+    if (prev) { prev.cancel(); disclosureAnims.delete(group); }
+
+    if (reducedMotion() || typeof body.animate !== 'function') {
+      delete group.dataset.closing;
+      body.style.overflow = '';
+      group.open = open;
+      return;
+    }
+
+    const cs = getComputedStyle(body);
+    const padT = cs.paddingTop, padB = cs.paddingBottom;
+    if (open) {
+      delete group.dataset.closing;
+      group.open = true;
+      const toH = body.scrollHeight;
+      body.style.overflow = 'hidden';
+      const anim = body.animate(
+        [
+          { height: `${fromH}px`, paddingTop: fromH > 0 ? padT : '0px', paddingBottom: fromH > 0 ? padB : '0px', opacity: fromO },
+          { height: `${toH}px`, paddingTop: padT, paddingBottom: padB, opacity: 1 },
+        ],
+        DISCLOSURE_ANIM
+      );
+      disclosureAnims.set(group, anim);
+      anim.onfinish = anim.oncancel = () => {
+        if (disclosureAnims.get(group) !== anim) return;
+        disclosureAnims.delete(group);
+        body.style.overflow = '';
+      };
+    } else {
+      group.dataset.closing = '1';
+      body.style.overflow = 'hidden';
+      const anim = body.animate(
+        [
+          { height: `${fromH}px`, paddingTop: padT, paddingBottom: padB, opacity: fromO },
+          { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 },
+        ],
+        DISCLOSURE_ANIM
+      );
+      disclosureAnims.set(group, anim);
+      anim.onfinish = () => {
+        if (disclosureAnims.get(group) !== anim) return;
+        disclosureAnims.delete(group);
+        group.open = false;
+        delete group.dataset.closing;
+        body.style.overflow = '';
+      };
+      anim.oncancel = () => {
+        if (disclosureAnims.get(group) !== anim) return;
+        disclosureAnims.delete(group);
+      };
+    }
+  }
+
+  function closeSiblings(group, name, animate) {
+    if (!name) return;
+    const scope = group.closest('#styleForm, #tab-map, #tab-world, #mapForm, #panel, section, form') || document;
+    for (const other of scope.querySelectorAll(`.ui-group[data-accordion="${name}"]`)) {
+      if (other !== group && other.open && !other.dataset.closing) {
+        const otherBody = other.querySelector('.ui-groupBody');
+        if (animate && otherBody) animateDisclosure(other, otherBody, false);
+        else { delete other.dataset.closing; other.open = false; }
+      }
+    }
+  }
+
+  // Native disclosures keep keyboard behaviour; passing `name` makes sibling groups mutually exclusive.
+  function disclosure(title, { summary = '', sample, open = false, key = title, name, trailing, onBeforeToggle } = {}) {
+    const group = el('details', { className: 'ui-group', open, data: { group: key, ...(name ? { accordion: name } : {}) } });
+    const head = el('summary');
+    const text = el('span', { className: 'ui-groupTitle', textContent: title });
+    const note = el('span', { className: 'ui-groupNote', textContent: summary });
+    if (sample) {
+      group.classList.add('illustrated');
+      sample.setAttribute('aria-hidden', 'true');
+      sample.classList.add('ui-sample');
+      const labels = el('span', { className: 'ui-groupLabels' });
+      labels.append(text, note);
+      head.append(sample, labels);
+    } else head.append(text, note);
+    if (trailing) {
+      trailing.classList.add('ui-groupTrailing');
+      head.append(trailing);
+    }
+    head.insertAdjacentHTML('beforeend', MM.Icons.svg('chevron-down'));
+    const body = el('div', { className: 'ui-groupBody' });
+    group.append(head, body);
+    head.addEventListener('click', (e) => {
+      if (trailing && trailing.contains(e.target)) return;
+      e.preventDefault();
+      const opening = !group.open || !!group.dataset.closing;
+      if (onBeforeToggle) onBeforeToggle(opening, body);
+      if (opening) closeSiblings(group, name, true);
+      animateDisclosure(group, body, opening);
+    });
+    if (name) {
+      group.addEventListener('toggle', () => {
+        if (group.open && !group.dataset.closing) closeSiblings(group, name, false);
+      });
+    }
+    return { group, body, note };
+  }
+
   /* Chips: one preset from a list too long for segments (river sizes, palettes, looks); they wrap onto more lines.
-     choices are { value, label, swatch (CSS colour), title, disabled } or [value, label]. multi: several may be on;
-     selected is then an array and onPick gets the value clicked. */
-  function chips(selected, choices, { onPick, multi = false, disabled = false, className = '', ariaLabel } = {}) {
-    const box = el('div', { className: 'chips ui-chips' + (className ? ' ' + className : ''), role: 'group' });
+     choices are { value, label, swatch (CSS colour), swatches (colour bar), dots (dot trio), title, disabled, image,
+     caption, drawer (Node for an expanding card body) } or [value, label]. multi: several may be on; selected is
+     then an array and onPick gets the value clicked. layout: 'tiles' draws equal-width swatch tiles. */
+  function chips(selected, choices, { onPick, multi = false, disabled = false, layout = '', className = '', ariaLabel } = {}) {
+    const cls = ['chips', 'ui-chips', layout === 'tiles' ? 'ui-tiles' : '', className].filter(Boolean).join(' ');
+    const box = el('div', { className: cls, role: 'group' });
     if (ariaLabel) box.setAttribute('aria-label', ariaLabel);
+    if (layout === 'tiles' && choices.length) box.style.setProperty('--cols', String(choices.length));
     const on = (v) => (multi ? [].concat(selected || []).includes(v) : v === selected);
+    const hasDrawers = choices.some((c) => c && !Array.isArray(c) && c.image && c.drawer);
+    const buttons = [];
     for (const c of choices) {
-      const { value, label, swatch, title, disabled: off, html } = Array.isArray(c) ? { value: c[0], label: c[1] } : c;
-      const b = el('button', { type: 'button', title: title || '', disabled: disabled || !!off });
-      setPressed(b, on(value));
-      if (swatch) b.append(el('span', { className: 'sw', style: `background:${swatch}` }));
-      if (html) b.insertAdjacentHTML('beforeend', html); else b.append(label);
+      const { value, label, swatch, swatches, dots, title, disabled: off, html, drawer } = Array.isArray(c) ? { value: c[0], label: c[1] } : c;
+      const b = el('button', { type: 'button', title: title || '', disabled: disabled || !!off, data: { value: String(value) } });
+      const active = on(value);
+      setPressed(b, active);
+      if (c.image) {
+        box.classList.add('ui-illustrated');
+        b.classList.add('ui-lookBtn');
+        const art = el('img', { className: 'ui-lookArt', src: c.image, alt: '', ariaHidden: 'true' });
+        const blur = el('img', { className: 'ui-lookArt ui-lookBlur', src: c.image, alt: '', ariaHidden: 'true' });
+        const scrim = el('span', { className: 'ui-lookScrim', ariaHidden: 'true' });
+        b.append(art, blur, scrim);
+        b.insertAdjacentHTML('beforeend', MM.Icons ? MM.Icons.svg('circle-check') : '');
+        const text = el('span', { className: 'ui-lookText' });
+        text.append(el('span', { className: 'ui-lookTitle', textContent: label }));
+        if (c.caption) {
+          text.append(el('span', { className: 'ui-lookCaption', textContent: c.caption }));
+          b.setAttribute('aria-description', c.caption);
+        }
+        b.append(text);
+        if (drawer) b.setAttribute('aria-expanded', String(active));
+      } else if (layout === 'tiles') {
+        if (swatches && swatches.length) {
+          const bar = el('span', { className: 'ui-tileBar', ariaHidden: 'true' });
+          for (const col of swatches) bar.append(el('span', { style: `background:${col}` }));
+          b.append(bar);
+        } else if (dots && dots.length) {
+          const group = el('span', { className: 'ui-tileDots', ariaHidden: 'true' });
+          for (const col of dots) group.append(el('span', { style: `background:${col}` }));
+          b.append(group);
+        }
+        b.append(el('span', { className: 'ui-tileLabel', textContent: label }));
+      } else {
+        if (swatch) b.append(el('span', { className: 'sw', style: `background:${swatch}` }));
+        if (html) b.insertAdjacentHTML('beforeend', html); else b.append(label);
+      }
       b.addEventListener('click', () => {
         if (!multi && value === selected) return;
-        if (!multi) { selected = value; for (const o of box.children) setPressed(o, o === b); }
+        if (!multi) {
+          selected = value;
+          for (const o of buttons) {
+            const hit = o === b;
+            setPressed(o, hit);
+            if (o.hasAttribute('aria-expanded')) o.setAttribute('aria-expanded', String(hit));
+            const card = o.closest('.ui-lookCard');
+            if (card) card.dataset.active = String(hit);
+          }
+        }
         onPick && onPick(value);
       });
-      box.append(b);
+      buttons.push(b);
+      if (hasDrawers && c.image) {
+        const card = el('div', { className: 'ui-lookCard', data: { value: String(value), active: String(active) } });
+        card.append(b);
+        if (drawer) {
+          const wrap = el('div', { className: 'ui-lookDrawer' });
+          const inner = el('div', { className: 'ui-lookDrawerInner' });
+          inner.append(drawer);
+          wrap.append(inner);
+          card.append(wrap);
+        }
+        box.append(card);
+      } else box.append(b);
     }
+    const sync = (next) => {
+      selected = next;
+      for (const o of buttons) {
+        const hit = on(o.dataset.value) || (typeof next === 'number' && o.dataset.value === String(next));
+        setPressed(o, hit);
+        if (o.hasAttribute('aria-expanded')) o.setAttribute('aria-expanded', String(hit));
+        const card = o.closest('.ui-lookCard');
+        if (card) card.dataset.active = String(hit);
+      }
+    };
+    box.setSelected = sync;
     arrowNav(box);
     return box;
   }
@@ -380,5 +561,5 @@
   /* Colour: swatches plus a custom mixer, from js/colours.js. Re-exported so panels find every control here. */
   const colour = (...args) => MM.colourStrip(...args);
 
-  MM.ui = { el, setPressed, section, row, hint, toggle, segments, chips, select, stepper, slider, sliderMap, text, button, buttons, colour, icons: ICONS };
+  MM.ui = { el, setPressed, section, disclosure, row, hint, toggle, segments, chips, select, stepper, slider, sliderMap, text, button, buttons, colour, icons: ICONS };
 })(window.MM);

@@ -31,11 +31,11 @@ const server = http.createServer((req, res) => {
     server.close();
     return;
   }
-  if (!/^(index\.html|tools\/check-browser\.html|js\/[\w-]+\.js|assets\/[\w-]+\.jpg|css\/(app|ui)\.css)$/.test(file)) {
+  if (!/^(index\.html|tools\/check-browser\.html|js\/[\w-]+\.js|assets\/brand\/(saddle\.svg|BarlowCondensed-SemiBold-latin(-ext)?\.woff2|SourceSans3-latin(-ext)?\.woff2)|assets\/[\w-]+\.jpg|css\/(app|ui)\.css)$/.test(file)) {
     res.writeHead(404).end();
     return;
   }
-  res.setHeader('Content-Type', file.endsWith('.jpg') ? 'image/jpeg' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
+  res.setHeader('Content-Type', file.endsWith('.woff2') ? 'font/woff2' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.jpg') ? 'image/jpeg' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Security-Policy', "default-src 'self' blob: data: 'unsafe-inline'");
   fs.createReadStream(path.join(root, file)).on('error', () => res.writeHead(404).end()).pipe(res);

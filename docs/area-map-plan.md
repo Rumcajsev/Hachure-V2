@@ -101,8 +101,9 @@ Limitations of this first version:
 
 * A patch stops hard at the border of an area with no preset (those are never painted).
 * Painting runs on the main thread (about 0.1–0.2 s on an A3 sheet with 4 mm hexes; larger, finer sheets take longer).
-* Moving corners, merging and *Make areas again* do not repaint; the next preset change does. A hex cleared by hand
-  over painted terrain stays cleared until it is painted by hand again.
+* Moving corners, bending or collapsing borders, merging, and splitting repaint terrain automatically. *Make areas again*
+  does not repaint yet; the next preset change (or area edit) does. A hex cleared by hand over painted terrain stays
+  cleared until it is painted by hand again.
 * The cover is a share of the area's land hexes, so very small areas (a few dozen hexes) come out less exactly.
 * No presets for hills (levels) or villages yet.
 

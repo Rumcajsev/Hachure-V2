@@ -49,8 +49,16 @@ async function run() {
   }
   await load(true);
   check($('#homeContinue').hidden && $('#homeName').textContent === 'Rivoli', 'Fresh start shows examples');
+  $('#homeOptions').click();
+  $('#appearance button:nth-child(2)').click();
+  $('#optionsDialog .btnrow button').click();
   await app().previews.flush();
   await load(true);
+  check(w.document.documentElement.dataset.theme === 'dark' && $('#appearance button:nth-child(2)').getAttribute('aria-pressed') === 'true',
+    'Dark appearance survives a reload');
+  $('#homeOptions').click();
+  $('#appearance button:first-child').click();
+  $('#optionsDialog .btnrow button').click();
   await until(() => $('#homeArt img')?.complete && $('#homeArt img').naturalWidth > 0);
   check(!!$('#homeArt img') && !$('#homeArt canvas'), 'Reloading Home shows the cached example preview immediately');
   const homeBox = selector => $(selector).getBoundingClientRect();
@@ -114,12 +122,12 @@ async function run() {
   }
   const pill = $('#saveState');
   const menuLeft = $('#btnMenu').getBoundingClientRect().left;
-  const homeBox = $('#btnHome').getBoundingClientRect();
+  const homeIconBox = $('#btnHome').getBoundingClientRect();
   const toolsBox = $('#tools').getBoundingClientRect();
   const exportBox = $('#btnExport').getBoundingClientRect();
   const brandBox = $('#brandbar').getBoundingClientRect();
-  check(homeBox.left === toolsBox.left && homeBox.width === toolsBox.width &&
-    homeBox.top === brandBox.top && homeBox.height === brandBox.height, 'Home icon aligns with toolbar and brand bar');
+  check(homeIconBox.left === toolsBox.left && homeIconBox.width === toolsBox.width &&
+    homeIconBox.top === brandBox.top && homeIconBox.height === brandBox.height, 'Home icon aligns with toolbar and brand bar');
   check(brandBox.left > toolsBox.right, 'Project menu sits to the right of the toolbar');
   check(exportBox.top === brandBox.top && exportBox.height === brandBox.height &&
     exportBox.right === $('#panel').getBoundingClientRect().right, 'Export aligns with brand and inspector');
@@ -127,9 +135,15 @@ async function run() {
   const menuBox = $('.menu').getBoundingClientRect();
   const menuLabels = [...$('.menu').querySelectorAll('button span')].map(s => s.textContent);
   check(menuBox.left > toolsBox.right && menuBox.top > brandBox.bottom, 'Project menu opens clear of the toolbar');
-  check(JSON.stringify(menuLabels) === JSON.stringify(['Home', 'New map…', 'Random map', 'Open…', 'Save project (.json)']),
-    'Project menu keeps only the core items');
-  $('#btnMenu').click();
+  check(JSON.stringify(menuLabels) === JSON.stringify(['New map…', 'Random map', 'Open…', 'Save project (.json)', 'Options…']),
+    'Project menu offers project actions and Options');
+  button('Options…');
+  $('#appearance button:last-child').click();
+  check(w.document.documentElement.dataset.theme === (w.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'), 'Auto follows the system');
+  $('#appearance button:nth-child(2)').click();
+  check(w.document.documentElement.dataset.theme === 'dark' && $('#btnHome img').src.endsWith('#espresso'), 'Editor swaps the theme and Saddle together');
+  $('#appearance button:first-child').click();
+  $('#optionsDialog .btnrow button').click();
   async function resizeEditor(width, height) {
     frame.width = width;
     frame.height = height;
@@ -142,8 +156,8 @@ async function run() {
     return (-x - m) * z >= rect('#tools').right && (-y - m) * z >= rect('#brandbar').bottom &&
       (d.width + m - x) * z <= rect('#viewFooter').right && (d.height + m - y) * z <= rect('#viewFooter').top;
   };
-  check(Math.abs(rect('#tools').top + rect('#tools').bottom - w.innerHeight) < 1 &&
-    rect('#panel').bottom < w.innerHeight - 50, 'Centered toolbar and content-sized inspector');
+  check(Math.abs(rect('#tools').top - rect('#btnHome').bottom - 8) < 1 &&
+    rect('#panel').bottom < w.innerHeight - 50, 'Top-anchored toolbar below Home icon and content-sized inspector');
   const fitZoom = app().S.view.z;
   $('#zoomIn').click();
   check(app().S.view.z > fitZoom && $('#zoomLevel').textContent === Math.round(app().S.view.z * 100) + '%', 'Zoom in updates the readout');
@@ -249,6 +263,12 @@ async function run() {
   checkLabels();
   const look = () => $('#styleForm .chips [aria-pressed=true]');
   check(look().textContent === 'Watercolour', 'Current look is pressed');
+  const group = key => $('#styleForm details[data-group="' + key + '"]');
+  group('watercolour:Woods').querySelector('summary').click();
+  group('watercolour:Water').querySelector('summary').click();
+  check(!group('watercolour:Woods').open || !!group('watercolour:Woods').dataset.closing, 'Opening one Map detail closes the previous one');
+  check(group('watercolour:Water').open, 'Clicked Map detail opens');
+  check($('#mapForm .sheetOverview canvas') && $('#mapForm details[data-group="paper"]').open, 'Sheet preview and paper settings are available');
   const staffLook = [...w.document.querySelectorAll('#styleForm button')].find(b => b.textContent === 'Staff map');
   staffLook.focus();
   staffLook.click();
@@ -262,6 +282,7 @@ async function run() {
   await until(() => !pill.classList.contains('expanded'));
   check(pixels() !== watercolour, 'Look changes rendered pixels');
   $('#btnUndo').click();
+  check(group('watercolour:Water').open && !group('watercolour:Woods').open, 'Open group survives a style change and undo');
   await savedDraft();
   await load(true);
   await until(() => $('#homeArt img')?.complete && $('#homeArt img').naturalWidth > 0);
@@ -273,7 +294,7 @@ async function run() {
   button('Staff map');
   key('z');
   const input = $('#fileInput');
-  button('⋯');
+  $('#styleForm button[aria-label="Style file options"]').click();
   button('Import style');
   const transfer = new w.DataTransfer();
   transfer.items.add(new w.File([original], 'map.json'));
@@ -450,7 +471,7 @@ async function run() {
   check(!$('#replaceDialog').open && app().doc === priorMap && (await active()).current === priorDraft,
     'Cancel preserves current map and browser draft');
   await M.Trace.putBlob('check-A', new Blob(['image A']));
-  $('#btnMenu').click(); button('Home'); $('#homeNew').click();
+  $('#btnHome').click(); $('#homeNew').click();
   const choose = id => $('#newForm [data-choice=' + id + ']').click();
   const next = () => $('#newCreate').click();
   choose('campaign'); next();
@@ -567,12 +588,13 @@ async function run() {
   key('z');
   check(before === JSON.stringify(app().doc), 'Generation is one undo step');
   button('Make areas');
-  const min = $('#mapForm input[type=number]:not([disabled])');
+  const min = $('#mapForm input[aria-label^="Clear diameter"]');
   min.value = String(Number(min.value) + 1);
-  min.dispatchEvent(new w.Event('change'));
+  min.dispatchEvent(new w.Event('input'));
+  min.dispatchEvent(new w.Event('blur'));
   await until(() => $('#areaProgress').hidden);
   check(!app().doc.areas.list.length, 'Changed map discards stale area results');
-  $('#btnMenu').click(); button('Home'); $('#homeBrowse').click(); $('#homeNext').click(); $('#homeExample').click();
+  $('#btnHome').click(); $('#homeBrowse').click(); $('#homeNext').click(); $('#homeExample').click();
   await replaceMap();
   await load();
   check(app().doc.style.look === 'staff', 'Example replacement survives reload');
@@ -591,7 +613,7 @@ async function run() {
   check(app().doc.seed === randomSeed, 'Random map survives reload');
   const files = new w.DataTransfer();
   files.items.add(new w.File([original], 'original.json'));
-  $('#btnMenu').click(); button('Home'); $('#homeOpen').click();
+  $('#btnHome').click(); $('#homeOpen').click();
   $('#fileInput').files = files.files;
   $('#fileInput').dispatchEvent(new w.Event('change'));
   await replaceMap();
@@ -680,7 +702,7 @@ async function run() {
   };
   const water = d => Object.values(d.hexes).filter(h => h.t === 'water').length;
   const coastRow = name => [...$('#newCoast').querySelectorAll('label')].find(l => l.textContent.startsWith(name));
-  $('#btnMenu').click(); button('Home'); $('#homeNew').click();
+  $('#btnHome').click(); $('#homeNew').click();
   choose('hex'); next(); choose('world'); next();
   check($('#newLayers input[value=coast]').checked && !$('#newCoast').hidden, 'New map: Shorelines is an import layer, on by default');
   check(['Alignment', 'Detail', 'Water hexes', 'Hexes'].every(coastRow) && coastRow('Alignment').querySelector('select').value === 'natural' &&
@@ -707,7 +729,7 @@ async function run() {
   {
     const form = $('#geoForm'), btn = t => [...form.querySelectorAll('button')].find(b => b.textContent.startsWith(t));
     const sel = name => [...form.querySelectorAll('.row')].find(r => r.textContent.startsWith(name))?.querySelector('select');
-    const summaries = [...form.querySelectorAll('summary')].map(s => s.querySelector('.cardTitle')?.textContent);
+    const summaries = [...form.querySelectorAll('summary')].map(s => s.querySelector('.ui-groupTitle')?.textContent);
     check(summaries.includes('Shorelines') && summaries.indexOf('Shorelines') === summaries.indexOf('Land cover → terrain') + 1, 'The World tab has a Shorelines card, right after Land cover');
     const card = [...form.querySelectorAll('summary')].find(s => s.textContent.includes('Shorelines'));
     card.click();
@@ -810,7 +832,7 @@ async function run() {
   }
   // A real-world map with only shorelines: no roads or rivers needed; guided chosen in New map
   {
-    $('#btnMenu').click(); button('Home'); $('#homeNew').click();
+    $('#btnHome').click(); $('#homeNew').click();
     choose('hex'); next(); choose('world'); next();
     for (const v of ['elevation', 'cover', 'rivers', 'roads']) { const i = $('#newLayers input[value=' + v + ']'); if (i.checked) i.click(); }
     check($('#newLayers input[value=coast]').checked && !$('#newCoast').hidden, 'Shorelines stays ticked with the other layers off');
@@ -1288,5 +1310,5 @@ async function run() {
   check(!errors.length && !alerts.length, 'No unexpected errors ' + errors.concat(alerts).join(', '));
 }
 run().then(() => { log('Complete'); return fetch('/pass', { method: 'POST' }); })
-  .catch(e => { log('FAIL ' + e.message + '\n' + e.stack); console.error('FAIL ' + e.message); return fetch('/fail', { method: 'POST' }); });
+  .catch(e => { log('FAIL ' + e.message + '\n' + e.stack); console.error('FAIL ' + e.stack); return fetch('/fail', { method: 'POST' }); });
 </script>

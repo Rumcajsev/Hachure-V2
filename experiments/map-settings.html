@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hachure · Map settings</title>
+<link rel="stylesheet" href="../css/ui.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 system-ui;color:var(--foreground,CanvasText)}
+main{max-width:728px;margin:auto}
+:root{--on-accent:#211b16;--subtle:#38342e;--shadow:#0004;--bg:#181716;--line-strong:#59544b;--text:#f2ecdd;--line:#454039;--field:#1b1a18;--focus:#d3ad60;--accent:#d3ad60}
+#panel{--accent:#d3ad60;--line:#454039;--text:#f2ecdd;--muted:#bcb4a5;--panel2:#37332e;--field:#1b1a18;color:var(--text);color-scheme:dark;font:13px/1.4 system-ui}
+nav{max-width:300px;margin:0 auto 16px}
+button,input{font:inherit;color:inherit}button{cursor:pointer}
+#panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,328px),1fr));gap:16px;align-items:start}
+article{background:#262522;border-radius:var(--radius,12px);overflow:hidden;padding:16px}
+header{display:flex;align-items:center;gap:9px;font-size:16px;font-weight:600;margin-bottom:12px}
+
+h2{font:600 11px system-ui;letter-spacing:1.35px;text-transform:uppercase;color:#cfb279;margin:20px 0 7px}
+details{border-top:1px solid #433f38}
+summary{display:flex;align-items:center;cursor:pointer;position:relative;gap:12px;padding:11px 0;isolation:isolate;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:after{content:'';flex:none;width:6px;height:6px;border:solid #d2cabc;border-width:0 1.6px 1.6px 0;transform:rotate(-45deg);margin:0 5px 0 auto}
+[open] summary:after{transform:rotate(45deg);border-color:#efc771}
+summary:hover strong,[open] strong{color:#f1ce86}
+strong{font-size:14px;font-weight:600}
+small{display:block;color:#c1baac;font-size:12px;margin-top:2px}
+figure{margin:0;width:58px;height:40px;border-radius:6px;overflow:hidden;flex:none;background:#39362e}
+figure img,figure svg{width:100%;height:100%;object-fit:cover;display:block}
+
+
+.fields{padding:1px 0 8px}
+.fields p{color:#c1baac;font-size:12px;margin:6px 0}
+#paper summary strong{font-weight:500}
+#paper summary small{margin:0 0 0 auto;text-align:right;font-size:12px;font-variant-numeric:tabular-nums}
+#paper summary:after{margin-left:2px}
+#overview{background:#1d1c19;border-radius:8px;display:flex;align-items:center;gap:15px;padding:12px}
+#sheet{flex:none;display:grid;place-items:center;box-shadow:0 2px 6px #0007}
+#sheet img{display:block;object-fit:cover;min-width:0;min-height:0}
+#overview strong{display:block;font-size:17px;font-weight:500;letter-spacing:-.3px}
+#overview small{margin:2px 0}
+#overview span{color:#cfb279}
+#panel figure.type{font:italic 27px Georgia;display:grid;place-items:center;background:#e4d7ae;color:#332d20}
+#panel summary:focus-visible{outline:2px solid var(--accent)}
+@media(max-width:350px){#panel{--ui-ctl:57%}}
+.colourStrip > button[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:1px; box-shadow:none; color:white; text-shadow:0 1px 3px black; }
+.colourPop { position:fixed; inset:auto; margin:0; padding:13px; width:224px; background:var(--panel2); color:var(--text); border:1px solid var(--line-strong); border-radius:9px; box-shadow:0 8px 24px var(--shadow); }
+:is(#panel,#newFields,body) .colourPop input[type=range] { appearance:none; padding:0; margin:14px 0; height:12px; width:100%; background:linear-gradient(to right,red,yellow,lime,cyan,blue,magenta,red); border-radius:6px; cursor:pointer; }
+.colourPop input::-webkit-slider-thumb { appearance:none; height:16px; width:8px; border:2px solid white; box-shadow:0 0 2px black; border-radius:4px; background:transparent; }
+.colourPlane { height:110px; background-image:linear-gradient(transparent,black),linear-gradient(to right,white,transparent); position:relative; border-radius:4px; cursor:crosshair; touch-action:none; }
+.colourPlane i { position:absolute; width:12px; height:12px; border:2px solid white; box-shadow:0 0 2px 1px #0009; border-radius:50%; transform:translate(-50%,-50%); pointer-events:none; }
+.colourActions { display:flex; align-items:center; gap:8px; }
+.colourActions span { width:25px; height:25px; border-radius:4px; border:1px solid var(--swatch-border); }
+:is(#panel,#newFields,body) .colourActions input[type=text] { flex:1; min-width:0; margin:0; padding:5px; height:28px; font:13px monospace; background:var(--bg); }
+.colourActions input[aria-invalid=true] { outline:1px solid var(--danger); }
+.colourActions button:disabled { opacity:.5; }
+</style>
+<main><div id="panel">
+<article id="details"><header>Map details</header></article>
+<article id="paper"><header>Paper &amp; grid</header>
+<div id="overview"><div id="sheet"><img alt="" src="../assets/area.jpg"></div>
+<div><span>Usable map area</span><strong id="usable"></strong><small id="pixels"></small></div></div>
+</article></div></main>
+<script>window.MM={operationalPresets:{}}</script>
+<script src="../js/ui.js"></script>
+<script src="../js/styles.js"></script>
+<script src="../js/colours.js"></script>
+<script>
+const ui=MM.ui, details=document.querySelector('#details'), paper=document.querySelector('#paper')
+const photo='../assets/area.jpg'
+const style=[
+ 'Land & water',
+ ['Woods','Tree density · Forest edges','393 44',[
+ ['Tree density',.65],['Edge shape',.2,-1,1],['Ground tint',.35]],'Move Edge shape left to follow the hex grid.'],
+ ['Hills','Slope width · Shading','306 70',[['Slope width',1,.45,1.85],['Slope shading',.3,-1,1]]],
+ ['Water','Shoreline · Flow streaks','218 312',[['Shore shape',.1,-1,1],['Flow streaks',.4]]],
+ 'Routes & labels',
+ ['Roads & bridges','Road width · Bridge type','401 114',[['Road width',1,.35,2.4],['Road opacity',.85,.25,1],['Bridge type','Stone',['Stone','Plank','Pontoon']]]],
+ ['Place names','Letter spacing · Capitals','type',[['Letter spacing',.5,-.5,3],['All capitals',false]]],
+ ['Borders & numbers','Line opacity · Number size','477 329',[['Line opacity',.8],['Number size',4,1.5,8]]]
+]
+function heading(parent,text){
+ parent.append(ui.el('h2',{textContent:text}))
+}
+function group(parent,title,caption,art,open=false){
+ const box=ui.el('details',{open}), head=ui.el('summary')
+ const label=ui.el('strong',{textContent:title}), note=ui.el('small',{textContent:caption})
+ if(art){
+  const pic=ui.el('figure',{ariaHidden:'true'})
+  if(art==='type'){pic.className='type';pic.textContent='Aa'}
+  else {
+   const [x,y]=art.split(' ')
+   pic.innerHTML='<svg viewBox="0 0 150 85" preserveAspectRatio="xMidYMid slice"><image href="'+photo+'" x="'+(75-x)+'" y="'+(42-y)+'" width="600" height="404"/></svg>'
+  }
+  const text=ui.el('span')
+  text.append(label,note)
+  head.append(pic,text)
+ }else head.append(label,note)
+ const fields=ui.el('div',{className:'fields'})
+ box.append(head,fields)
+ parent.append(box)
+ return {fields,note}
+}
+const hint=text=>ui.el('p',{textContent:text})
+for(const item of style){
+ if(typeof item==='string'){heading(details,item);continue}
+ const [name,caption,art,rows,help]=item
+ const {fields}=group(details,name,caption,art,name==='Woods')
+ for(const row of rows){
+  const [label,value,min=0,max=1]=row
+  const commit=v=>row[1]=v
+  const control=typeof value==='boolean'?ui.toggle(value,commit):
+   Array.isArray(min)?ui.segments(value,min.map(v=>[v,v]),{onPick:commit}):
+   max>5?ui.stepper(value,{min,max,step:.1,unit:'mm',onCommit:commit}):
+   ui.slider(value,{min,max,step:.01,onCommit:commit})
+  fields.append(ui.row(label,control))
+ }
+ if(help)fields.append(hint(help))
+}
+heading(paper,'Sheet')
+const size=group(paper,'Paper size','',null,true)
+const margins=group(paper,'Margins','')
+const p={size:'custom',w:297,h:297,margin:5,marginColor:'#efe4cc'}
+const dims=(w,h)=>w+' × '+h
+const step=(value,min,onCommit,extra={})=>ui.stepper(value,{min,unit:'mm',step:1,onCommit,...extra})
+function update(){
+ const doc=MM.applyPaper({},p)
+ Object.assign(p,doc.paper)
+ const {w,h,margin:m}=p
+ const k=88/Math.max(w,h)
+ const sheet=document.querySelector('#sheet')
+ Object.assign(sheet.style,{width:w*k+'px',height:h*k+'px',background:p.marginColor})
+ Object.assign(sheet.firstChild.style,{width:(w-2*m)*k+'px',height:(h-2*m)*k+'px'})
+ document.querySelector('#usable').textContent=dims(w-2*m,h-2*m)+' mm'
+ document.querySelector('#pixels').textContent=dims(doc.width,doc.height)+' px at 1×'
+ size.note.textContent=(p.size==='custom'?'Custom':p.size)+' · '+dims(w,h)+' mm'
+ margins.note.textContent=m+' mm each side'
+}
+function build(){
+ update()
+ const change=(key,v)=>{p[key]=v;build()}
+ size.fields.replaceChildren(ui.row('Format',ui.select(p.size,[...Object.keys(MM.PAPERS).map(k=>[k,k]),['custom','Custom']],v=>change('size',v))))
+ if(p.w!==p.h)size.fields.append(ui.row('Orientation',ui.segments(p.landscape,[[false,'Portrait'],[true,'Landscape']],{onPick:v=>{
+  if(p.size==='custom')[p.w,p.h]=[p.h,p.w]
+  change('landscape',v)
+ }})))
+ if(p.size==='custom')for(const [key,name] of [['w','Width'],['h','Height']]){
+  size.fields.append(ui.row(name,step(p[key],20,v=>change(key,v))))
+ }
+ margins.fields.replaceChildren(ui.row('All sides',step(p.margin,0,v=>{p.margin=v;update()},{max:Math.min(p.w,p.h)/2-5,step:.5})),
+  ui.row('Colour',ui.colour('paper',p.marginColor,v=>{p.marginColor=v;update()})))
+}
+build()
+heading(paper,'Terrain & areas')
+const terrain=group(paper,'Terrain detail','')
+const areas=group(paper,'Area size','')
+const borders=group(paper,'Area borders','')
+const values={detail:10,seed:1797,clear:40,width:50,follow:.6,length:10}
+function refresh(){
+ const v=values
+ terrain.note.textContent=v.detail+' mm cells · Seed '+v.seed
+ areas.note.textContent=v.clear+' mm clear · '+v.width+' mm across'
+ borders.note.textContent='Min. length '+v.length+' mm'
+}
+function number(group,label,key,min,extra){
+ group.fields.append(ui.row(label,step(values[key],min,v=>{values[key]=v;refresh()},extra)))
+}
+number(terrain,'Cell size','detail',1.5,{max:20,step:.5})
+number(terrain,'Texture seed','seed',-Infinity,{unit:''})
+terrain.fields.append(hint('Smaller cells give finer detail. Changing cell size also scales painted terrain.'))
+number(areas,'Clear diameter','clear',10,{max:200})
+number(areas,'Max. width','width',20,{max:400})
+areas.fields.append(hint('Each area needs room for a circle of this diameter. Terrain can force some areas wider.'))
+borders.fields.append(ui.row('Follow terrain',ui.slider(values.follow,{min:0,max:1.5,step:.05,onCommit:v=>{values.follow=v;refresh()}})))
+number(borders,'Min. length','length',0,{max:50})
+borders.fields.append(hint('Higher values pull borders closer to terrain edges. Rivers and lakes always form borders.'))
+refresh()
+</script></html>

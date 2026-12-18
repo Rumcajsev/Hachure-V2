@@ -33,10 +33,10 @@ console.log('  ok   inspector panels use MM.ui for every field');
 const ctx = vm.createContext({ window: { MM: {} } });
 vm.runInContext(fs.readFileSync(path.join(root, 'js/ui.js'), 'utf8'), ctx, { filename: 'ui.js' });
 const ui = ctx.window.MM.ui;
-for (const name of ['section', 'row', 'hint', 'toggle', 'segments', 'chips', 'select', 'stepper', 'slider', 'text', 'button', 'buttons', 'colour'])
+for (const name of ['section', 'disclosure', 'row', 'hint', 'toggle', 'segments', 'chips', 'select', 'stepper', 'slider', 'text', 'button', 'buttons', 'colour'])
   assert.equal(typeof ui[name], 'function', `MM.ui.${name} is missing`);
 const guide = fs.readFileSync(path.join(root, 'docs/settings-components.md'), 'utf8');
-for (const name of ['toggle', 'segments', 'chips', 'select', 'stepper', 'slider', 'text', 'button', 'colour'])
+for (const name of ['disclosure', 'toggle', 'segments', 'chips', 'select', 'stepper', 'slider', 'text', 'button', 'colour'])
   assert.ok(guide.includes('MM.ui.' + name), `docs/settings-components.md does not describe MM.ui.${name}`);
 console.log('  ok   MM.ui has every component in the guide');
 

@@ -57,6 +57,7 @@
     });
     const custom = button('Custom colour', null);
     custom.className = 'customColour';
+    custom.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>';
     const pop = document.createElement('div');
     pop.popover = 'auto';
     pop.className = 'colourPop';
@@ -73,7 +74,9 @@
       buttons.forEach((b, i) => b.setAttribute('aria-pressed', i === selected));
       custom.setAttribute('aria-pressed', selected < 0);
       custom.style.backgroundColor = selected < 0 ? value : '';
-      custom.textContent = selected < 0 ? '⌄' : '+ ⌄';
+      custom.classList.toggle('hasColour', selected < 0);
+      // the plus stays readable on the chosen colour: dark on light colours, light on dark ones
+      custom.classList.toggle('onLight', selected < 0 && rgb(value).reduce((t, n, i) => t + n * [.299, .587, .114][i], 0) > 150);
       custom.title = custom.ariaLabel = 'Custom colour' + (remembered.has(id) ? ' ' + remembered.get(id).toUpperCase() : '');
     }
     paint();

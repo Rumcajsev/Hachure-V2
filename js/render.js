@@ -3582,7 +3582,7 @@
     for (const l of doc.labels) drawText(ctx, st, l);
   }
 
-  /* The Paper & watercolour form's centred sliders. Each blends the base style keys between an end value at −1, the
+  /* Watercolour's Paper-group centred sliders. Each blends the base style keys between an end value at −1, the
      keys themselves at 0 (the default look, unchanged) and a richer end value at +1, linearly on each side. */
   const bipolar = (t, base, lo, hi) => {
     t = Math.max(-1, Math.min(1, Number(t) || 0));

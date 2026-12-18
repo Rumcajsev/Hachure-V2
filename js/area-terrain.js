@@ -246,6 +246,16 @@
     return { changed, areas: out };
   }
 
+  /* Repaint after an area geometry edit if any presets or previously generated hexes exist. */
+  function sync(doc, opt = {}) {
+    const T = doc && doc.areas && doc.areas.terrain;
+    if (!T) return null;
+    const hasBy = T.by && Object.keys(T.by).length > 0;
+    const hasGen = T.gen && Object.keys(T.gen).length > 0;
+    if (!hasBy && !hasGen) return null;
+    return apply(doc, opt);
+  }
+
   /* Small patches (fewer than minHex hexes, all written here) go; small blank holes inside one terrain fill with it. */
   function cleanup(doc, S, cand, res, minHex) {
     const { cells, index } = S, n = cells.length;
@@ -368,5 +378,5 @@
     T.org = [T.org[0] + sh.x, T.org[1] + sh.y];
   }
 
-  MM.AreaTerrain = { PRESETS, ORDER, TUNE, MIN_PATCH_MM, blank, state, targets, sheet, field, apply, assign, setCover, reroll, entry, coverage, handCount, carry, normalize, shift, free };
+  MM.AreaTerrain = { PRESETS, ORDER, TUNE, MIN_PATCH_MM, blank, state, targets, sheet, field, apply, sync, assign, setCover, reroll, entry, coverage, handCount, carry, normalize, shift, free };
 })();

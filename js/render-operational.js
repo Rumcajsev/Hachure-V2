@@ -208,6 +208,20 @@
     return style;
   };
 
+  /* Returns the matching operational season key if every op* colour key matches it exactly, or null if customised. */
+  const sameOpColour = (a, b) => {
+    if (Array.isArray(b)) return Array.isArray(a) && a.length === b.length && b.every((v, i) => sameOpColour(a[i], v));
+    return typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+  };
+  M.matchOperationalPalette = function (style) {
+    if (!style) return null;
+    for (const key in M.operationalPresets) {
+      const p = M.operationalPresets[key];
+      if (OP_COLOUR_MAP.every(([sKey, pKey]) => sameOpColour(style[sKey], p[pKey]))) return key;
+    }
+    return null;
+  };
+
   M.operationalPalette = function (style) {
     const key = M.operationalPresetName(style && style.opPreset), base = M.operationalPresets[key], out = { name: base.name, note: base.note };
     for (const [sKey, pKey] of OP_COLOUR_MAP) {
@@ -1472,6 +1486,8 @@
     label: 'Operational', tip: 'Printed hex wargame map with seasonal colour palettes', render: renderOperational, drawsAreas: true, drawsNetwork: true,
     prefix: 'op', straightRoads: (st) => !!st.opDirect,
     labelFont: (st) => st.opLabelFont || 'Crimson Pro',
+    // names are lettered in opLabelFont, with weights by tier and the op* inks
+    ignores: ['labelFont', 'labelWeight', 'labelColor'],
     swatches: (st) => {
       const p = M.operationalPalette(st);
       return { levels: p.bands.slice(0, 6), terrain: { clear: p.bands[0], forest: p.wood, field: p.field, water: p.water, marsh: p.marsh }, parcels: p.crops };

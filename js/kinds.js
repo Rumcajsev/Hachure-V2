@@ -56,8 +56,8 @@
   // style groups a kind has nothing to style with; groups tagged with a kind show only on that kind
   const NO_STYLE = {
     hex: [],
-    campaign: ['Field parcels', 'Fieldworks', 'Settlements', 'Hex grid & markers'],
-    area: ['Field parcels', 'Fieldworks', 'Settlements', 'Hex grid & markers'],
+    campaign: ['Field parcels', 'Fieldworks', 'Settlements', 'Grid & numbers'],
+    area: ['Field parcels', 'Fieldworks', 'Settlements', 'Grid & numbers'],
   };
   const showsStyle = (doc, group, tag) => (KINDS.includes(tag) ? of(doc) === tag : !NO_STYLE[of(doc)].includes(group));
 

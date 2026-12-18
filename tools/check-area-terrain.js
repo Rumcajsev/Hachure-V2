@@ -256,6 +256,141 @@ console.log('\nThe map file');
   check(tried > 5 && ok === tried && Object.keys(T.gen).length === Object.keys(P.areas.terrain.gen).length, `making the areas again keeps the presets by place (${ok} of ${tried})`);
 }
 
+console.log('\nGeometry edits repaint terrain');
+{
+  const idAt = (d, S, key) => { const c = S.cells[S.index.get(key)]; return c && c.area >= 0 ? S.land[c.area].id : null; };
+  // sync is a no-op without presets or generated hexes
+  const empty = clone(base);
+  empty.areas.terrain = AT.blank();
+  check(AT.sync(empty) === null, 'sync is a no-op when by and gen are empty');
+
+  // find an internal border between two land areas where both have enough hexes and a free interior corner
+  const pairs = [];
+  for (const b of base.areas.borders) {
+    if (b.l === null || b.r === null || b.a === b.b) continue;
+    const la = A.areaById(base.areas, b.l), ra = A.areaById(base.areas, b.r);
+    if (!la || !ra || la.water || ra.water) continue;
+    if (keysIn(la.id).length > 30 && keysIn(ra.id).length > 30) pairs.push({ b, la, ra });
+  }
+  const interior = pairs.find(({ b }) => {
+    const ca = A.cornerById(base.areas, b.a), cb = A.cornerById(base.areas, b.b);
+    return ca && cb && ca.x > 15 * mm && ca.x < base.width - 15 * mm && ca.y > 15 * mm && ca.y < base.height - 15 * mm && cb.x > 15 * mm && cb.x < base.width - 15 * mm && cb.y > 15 * mm && cb.y < base.height - 15 * mm;
+  }) || pairs[0];
+  const { b: border0, la: areaA, ra: areaB } = interior;
+
+  // 1. Moving a corner pushes a forest area into a non-preset area and pulls back on the other side
+  {
+    const d = clone(base);
+    AT.assign(d, [areaA.id], 'forest');
+    AT.setCover(d, [areaA.id], 1);
+    AT.apply(d);
+    const S1 = AT.sheet(d);
+    const c = A.cornerById(d.areas, border0.a);
+    const mid = border0.pts[Math.floor(border0.pts.length / 2)];
+    // move corner away from areaA centroid toward areaB to cross hexes from areaB into areaA
+    const dirX = areaB.x - areaA.x, dirY = areaB.y - areaA.y, dL = Math.hypot(dirX, dirY) || 1;
+    const ux = dirX / dL, uy = dirY / dL;
+    // pick a hand-painted hex in areaB near the border that will cross into areaA (or sit inside it)
+    const crossHand = S1.cells.find((cell) => !cell.water && cell.area >= 0 && S1.land[cell.area].id === areaB.id && Math.hypot(cell.x - c.x, cell.y - c.y) < 12 * mm);
+    if (crossHand) d.hexes[crossHand.key] = { t: 'marsh' };
+    const move = A.dragCorner(d, c.id);
+    move(c.x + ux * 18 * mm, c.y + uy * 18 * mm);
+    A.cornerDone(d, c.id);
+    const S2 = AT.sheet(d);
+    const gained = S2.cells.filter((cell) => !cell.water && idAt(d, S2, cell.key) === areaA.id && idAt(d, S1, cell.key) === areaB.id);
+    const gainedFree = gained.filter((cell) => !crossHand || cell.key !== crossHand.key);
+    check(gainedFree.length > 0 && gainedFree.some((cell) => tOf(d, cell.key) === 'forest' && d.areas.terrain.gen[cell.key] === 'forest'),
+      `dragging a corner paints generated terrain in hexes that entered the preset area (${gainedFree.length} crossed)`);
+    check(!crossHand || tOf(d, crossHand.key) === 'marsh', 'dragging a corner preserves hand-painted hexes');
+    // pull corner back across original areaA hexes to verify leaving the preset area clears generated terrain
+    const moveBack = A.dragCorner(d, c.id);
+    moveBack(c.x - ux * 36 * mm, c.y - uy * 36 * mm);
+    A.cornerDone(d, c.id);
+    const S3 = AT.sheet(d);
+    const left = S3.cells.filter((cell) => !cell.water && idAt(d, S3, cell.key) === areaB.id && idAt(d, S1, cell.key) === areaA.id);
+    check(left.length > 0 && left.every((cell) => !(cell.key in d.areas.terrain.gen) && (tOf(d, cell.key) === '' || tOf(d, cell.key) === tOf(base, cell.key))),
+      `dragging a corner clears generated terrain from hexes that left the preset area (${left.length} left)`);
+    void mid;
+  }
+
+  // 2. Bending a border updates generated terrain in crossed hexes and keeps hand painting
+  {
+    const d = clone(base);
+    AT.assign(d, [areaA.id], 'forest');
+    AT.setCover(d, [areaA.id], 1);
+    AT.apply(d);
+    const S1 = AT.sheet(d);
+    const mid = border0.pts[Math.floor(border0.pts.length / 2)];
+    const dirX = areaB.x - areaA.x, dirY = areaB.y - areaA.y, dL = Math.hypot(dirX, dirY) || 1;
+    const ux = dirX / dL, uy = dirY / dL;
+    const hand = S1.cells.find((cell) => !cell.water && cell.area >= 0 && S1.land[cell.area].id === areaB.id && Math.hypot(cell.x - mid[0], cell.y - mid[1]) < 15 * mm);
+    if (hand) d.hexes[hand.key] = { t: 'field' };
+    A.bendBorder(d, border0.id, mid[0] + ux * 18 * mm, mid[1] + uy * 18 * mm);
+    A.borderDone(d, border0.id);
+    const S2 = AT.sheet(d);
+    const crossed = S2.cells.filter((cell) => !cell.water && idAt(d, S2, cell.key) === areaA.id && idAt(d, S1, cell.key) === areaB.id && (!hand || cell.key !== hand.key));
+    check(crossed.length > 0 && crossed.some((cell) => tOf(d, cell.key) === 'forest' && d.areas.terrain.gen[cell.key] === 'forest'),
+      `bending a border paints generated terrain in crossed hexes (${crossed.length} crossed)`);
+    check(!hand || tOf(d, hand.key) === 'field', 'bending a border preserves hand-painted hexes');
+  }
+
+  // 3. Collapsing a border updates terrain cleanly
+  {
+    const d = clone(P);
+    const col = d.areas.borders.find((x) => {
+      if (x.l === null || x.r === null || x.a === x.b) return false;
+      const la = A.areaById(d.areas, x.l), ra = A.areaById(d.areas, x.r);
+      if (!la || !ra || la.water || ra.water) return false;
+      if (!d.areas.terrain.by[la.id] && !d.areas.terrain.by[ra.id]) return false;
+      const ca = A.cornerById(d.areas, x.a), cb = A.cornerById(d.areas, x.b);
+      return ca && cb && ca.x > 10 * mm && ca.x < d.width - 10 * mm && ca.y > 10 * mm && ca.y < d.height - 10 * mm && cb.x > 10 * mm && cb.x < d.width - 10 * mm && cb.y > 10 * mm && cb.y < d.height - 10 * mm;
+    });
+    const beforeGen = JSON.stringify(d.areas.terrain.gen);
+    const ok = col && A.collapseBorder(d, col.id);
+    check(ok && AT.apply(clone(d)).changed === 0, 'collapsing a border leaves generated terrain in sync with the new borders');
+    void beforeGen;
+  }
+
+  // 4. Merging two areas removes dropped preset entry and updates terrain
+  {
+    // 4a. keep has a preset, gone has a different preset -> gone's entry removed, keep fills both
+    const d = clone(base);
+    AT.assign(d, [areaA.id], 'forest'); AT.setCover(d, [areaA.id], 1);
+    AT.assign(d, [areaB.id], 'marsh'); AT.setCover(d, [areaB.id], 1);
+    AT.apply(d);
+    const goneKeys = keysIn(areaB.id);
+    A.merge(d, areaA.id, areaB.id);
+    check(!(areaB.id in d.areas.terrain.by) && d.areas.terrain.by[areaA.id].p === 'forest', 'merge removes the dropped area preset and keeps the surviving preset');
+    check(goneKeys.every((k) => tOf(d, k) === 'forest' && d.areas.terrain.gen[k] === 'forest'), 'merge repaints the absorbed area with the surviving preset');
+
+    // 4b. keep has NO preset, gone has a preset -> gone's entry removed and its generated hexes cleared, hand painting kept
+    const e = clone(base);
+    AT.assign(e, [areaB.id], 'forest'); AT.setCover(e, [areaB.id], 1);
+    AT.apply(e);
+    const handKey = goneKeys.find((k) => e.areas.terrain.gen[k] === 'forest');
+    e.hexes[handKey] = { t: 'marsh' };
+    A.merge(e, areaA.id, areaB.id);
+    check(!(areaB.id in e.areas.terrain.by) && !Object.keys(e.areas.terrain.gen).length, 'merge into a non-preset area removes the dropped preset and clears generated hexes');
+    check(tOf(e, handKey) === 'marsh' && goneKeys.filter((k) => k !== handKey).every((k) => tOf(e, k) === '' || tOf(e, k) === tOf(base, k)), 'merge into a non-preset area preserves hand-painted hexes');
+  }
+
+  // 5. Splitting an area propagates its preset to the new half and keeps terrain updated
+  {
+    const d = clone(base);
+    const big = land.find((a) => keysIn(a.id).length > 50);
+    AT.assign(d, [big.id], 'farmland');
+    AT.setCover(d, [big.id], 0.7);
+    AT.apply(d);
+    const origEntry = Object.assign({}, d.areas.terrain.by[big.id]);
+    const half = A.autoSplit(d, big.id);
+    const T = d.areas.terrain;
+    check(half && T.by[half.id] && T.by[half.id].p === origEntry.p && T.by[half.id].c === origEntry.c && T.by[half.id] !== T.by[big.id],
+      'autoSplit copies the preset entry to the new half');
+    check(AT.apply(clone(d)).changed === 0 && AT.coverage(d, [half.id]).field > 0.3,
+      'autoSplit keeps generated terrain painted and in sync on both halves');
+  }
+}
+
 if (svgOut) {
   const s = 1 / mm, rows = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${P.width * s} ${P.height * s}" width="${P.width * s * 3}"><rect width="100%" height="100%" fill="#f4efd9"/>`];
   const col = { forest: '#5f8f4b', water: '#7fb3c9', marsh: '#8fb7a8', field: '#e0c96e' };

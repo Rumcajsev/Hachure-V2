@@ -17,6 +17,19 @@
   const Hex = MM.Hex, SQ3 = Math.sqrt(3);
 
   const WATER = ['river', 'canal', 'stream', 'ditch', 'drain'];
+  // 4 cartographic road tiers grouping OpenStreetMap highway classes
+  const ROAD_TIERS = {
+    main: ['motorway', 'trunk', 'primary'],
+    regional: ['secondary', 'tertiary'],
+    local: ['unclassified'],
+    track: ['track', 'path', 'service'],
+  };
+  const ROAD_DEFAULTS = { main: 'main', regional: 'road', local: 'road', track: 'track' };
+  const roadTier = (t) => { for (const k in ROAD_TIERS) if (ROAD_TIERS[k].includes(t)) return k; return null; };
+  const roadWidth = (cls) => {
+    const found = MM.ROAD_CLASSES && MM.ROAD_CLASSES.find((c) => c[0] === cls);
+    return found ? found[2] : ({ main: 1.5, road: 1, track: 0.65 }[cls] || 1);
+  };
   // widths in hexes (flat side to flat side) by kind, as in the hand-made maps at 450 m a hex (the Dyle at Wavre
   // 0.15, brooks 0.05–0.07); 0 leaves the kind out. Drains go with ditches.
   const SIZES = { river: 0.15, canal: 0.15, stream: 0.06, ditch: 0 };
@@ -219,22 +232,28 @@
   async function readLines(doc, data, opt = {}) {
     const rest = MM.Import.breather(opt.signal), across = doc.hexSize * SQ3, m = across * 0.25;
     // ends a hundredth of a hex apart are one node: tile cuts meet exactly, but OSM ways can end a few metres apart
-    const chains = await join(data.ways.filter((w) => WATER.includes(w.type)), rest, Math.max(0.5, across * 0.01));
-    const lines = [];
-    for (const c of chains) {
-      for (const piece of clip(c.pts, -m, -m, doc.width + m, doc.height + m)) {
-        const p = simplify(piece, across * 0.02);
-        if (length(p) < across * 0.1) continue;
-        const rec = { t: c.type, p: Array.from(p, (v) => Math.round(v * 10) / 10) };
-        if (c.name) rec.n = c.name;
-        lines.push(rec);
+    const tol = Math.max(0.5, across * 0.01);
+    const pack = async (ways, simpFactor) => {
+      const chains = await join(ways, rest, tol), out = [];
+      for (const c of chains) {
+        for (const piece of clip(c.pts, -m, -m, doc.width + m, doc.height + m)) {
+          const p = simplify(piece, across * simpFactor);
+          if (length(p) < across * 0.1) continue;
+          const rec = { t: c.type, p: Array.from(p, (v) => Math.round(v * 10) / 10) };
+          if (c.name) rec.n = c.name;
+          out.push(rec);
+        }
+        await rest();
       }
-      await rest();
-    }
-    return { lines, version: data.version || '' };
+      return out;
+    };
+    const lines = await pack(data.ways.filter((w) => WATER.includes(w.type)), 0.02);
+    const roads = await pack(data.ways.filter((w) => !!roadTier(w.type)), 0.025);
+    return { lines, roads, version: data.version || '' };
   }
-  const linesRecord = (doc, read, freedom = null) => MM.Import.record(doc, 'OpenStreetMap via OpenFreeMap', { osm: read.version, freedom, lines: read.lines });
+  const linesRecord = (doc, read, freedom = null) => MM.Import.record(doc, 'OpenStreetMap via OpenFreeMap', { osm: read.version, freedom, lines: read.lines, roads: read.roads || [] });
   const countKinds = (rec) => { const c = {}; for (const l of rec.lines) c[l.t] = (c[l.t] || 0) + 1; return c; };
+  const countRoadTiers = (rec) => { const c = {}; for (const l of (rec && rec.roads) || []) { const k = roadTier(l.t); if (k) c[k] = (c[k] || 0) + 1; } return c; };
 
   /* ---------- hex edges ---------- */
   /* The hex corners over the map plus a hex, and the edges between them. Corners are numbered; xy holds their
@@ -502,11 +521,40 @@
     const same = only === 'all' && doc.rivers.length === out.length && doc.rivers.every((r, i) => look(r) === look(out[i]));
     return { rivers: same ? [] : out, counts, replaced: only === 'all' && !same ? doc.rivers.length : 0, skipped, same };
   }
-  // put the planned rivers on the map; 'all' replaces the rivers already there
+  // put the planned rivers on the map; 'all' replaces every river, 'imported' replaces only imported rivers (keeping hand-drawn ones)
   function applyRivers(doc, plan, only) {
     if (only === 'all') doc.rivers = [];
-    for (const r of plan.rivers) doc.rivers.push({ id: MM.uid(), pts: r.pts.map((q) => q.slice()), size: r.size, taperStart: r.taperStart, taperEnd: r.taperEnd, ...(r.type === 'canal' ? { canal: true } : {}) });
+    else if (only === 'imported') doc.rivers = doc.rivers.filter((r) => !r.imported);
+    for (const r of plan.rivers) doc.rivers.push({ id: MM.uid(), pts: r.pts.map((q) => q.slice()), size: r.size, taperStart: r.taperStart, taperEnd: r.taperEnd, imported: true, ...(r.type === 'canal' ? { canal: true } : {}) });
   }
 
-  MM.ImportLines = { WATER, SIZES, RANK, FREEDOM, readLines, linesRecord, countKinds, riversPlan, applyRivers, join, simplify, clip, length };
+  /* ---------- 4. rule: roads ---------- */
+  function roadsPlan(doc, rec, o = {}) {
+    const classes = Object.assign({}, ROAD_DEFAULTS, o.classes);
+    const S = doc.hexSize, across = S * SQ3, W = doc.width, H = doc.height;
+    const roads = [], counts = {};
+    for (const l of (rec && rec.roads) || []) {
+      const tier = roadTier(l.t), cls = tier && classes[tier];
+      if (!cls || cls === 'off') continue;
+      for (const piece of clip(Float32Array.from(l.p), 0, 0, W, H)) {
+        const p = simplify(piece, across * 0.035);
+        if (p.length < 4 || length(p) < across * 0.25) continue;
+        const pts = [];
+        for (let i = 0; i < p.length; i += 2) pts.push([+p[i].toFixed(2), +p[i + 1].toFixed(2)]);
+        roads.push({ pts, cls, w: roadWidth(cls), tier, name: l.n || '' });
+        counts[tier] = (counts[tier] || 0) + 1;
+      }
+    }
+    return { roads, counts };
+  }
+  function applyRoads(doc, plan, keepHand = true) {
+    doc.roads = keepHand ? doc.roads.filter((r) => !r.imported) : doc.roads.filter((r) => r.net);
+    for (const r of plan.roads) doc.roads.push({ id: MM.uid(), pts: r.pts.map((q) => q.slice()), cls: r.cls, w: r.w, imported: true });
+  }
+
+  MM.ImportLines = {
+    WATER, ROAD_TIERS, ROAD_DEFAULTS, roadTier, SIZES, RANK, FREEDOM,
+    readLines, linesRecord, countKinds, countRoadTiers, riversPlan, applyRivers, roadsPlan, applyRoads,
+    join, simplify, clip, length,
+  };
 })();

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hachure · Style picker</title>
+<link rel="stylesheet" href="../css/ui.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 system-ui;color:var(--foreground,CanvasText)}
+main{max-width:728px;margin:auto}
+:root{--text:#f2ecdd;--line:#454039;--field:#1b1a18;--focus:#d3ad60;--accent:#d3ad60}
+#panel,nav{--accent:#d3ad60;--line:#454039;--text:#f2ecdd;--muted:#bcb4a5;--panel2:#37332e;--field:#1b1a18;color:var(--text);color-scheme:dark;font:13px/1.4 system-ui}
+nav{max-width:300px;margin:0 auto 16px}
+button,input{font:inherit;color:inherit}button{cursor:pointer}
+#panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,328px),1fr));gap:16px;align-items:start}
+article{background:#262522;border-radius:var(--radius,12px);overflow:hidden;padding:16px}
+header{display:flex;align-items:center;gap:9px;font-size:16px;font-weight:600;margin-bottom:12px}
+
+h2{font:600 11px system-ui;letter-spacing:1.35px;text-transform:uppercase;color:#cfb279;margin:20px 0 7px}
+details{border-top:1px solid #433f38}
+summary{display:flex;align-items:center;cursor:pointer;position:relative;gap:12px;padding:11px 0;isolation:isolate;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:after{content:'';flex:none;width:6px;height:6px;border:solid #d2cabc;border-width:0 1.6px 1.6px 0;transform:rotate(-45deg);margin:0 5px 0 auto}
+[open] summary:after{transform:rotate(45deg);border-color:#efc771}
+summary:hover strong,[open] strong{color:#f1ce86}
+strong{font-size:14px;font-weight:600}
+small{display:block;color:#c1baac;font-size:12px;margin-top:2px}
+figure{margin:0;width:58px;height:40px;border-radius:6px;overflow:hidden;flex:none;background:#39362e}
+figure img,figure svg{width:100%;height:100%;object-fit:cover;display:block}
+
+#panel .looks{display:grid;gap:8px}
+#panel .looks button{position:relative;isolation:isolate;overflow:hidden;border:0;border-radius:9px;background:#302d27;color:#fffaf0;text-align:left;padding:0}
+.look{display:flex;align-items:center;gap:10px;padding:17px 12px;width:100%;min-height:74px}
+.look::before,.look::after{content:'';position:absolute;inset:0;z-index:-1;background:var(--art) 0% 50% / 128% auto no-repeat}
+.look::after{filter:blur(6px);inset:-10px;background-size:calc(128% - 25.6px) auto;background-position:10px 50%;mask-image:linear-gradient(90deg,black 25%,#000e 39%,#0005 53%,transparent 69%)}
+.look i{position:absolute;inset:0;background:linear-gradient(90deg,#181711f5 0%,#1d1b16e8 26%,#1d1b16cf 46%,#1d1b1685 59%,transparent 79%);z-index:0}
+.look>span,.look em{position:relative}
+.look b{font:600 15px system-ui}
+.look small{color:#f0e9d8;font-weight:400}
+.look em{display:grid;place-items:center;width:16px;height:16px;border:1px solid #d5cbb5;border-radius:50%}
+[aria-pressed=true] .look em{background:#f3ce7b;border-color:#f3ce7b;color:#211d15;font:700 12px system-ui}
+[aria-pressed=true] .look em:after{content:'✓'}
+.look:after{pointer-events:none}
+#panel .looks button:after{content:'';position:absolute;inset:0;border:1px solid #ffffff24;border-radius:inherit}
+#panel .looks button:hover:after{border-color:#f7e7bd}
+#panel .looks button[aria-pressed=true]:after{border:2px solid #f3ce7b}
+#panel .looks button:focus-visible{outline:2px solid white;outline-offset:2px}
+#sample{width:100%;display:block;border-radius:7px;margin-top:8px}
+#settings h2:first-child{margin-top:0}
+.fields{padding:3px 0 9px}
+.fields p{margin:4px 0 6px;color:#c1baac;font-size:12px}
+@media(max-width:350px){#panel{--ui-ctl:55%}}
+</style>
+<main><div id="panel">
+<article><header>Map style</header><div id="picker"></div>
+<h2 id="current">Watercolour</h2><img id="sample" alt="Sample terrain in the selected style" src="../assets/look-watercolour.jpg"></article>
+<article><nav></nav><div id="settings"></div></article>
+</div></main>
+<script>window.MM={}</script>
+<script src="../js/ui.js"></script>
+<script>
+const ui=MM.ui, panel=document.querySelector('#settings')
+const looks=[
+ ['watercolour','Watercolour','Painted washes'],
+ ['imperial','Imperial Survey','Engraved slopes'],
+ ['staff','Staff map','Fine contour lines'],
+ ['operational','Operational','Flat colour bands']
+]
+const choices=looks.map(([value,label,detail])=>({value,label,html:
+ '<span class="look" style="--art:url(../assets/look-'+value+'.jpg)"><i></i><em aria-hidden="true"></em><span><b>'+label+'</b><small>'+detail+'</small></span></span>'}))
+document.querySelector('#picker').append(ui.chips('watercolour',choices,{
+ className:'looks',ariaLabel:'Map style',onPick:value=>{
+  document.querySelector('#sample').src='../assets/look-'+value+'.jpg'
+  document.querySelector('#current').textContent=looks.find(l=>l[0]===value)[1]
+ }
+}))
+const photo='../assets/area.jpg'
+const style=[
+ 'Land & water',
+ ['Woods','Tree density · Forest edges','393 44',[
+ ['Tree density',.65],['Edge shape',.2,-1,1],['Ground tint',.35]],'Move Edge shape left to follow the hex grid.'],
+ ['Hills','Slope width · Shading','306 70',[['Slope width',1,.45,1.85],['Slope shading',.3,-1,1]]],
+ ['Water','Shoreline · Flow streaks','218 312',[['Shore shape',.1,-1,1],['Flow streaks',.4]]],
+ 'Routes & markings',
+ ['Roads & bridges','Road width · Bridge type','401 114',[['Road width',1,.35,2.4],['Road opacity',.85,.25,1],['Bridge type','Stone',['Stone','Plank','Pontoon']]]],
+ ['Area markings','Border opacity · Number size','477 329',[['Border opacity',.8],['Number size',4,1.5,8]]]
+]
+const map=[
+ 'Sheet',
+ ['Paper size',v=>v[0]+' × '+v[1]+' mm','M29 8H69V52H29Z M35 14H63V46H35Z',[['Sheet width',297,20,2000],['Sheet height',297,20,2000]],'Resizing keeps the map in the top-left corner.'],
+ ['Margins',v=>v[0]+' mm on each side','M20 9H80V51H20Z M29 18H71V42H29Z',[['Margin',5,0,100]]],
+ 'Terrain & areas',
+ ['Terrain grid',v=>v[0]+' mm · Seed '+v[1],'M30 30L40 13H60L70 30L60 47H40Z M30 30H10M70 30H90M40 13L30 -4M60 13L70 -4M40 47L30 64M60 47L70 64',[['Terrain detail',10,1,100],['Texture seed',1797,0,99999]],'Smaller cells let you paint finer terrain. The grid stays hidden.'],
+ ['Area size',v=>v[0]+' mm clear · '+v[1]+' mm across','M9 29L28 5L70 10L87 38L58 56L21 48Z M64 30A16 16 0 1 1 32 30A16 16 0 1 1 64 30',[['Clear diameter',40,10,200],['Max. width',50,20,400]],'Each area needs room for a circle of this diameter. Terrain can force some areas wider.'],
+ ['Area borders','Terrain edges · Minimum length','M5 10L30 32L58 23L72 40L96 34M30 32L21 60M58 23L68 0M72 40L65 60',[['Follow terrain',.6,0,1.5],['Min. length',10,0,50]],'Higher values pull borders closer to terrain edges. Rivers and lakes always form borders.']
+]
+const views=new Map()
+function draw(mode){
+ if(views.has(mode)){
+  panel.replaceChildren(...views.get(mode))
+  return
+ }
+ panel.replaceChildren()
+ const groups=mode==='map'?map:style
+ const column=document.createElement('div')
+  panel.append(column)
+  for(const item of groups){
+   if(typeof item==='string'){column.insertAdjacentHTML('beforeend','<h2>'+item+'</h2>');continue}
+   const [title,caption,art,rows,hint]=item
+   const values=rows.map(r=>r[1])
+   const group=document.createElement('details')
+   group.open=title==='Woods'||title==='Area size'
+   const picture=art.startsWith('M')?'<svg viewBox="0 0 100 60"><path d="'+art+'" fill="none" stroke="#dac18a" stroke-width="2"/></svg>':
+    '<svg viewBox="0 0 150 85" preserveAspectRatio="xMidYMid slice"><image href="'+photo+'" x="'+(75-art.split(' ')[0])+'" y="'+(42-art.split(' ')[1])+'" width="600" height="404"/></svg>'
+   group.innerHTML='<summary><figure aria-hidden="true">'+picture+'</figure><span><strong>'+title+'</strong><small></small></span></summary><div class="fields"></div>'
+   const update=()=>group.querySelector('small').textContent=typeof caption==='function'?caption(values):caption
+   update()
+   const fields=group.lastChild
+   rows.forEach(([label,value,min=0,max=1],i)=>{
+    const commit=v=>{values[i]=v;update()}
+    const control=Array.isArray(min)?ui.segments(value,min.map(v=>[v,v]),{onPick:commit}):
+     max>5?ui.stepper(value,{min,max,step:label==='Number size'?.1:1,unit:label==='Texture seed'?'':'mm',onCommit:commit}):
+     ui.slider(value,{min,max,step:.01,onCommit:commit})
+    fields.append(ui.row(label,control))
+   })
+   if(hint) fields.insertAdjacentHTML('beforeend','<p>'+hint+'</p>')
+   column.append(group)
+  }
+ views.set(mode,[...panel.children])
+}
+document.querySelector('nav').append(ui.segments('style',[['style','Map details'],['map','Paper & grid']],{ariaLabel:'Inspector examples',onPick:draw}))
+draw('style')
+</script></html>

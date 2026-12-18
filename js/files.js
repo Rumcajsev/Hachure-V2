@@ -96,6 +96,11 @@
         check(Array.isArray(layer.lines), k);
         list(layer, 'lines', l => object(l) && Array.isArray(l.p) && l.p.length >= 4 &&
           l.p.length % 2 === 0 && l.p.every(finite));
+        if (layer.roads != null) {
+          check(Array.isArray(layer.roads), k + '.roads');
+          list(layer, 'roads', l => object(l) && Array.isArray(l.p) && l.p.length >= 4 &&
+            l.p.length % 2 === 0 && l.p.every(finite));
+        }
       } else {
         check(object(layer.hexes) && Object.values(layer.hexes).every(Array.isArray), k);
         // land cover's land types of hexes with water in them (js/import.js): worked out again when broken

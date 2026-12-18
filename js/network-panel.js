@@ -181,49 +181,37 @@
     }
     if (graph) { graphFill(box); return; }
 
-    // everything at once
-    box.append(MM.ui.buttons(
-      MM.ui.button(making ? 'Making the map…' : 'Make the whole map', () => makeAll(), { tone: net.nodes.length || doc.landCover ? undefined : 'primary', disabled: !!making,
-        title: 'Read land cover, heights and rivers into the map, make woods, water, marsh, hills and rivers from them, and generate the network: one undo step' }),
-      making && MM.ui.button('Stop', () => making && making.ac.abort())));
-    status = el('p', { className: 'help', textContent: making ? making.text : 'Or one by one: the Elevation, Land cover and Rivers cards above, then Apply network below.' });
-    box.append(status);
-
     if (places && places.err) {
       box.append(el('p', { className: 'help warn', textContent: `The settlements could not be loaded: ${places.err}` }));
       return;
     }
     settingsRows(box);
 
-    if (!placesReady(doc)) { box.append(el('p', { className: 'help', textContent: 'Loading the settlements…' })); return; }
-    layerRows(box, 'network', 'Preview');
-    box.lastChild.title = 'What Apply would change: new roads and points in blue, ones it would take away in red. Roads outside the band in orange.';
-    const d = diff(doc), pl = d.pl, onMap = pl.nodes.filter((n) => n.inMap), ids = new Set(onMap.map((n) => n.id));
-    const roads = pl.edges.filter((e) => ids.has(e.a) || ids.has(e.b)), deg = new Map(onMap.map((n) => [n.id, 0]));
-    for (const e of pl.edges) { if (deg.has(e.a)) deg.set(e.a, deg.get(e.a) + 1); if (deg.has(e.b)) deg.set(e.b, deg.get(e.b) + 1); }
-    const km = roads.map((e) => e.dist).sort((a, b) => a - b), avg = [...deg.values()].reduce((a, b) => a + b, 0) / (deg.size || 1);
-    const B = C.band(doc, net.params), sh = roads.filter((e) => e.band === 'short').length, lg = roads.filter((e) => e.band === 'long').length;
-    box.append(el('p', { className: 'help', textContent: `${onMap.length} towns on the map (${onMap.filter((n) => n.key).length} key towns), ${roads.length} roads (${roads.filter((e) => e.major).length} chaussées), ${avg.toFixed(1)} roads a town. `
-      + `${roads.length - sh - lg} of ${roads.length} roads within ${fmtKm(B.loKm)}–${fmtKm(B.hiKm)} km${sh || lg ? ` (${[sh && `${sh} shorter`, lg && `${lg} longer`].filter(Boolean).join(', ')}, in orange)` : ''}.`
-      + (km.length ? ` Town to town: ${km[0].toFixed(1)} to ${km[km.length - 1].toFixed(1)} km, ${km[km.length >> 1].toFixed(1)} in the middle.` : '') }));
-    const n = changes(d), what = [];
-    if (d.addN.length) what.push(`${d.addN.length} new point${d.addN.length === 1 ? '' : 's'}`);
-    if (d.goneN.length) what.push(`${d.goneN.length} point${d.goneN.length === 1 ? '' : 's'} gone`);
-    if (d.addE.length) what.push(`${d.addE.length} new road${d.addE.length === 1 ? '' : 's'}`);
-    if (d.goneE.length) what.push(`${d.goneE.length} road${d.goneE.length === 1 ? '' : 's'} gone`);
-    if (net.nodes.length) box.append(el('p', { className: 'help', textContent: n ? `Apply would make ${what.join(', ')}.` : d.settings ? 'Same points and roads; Apply would draw the roads again with the new settings.' : 'The map has this network.' }));
+    if (!placesReady(doc)) { box.append(el('p', { className: 'help', textContent: 'Loading settlements…' })); return; }
+    if (!net.nodes.length) {
+      box.append(MM.ui.buttons(MM.ui.button('Generate network', apply, { tone: 'primary', title: 'Choose the towns, build the roads and draw them on the map (one undo step)' })));
+      return;
+    }
+    const onMap = net.nodes.filter((n) => C.onSheet(doc, n)), ids = new Set(onMap.map((n) => n.id));
+    const roads = net.edges.filter((e) => ids.has(e.a) || ids.has(e.b));
+    const B = C.band(doc, net.params), sh = roads.filter((e) => C.bandOf(doc, e) === 'short').length, lg = roads.filter((e) => C.bandOf(doc, e) === 'long').length;
+    box.append(el('p', { className: 'help', textContent: `${onMap.length} towns (${onMap.filter((n) => n.key).length} key), ${roads.length} roads · `
+      + `${roads.length - sh - lg} within ${fmtKm(B.loKm)}–${fmtKm(B.hiKm)} km.` }));
 
-    const ab = MM.ui.buttons(MM.ui.button(net.nodes.length ? 'Apply network' : 'Make the network', apply, { tone: 'primary', disabled: !!making || !!(net.nodes.length && !n && !d.settings),
-      title: 'Choose the points, build the roads and draw them on the map: one undo step' }));
-    // everything set by hand: the edits, and the roads reshaped or drawn by hand (their lines)
     const e = net.edits, handRoads = doc.roads.filter((r) => r.net && r.hand);
     const ne = e.removed.length + e.pinned.length + Object.keys(e.key).length + Object.keys(e.links).length + Object.keys(e.major).length + Object.keys(e.names).length + Object.keys(e.moved).length + Object.keys(e.labels || {}).length + handRoads.length;
-    if (ne) ab.append(MM.ui.button(`Reset edits (${ne})`, () => { api.snapshot(); net.edits = C.blankNetwork().edits; for (const r of handRoads) delete r.hand; api.dropSnapshotIfUnchanged(); api.saveSoon(); rev++; redraw(); },
-      { title: 'Forget everything set by hand: towns removed, kept, made key towns, renamed and moved, names moved, roads forced in or out, chaussées, and roads reshaped or drawn by hand. Then Apply network to make it again.' }));
-    box.append(ab);
+    if (ne) {
+      box.append(MM.ui.buttons(MM.ui.button(`Reset edits (${ne})`, () => {
+        api.snapshot();
+        net.edits = C.blankNetwork().edits;
+        for (const r of handRoads) delete r.hand;
+        if (placesReady(doc)) C.applyNetwork(doc, C.plan(doc, places.list, net.params, net.edits));
+        api.dropSnapshotIfUnchanged(); api.changed(); rev++; redraw();
+      }, { title: 'Forget hand edits and rebuild the network (one undo step)' })));
+    }
   }
 
-  // the settings, saved with the map; in graph view a change rebuilds the network at once
+  // the settings, saved with the map; direct-apply on commit in both Map and Graph view
   function settingsRows(box) {
     const { api } = kit(), { row } = api, doc = api.doc(), net = doc.network;
     for (const [key, label, min, max, step, unit, tip] of SETTINGS) {
@@ -231,18 +219,26 @@
         onCommit: (v) => {
           api.snapshot();
           net.params[key] = v;
-          api.dropSnapshotIfUnchanged(); api.saveSoon();
           if (key === 'spacing') ensurePlaces(doc); // the margin follows the spacing
-          syncGraph(doc);
-          if (graphOn() && !placesReady(doc)) ensurePlaces(doc).then(() => { syncGraph(doc); api.saveSoon(); rev++; redraw(); });
+          if (graphOn()) {
+            syncGraph(doc);
+            if (!placesReady(doc)) ensurePlaces(doc).then(() => { syncGraph(doc); api.saveSoon(); rev++; redraw(); });
+            api.dropSnapshotIfUnchanged(); api.saveSoon();
+          } else if (net.nodes.length && placesReady(doc)) {
+            C.applyNetwork(doc, C.plan(doc, places.list, net.params, net.edits));
+            api.dropSnapshotIfUnchanged(); api.changed();
+          } else {
+            api.dropSnapshotIfUnchanged(); api.saveSoon();
+          }
           rev++; redraw();
         },
       });
       box.append(row(label, inp));
       box.lastChild.title = tip;
     }
-    const show = MM.ui.select(net.show, [['none', 'Nothing'], ['km', 'Km']], (v) => { api.snapshot(); net.show = v; api.dropSnapshotIfUnchanged(); api.changed(); redraw(); });
-    box.append(row('Roads show', show));
+    const show = MM.ui.segments(net.show, [{ value: 'none', label: 'Off' }, { value: 'km', label: 'Km' }],
+      { onPick: (v) => { api.snapshot(); net.show = v; api.dropSnapshotIfUnchanged(); api.changed(); redraw(); }, ariaLabel: 'Road badges' });
+    box.append(row('Road badges', show));
     box.lastChild.title = 'A badge half way along each road with its km, on the map and in the export';
   }
 
@@ -495,7 +491,7 @@
   }
 
   MM.GeoPanel.addCard({
-    id: 'network', title: 'Network', keys: ['network'],
+    id: 'network', title: 'Network',
     show: (doc) => C.isCampaign(doc) && Array.isArray(doc.network && doc.network.nodes),
     summary, fill, draw, hover,
     key: () => rev + '|' + graph + '|' + (places ? places.key + !!places.list : ''),

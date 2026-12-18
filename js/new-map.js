@@ -55,24 +55,9 @@
     const kinds = MM.Osm.autoKinds(MM.Geo.metresPerHex(d)).filter(k =>
       layers.has(MM.Osm.TYPES[k].kind === 'road' ? 'roads' : 'rivers'));
     const data = await MM.Osm.riversRoads(d, { ...options('OpenStreetMap'), kinds });
-    if (layers.has('rivers')) {
-      d.lines = L.linesRecord(d, await L.readLines(d, data, { signal }));
-      L.applyRivers(d, L.riversPlan(d, d.lines), 'all');
-    }
-    if (layers.has('roads')) {
-      const rest = I.breather(signal);
-      const roads = await L.join(data.ways.filter(w => w.kind === 'road'), rest);
-      for (const road of roads) {
-        for (const piece of L.clip(road.pts, 0, 0, d.width, d.height)) {
-          const line = L.simplify(piece, d.hexSize * 0.035);
-          if (line.length < 4) continue;
-          const pts = [];
-          for (let i = 0; i < line.length; i += 2) pts.push([line[i], line[i + 1]]);
-          d.roads.push({ id: MM.uid(), pts, w: 1 });
-        }
-        await rest();
-      }
-    }
+    d.lines = L.linesRecord(d, await L.readLines(d, data, { signal }));
+    if (layers.has('rivers')) L.applyRivers(d, L.riversPlan(d, d.lines), 'all');
+    if (layers.has('roads')) L.applyRoads(d, L.roadsPlan(d, d.lines), false);
     return coast;
   }
 
