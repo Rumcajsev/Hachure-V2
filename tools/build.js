@@ -34,6 +34,7 @@ fs.writeFileSync(path.join(dist, '_headers'), `/*
   Cache-Control: public, max-age=0, must-revalidate
 
 /assets/*
+  ! Cache-Control
   Cache-Control: public, max-age=86400
 `);
 
