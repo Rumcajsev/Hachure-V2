@@ -175,10 +175,13 @@
       }
       api.dropSnapshotIfUnchanged();
       api.changed();
+      for (const [layer, data] of Object.entries({ elevation: hd, cover: lc, lines, coast: coastRaw, places })) {
+        if (data) MM.analytics?.event('world-import', doc, { layer });
+      }
       api.flash('Real-world data imported. Tune any layer in the World tab, or Ctrl+Z to undo.');
     } catch (e) {
       if (e.name === 'AbortError' || signal.aborted) api.flash('Import cancelled.');
-      else { console.error(e); api.flash('Could not import some layers: ' + e.message); }
+      else { MM.analytics?.event('world-import-failed', doc, { layer: 'batch' }); console.error(e); api.flash('Could not import some layers: ' + e.message); }
     } finally {
       if (importing === job) importing = null;
       updateOverlayPill();
@@ -834,8 +837,9 @@
         if (!camp) applyRoadsNow(doc, { noSnapshot: true });
         api.dropSnapshotIfUnchanged(); api.changed();
       }
+      MM.analytics?.event('world-import', doc, { layer: which });
     } catch (e) {
-      if (e.name !== 'AbortError' && !signal.aborted) { console.error(e); api.flash('Import failed: ' + e.message); }
+      if (e.name !== 'AbortError' && !signal.aborted) { MM.analytics?.event('world-import-failed', doc, { layer: which }); console.error(e); api.flash('Import failed: ' + e.message); }
     } finally {
       if (importing === job) importing = null;
       updateOverlayPill(); build(); api.drawView();

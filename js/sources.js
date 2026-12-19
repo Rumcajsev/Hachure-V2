@@ -68,6 +68,7 @@
     /* Place search (Nominatim). One request per call: call it on a button press, never while typing (usage policy).
        Returns [{ name, lat, lon, type }]. */
     async searchPlace(q, opt = {}) {
+      MM.analytics?.event('place-search');
       const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=' + encodeURIComponent(q)
         + (opt.lang ? '&accept-language=' + encodeURIComponent(opt.lang) : '');
       const res = await fetch(url, { signal: opt.signal });

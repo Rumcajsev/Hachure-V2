@@ -13,6 +13,7 @@ for (const dir of ['js', 'tools']) for (const f of fs.readdirSync(path.join(root
 }
 run('tools/check-editor.js');
 run('tools/check-ui.js');
+run('tools/check-analytics.js');
 if (!process.argv.includes('--browser-only')) {
   run('tools/check-layout.js');
   run('tools/check-areas.js');

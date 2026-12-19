@@ -70,6 +70,7 @@
     exclude: { mode: 'exclude', shape: 'brush' }, // Exclude hexes tool: exclude / restore, by brush or rectangle
   };
 
+  let canvasEdit = false;
   const canvas = $('#view'), vctx = canvas.getContext('2d');
   // the browser may wipe the view under memory pressure (a large export); draw it again when it gives it back
   canvas.addEventListener('contextrestored', () => drawView());
@@ -307,6 +308,7 @@
     e.preventDefault();
     e.stopPropagation();
     setTab(tabs[next].dataset.tab);
+    MM.analytics?.event('panel-open', doc, { panel: tabs[next].dataset.tab }, tabs[next].dataset.tab);
     tabs[next].focus();
   });
   // the Edit tab shows either the selected object or the current tool's options, never both
@@ -377,7 +379,7 @@
     $('#btnUndo').disabled = !history.depth;
     $('#btnRedo').disabled = !history.canRedo;
   }
-  const snapshot = () => { history.snapshot(doc); updateHistory(); };
+  const snapshot = () => { MM.analytics?.checkpoint(); history.snapshot(doc); updateHistory(); };
   const dropSnapshotIfUnchanged = () => { history.discardUnchanged(doc); updateHistory(); };
   function restore(step) {
     const coastMode = coastEditing();
@@ -441,6 +443,7 @@
     if (drafts.unsaved) { e.preventDefault(); e.returnValue = true; }
   });
   function changed(terrainOnlyLight) {
+    MM.analytics?.edit(doc, canvasEdit ? S.tool : null);
     requestRender(terrainOnlyLight);
     saveSoon();
     MM.GeoPanel.touched();
@@ -1411,6 +1414,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   }
   function setProduction(on) {
     if (on && S.reserve) { S.reserve = false; syncLayoutTools(); }
+    if (on && !S.production) MM.analytics?.event('production-preview', doc);
     S.production = !!on;
     setPressed($('#btnProduction'), S.production);
     $('#btnProduction').title = S.production ? 'Back to editing guides (P)' : 'Production preview: the sheet as it exports, without editing guides (P)';
@@ -1476,6 +1480,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   let drag = null, spaceDown = false;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('mousedown', (e) => {
+    canvasEdit = true;
     const r = canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
     const [mx, my] = toMap(sx, sy);
     S.altKey = e.altKey;
@@ -1914,6 +1919,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     if ((kind === 'acorner' || kind === 'aborder') && dr.moved) { buildSelection(); buildMapForm(); changed(); }
   }
   window.addEventListener('mouseup', endDrag);
+  window.addEventListener('mouseup', () => { canvasEdit = false; });
   // switching windows mid-stroke can swallow the mouse up: finish the stroke so its render isn't left waiting
   window.addEventListener('blur', () => { spaceDown = false; S.altKey = false; S.shiftKey = false; endDrag(); });
 
@@ -2359,7 +2365,22 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   let lastStep = null;
   function control(obj, key, spec, onChange) {
     const v = MM.getPath(obj, key);
-    const done = (nv) => { MM.setPath(obj, key, nv); onChange && onChange(); };
+    const done = (nv) => {
+      const previous = MM.getPath(obj, key);
+      MM.setPath(obj, key, nv);
+      onChange && onChange();
+      if (!MM.analytics || previous === nv) return;
+      const style = obj === doc.style, map = obj === doc || obj === doc.paper;
+      const tool = [S, S.bigNew, S.fortNew].includes(obj);
+      if (!style && !map && !tool) return;
+      const event = spec.type === 'color' ? 'colour-change' : style ? 'style-setting' : map ? 'map-setting' : 'tool-setting';
+      const base = style ? MM.getPath(MM.Kinds.STYLE[MM.Kinds.of(doc)], key) ?? MM.getPath(MM.DEFAULT_STYLE, key) : undefined;
+      const direction = nv === base ? 'default' : typeof nv === 'number' && typeof base === 'number' ? (nv > base ? 'higher' : 'lower') : 'changed';
+      const option = spec.options?.findIndex(o => (Array.isArray(o) ? o[0] : o) === nv);
+      const choice = option >= 0 ? { option } : typeof nv === 'boolean' ? { enabled: nv } : {};
+      MM.analytics.event(event, doc, { key, direction, ...choice, ...(tool && { tool: S.tool }) },
+        (tool ? S.tool : '') + key + direction + (choice.option ?? choice.enabled ?? ''));
+    };
     const commit = (nv) => { snapshot(); done(nv); dropSnapshotIfUnchanged(); };
     const label = spec.label;
     if (spec.type === 'color') {
@@ -2613,7 +2634,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       const hidden = MM.Kinds.hiddenGrid(doc), across = (r) => Math.round(((2 * r + 1) * doc.hexSize * Math.sqrt(3)) / MM.PXMM);
       if (S.brush >= brushRadii().length) S.brush = brushRadii().length - 1;
       const sizes = brushRadii().map((r, i) => { const n = 3 * r * (r + 1) + 1; return { value: i, label: String(hidden ? across(r) : n), title: hidden ? `About ${across(r)} mm across  ( [ / ] )` : `${n} ${n === 1 ? 'hex' : 'hexes'}  ( [ / ] )` }; });
-      box.append(row(hidden ? 'Brush (mm)' : 'Brush (hexes)', MM.ui.segments(S.brush, sizes, { onPick: (i) => { S.brush = i; buildToolOptions(); } }), { title: 'Brush size: [ and ] change it' }));
+      box.append(row(hidden ? 'Brush (mm)' : 'Brush (hexes)', MM.ui.segments(S.brush, sizes, { onPick: (i) => { S.brush = i; MM.analytics?.event('tool-setting', doc, { tool: S.tool, key: 'brush', index: i }); buildToolOptions(); } }), { title: 'Brush size: [ and ] change it' }));
     };
     if (S.tool === 'elev') {
       const bands = MM.Kinds.lookFor(doc).swatches(doc.style).levels;
@@ -2711,6 +2732,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     if (replace && old) t.scale = (old.scale * old.w) / bmp.width; // keep the same size on the map
     else Object.assign(t, MM.Trace.fitPlacement(doc, bmp.width, bmp.height), { visible: true, locked: false });
     doc.trace = t;
+    MM.analytics?.event('trace-load', doc);
     S.traceImg = { id, bmp };
     traceChanged(); buildTraceForm(); syncTools();
     if (!replace) setTool('trace'); else buildToolOptions();
@@ -3911,7 +3933,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   function styleSwitch(sec, key, label) {
     const st = doc.style, { read, write, tip, strength } = STYLE_SWITCHES[key];
     let level = null;
-    const box = MM.ui.toggle(read(st), (on) => { snapshot(); write(st, on); if (level) level.hidden = !read(st); changed(); }, { title: tip });
+    const box = MM.ui.toggle(read(st), (on) => { snapshot(); write(st, on);
+      MM.analytics?.event('style-setting', doc, { key, enabled: on }, key + on);
+      if (level) level.hidden = !read(st); changed(); }, { title: tip });
     sec.append(row(label, box, { title: tip }));
     if (strength) {
       level = row('Strength', centredSlider(st, key, MM.DEFAULT_STYLE[key], strength, 'Lighter to stronger'));
@@ -3927,7 +3951,10 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     const sc = MM.centredScale(def, min, max);
     return MM.ui.slider(sc.toSlider(style[key]), {
       min: -100, max: 100, step: 1, def: 0, title: hint, format: (n) => (n > 0 ? '+' + n : String(n)),
-      onCommit: (n) => { snapshot(); style[key] = sc.fromSlider(n); changed(); buildToolOptions(); dropSnapshotIfUnchanged(); },
+      onCommit: (n) => { snapshot(); style[key] = sc.fromSlider(n);
+        const direction = n === 0 ? 'default' : n > 0 ? 'higher' : 'lower';
+        MM.analytics?.event('style-setting', doc, { key, direction, adjustment: Math.round(n / 10) * 10 }, key + direction);
+        changed(); buildToolOptions(); dropSnapshotIfUnchanged(); },
     });
   }
 
@@ -3980,14 +4007,15 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       value: name, label, title: tip, image: lookImage(name), caption: lookCaptions[name], drawer: drawers[name]?.node,
     })), {
       ariaLabel: 'Map style',
-      onPick: (name) => { snapshot(); doc.style.look = name; buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
+      onPick: (name) => { snapshot(); const from = doc.style.look; doc.style.look = name;
+        MM.analytics?.event('style-select', doc, { from: Object.hasOwn(MM.LOOKS, from) ? from : 'other' }); buildStyleForm(); buildToolOptions(); buildSelection(); changed(); },
     });
     const more = el('button', { className: 'icon', ariaLabel: 'Style file options', title: 'Style file: export, import, reset', innerHTML: MM.Icons.svg('dots') });
     menuButton(more, [
-      ['Export style…', () => download(new Blob([MM.Files.encode(doc.style, 'style')], { type: 'application/json' }), 'map-style.json')],
-      ['Import style…', () => pickFile((txt) => { const style = MM.Files.readStyle(txt); snapshot(); doc.style = style; buildStyleForm(); buildToolOptions(); changed(); })],
+      ['Export style…', () => { MM.analytics?.event('style-export', doc); download(new Blob([MM.Files.encode(doc.style, 'style')], { type: 'application/json' }), 'map-style.json'); }],
+      ['Import style…', () => pickFile((txt) => { const style = MM.Files.readStyle(txt); snapshot(); doc.style = style; MM.analytics?.event('style-import', doc); buildStyleForm(); buildToolOptions(); changed(); })],
       '-',
-      ['Reset to default', () => { snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, MM.Kinds.STYLE[MM.Kinds.of(doc)]))); buildStyleForm(); buildToolOptions(); changed(); }],
+      ['Reset to default', () => { MM.analytics?.event('style-reset', doc); snapshot(); doc.style = JSON.parse(JSON.stringify(Object.assign({}, MM.DEFAULT_STYLE, MM.Kinds.STYLE[MM.Kinds.of(doc)]))); buildStyleForm(); buildToolOptions(); changed(); }],
     ]);
     const head = el('div', { className: 'stylehead' });
     head.append(el('h3', { textContent: 'Map style', title: 'Which art style draws the map. Each keeps its own settings.' }), more);
@@ -4113,12 +4141,14 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
       } else if (choice !== 'without') return;
     }
     download(file, name + '.json');
+    MM.analytics?.event('project-save', out);
   }
   function openText(txt) {
     const next = MM.Files.readMap(txt), previous = doc;
     try { setDoc(next); }
     catch (e) { setDoc(previous, true); throw e; }
     history.snapshot(previous); updateHistory();
+    MM.analytics?.event('project-open', doc);
     enterEditor();
   }
   async function randomMap() {
@@ -4313,6 +4343,9 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
     $('#btnMenu').focus({ preventScroll: true });
     requestFullRender();
   }
+  for (const via of ['Continue', 'New', 'Open', 'Example']) {
+    $('#home' + via).addEventListener('click', () => MM.analytics?.event('app-start', null, { via: via.toLowerCase() }));
+  }
   $('#homeContinue').onclick = enterEditor;
   $('#homeNew').onclick = newMapDialog;
   $('#homeOpen').onclick = openMap;
@@ -4382,7 +4415,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   $('#btnUndo').onclick = undo;
   $('#btnRedo').onclick = redo;
   document.addEventListener('mousedown', (e) => { if (!$('#helpPop').hidden && !e.target.closest('#helpPop, .menu')) toggleHelp(false); });
-  $('#previewQ').onchange = (e) => { S.previewK = +e.target.value; requestFullRender(); };
+  $('#previewQ').onchange = (e) => { S.previewK = +e.target.value; MM.analytics?.event('preview-quality', doc, { quality: S.previewK }); requestFullRender(); };
   const { updateExportOptions } = MM.createExport({
     getDoc: () => doc, el, download, baseName, drawTrace,
     traceReady: () => doc.trace?.visible && S.traceImg?.ready,
@@ -4418,7 +4451,7 @@ Preview ${S.rendered.width}×${S.rendered.height}px · terrain ${(st.terrain || 
   setDoc(initial);
   updateExportOptions();
   setTool('select');
-  tabs.forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
+  tabs.forEach((b) => (b.onclick = () => { setTab(b.dataset.tab); MM.analytics?.event('panel-open', doc, { panel: b.dataset.tab }, b.dataset.tab); }));
   setTab((() => { try { return localStorage.getItem(TAB_KEY); } catch (e) { return null; } })() || 'edit');
   showHome();
   // re-render once web fonts arrive so labels use them (skipping Home when its cached preview already has them)

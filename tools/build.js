@@ -22,7 +22,7 @@ const build = { sha: sha.slice(0, 12), branch: process.env.CF_PAGES_BRANCH || ''
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const stamp = `<script>window.MM_BUILD=${JSON.stringify(build)}</script>\n`;
 if (!html.includes('</head>')) throw new Error('index.html has no </head> to stamp the build into');
-fs.writeFileSync(path.join(dist, 'index.html'), html.replace('</head>', stamp + '</head>'));
+fs.writeFileSync(path.join(dist, 'index.html'), html.replace('</head>', stamp + '<script defer src="js/analytics.js"></script>\n</head>'));
 fs.copyFileSync(path.join(root, 'privacy.html'), path.join(dist, 'privacy.html'));
 
 // Files are not content-hashed yet, so everything revalidates; the browser still

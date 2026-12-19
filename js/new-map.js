@@ -64,6 +64,7 @@
   MM.newMapWizard = function (current, confirmReplacement, commit) {
     const paper = current.paper || MM.defaultPaper();
     let location;
+    let created = false;
     let kind = MM.Kinds.of(current), source = 'blank', step = 1, job, image, seed = randomSeed();
     const world = () => source === 'world' || kind === 'campaign';
     const status = text => { $('Status').textContent = text; };
@@ -240,6 +241,7 @@
     }
     function cancel() {
       if (!job) return;
+      if (world()) MM.analytics?.event('world-import-cancel', null, { kind });
       job.abort();
       job = null;
       busy(false);
@@ -250,12 +252,12 @@
       job = new AbortController();
       const { signal } = job;
       busy(true);
-      let coastRaw = null;
+      let coastRaw = null, layers;
       try {
         const d = build();
         if (world()) {
           const { lat, lon, mph } = picker.position();
-          const layers = new Set([...$('Layers').querySelectorAll('input:checked')].filter(f => !f.parentElement.hidden).map(f => f.value));
+          layers = new Set([...$('Layers').querySelectorAll('input:checked')].filter(f => !f.parentElement.hidden).map(f => f.value));
           if (kind === 'campaign') {
             MM.Campaign.setup(d, { lat, lon, widthKm: mph * d.width / (d.hexSize * Math.sqrt(3) * 1000), terrain: number('Terrain') });
             if (layers.has('coast')) coastRaw = await importCoast(d, { ...coastSet, align: 'natural' }, progress(signal, status), status);
@@ -279,8 +281,15 @@
         // the World tab's Shorelines card can preview and apply other settings without reading again
         if (coastRaw && MM.CoastPanel) MM.CoastPanel.adopt(d, coastRaw);
         commit(d);
+        created = true;
+        for (const layer of ['elevation', 'cover', 'coast', 'rivers', 'roads']) {
+          if (layers?.has(layer) && (kind !== 'campaign' || layer === 'coast')) MM.analytics?.event('world-import', d, { layer });
+        }
+        MM.analytics?.event('map-create', d, { source: world() ? 'world' : source, paper: d.paper.size, orientation: d.paper.w > d.paper.h ? 'landscape' : d.paper.w === d.paper.h ? 'square' : 'portrait' });
+        if (image && source === 'trace') MM.analytics?.event('trace-load', d);
       } catch (error) {
         if (!signal.aborted) {
+          if (world()) MM.analytics?.event('world-import-failed', null, { kind, layer: 'wizard' });
           const stage = $('Status').textContent.split('…')[0];
           status((stage || 'Map creation') + ' failed. ' + error.message + ' Check the settings and try again.');
           job.abort();
@@ -323,7 +332,9 @@
     $('Create').onclick = () => step === 3 ? create() : page(kind === 'campaign' ? 3 : step + 1);
     $('Close').onclick = () => { cancel(); dialog.close(); };
     dialog.oncancel = e => { if (job) { e.preventDefault(); cancel(); } };
-    dialog.onclose = () => { cancel(); image?.close(); $('Art').replaceChildren(); };
+    dialog.onclose = () => {
+      if (!created) MM.analytics?.event('wizard-exit', null, { kind, step });
+      cancel(); image?.close(); $('Art').replaceChildren(); };
     dialog.showModal();
     page(1);
   };

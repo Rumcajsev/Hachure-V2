@@ -117,7 +117,7 @@ window.MM.createExport = function ({ getDoc, el, download, baseName, drawTrace, 
     updateExportInfo();
   };
   try { if (localStorage.getItem('hexmap-atelier-export-format') === 'png') $('#exportFormat input[value=png]').checked = true; } catch (e) {}
-  $('#btnExport').onclick = () => { updateExportOptions(); $('#exportDialog').showModal(); };
+  $('#btnExport').onclick = () => { updateExportOptions(); $('#exportDialog').showModal(); MM.analytics?.event('export-open', getDoc()); };
   $('#exportCancel').onclick = () => $('#exportDialog').close();
   $('#exportGo').onclick = async () => {
     const dpi = resolution(), fmt = format();
@@ -126,13 +126,17 @@ window.MM.createExport = function ({ getDoc, el, download, baseName, drawTrace, 
     $('#busy').hidden = false;
     $('#busy').textContent = 'Exporting…';
     await new Promise((r) => setTimeout(r, 30));
-    let map = null, sheet = null;
+    const started = performance.now();
+    const details = { format: fmt, dpi };
+    let map = null, sheet = null, file;
     try {
       await document.fonts.ready;
       if (MM.Campaign.isCampaign(getDoc()) && MM.NetworkPanel) await MM.NetworkPanel.finish(); // roads left straight in graph view get their shapes
       await traceReady();
       const doc = getDoc();
       const { k, W, H } = exportSize(dpi);
+      Object.assign(details, { paper: doc.paper.size, width_mm: doc.paper.w, height_mm: doc.paper.h,
+        width_px: W, height_px: H, orientation: W > H ? 'landscape' : W === H ? 'square' : 'portrait' });
       if (W * H > MAX_EXPORT_PX) throw Error('Sheet too large. Choose a lower resolution.');
       map = MM.renderMap(doc, k, { once: true });
       // a browser short of memory hands back a canvas that draws nothing: say so rather than save an empty file
@@ -147,13 +151,20 @@ window.MM.createExport = function ({ getDoc, el, download, baseName, drawTrace, 
         const title = (doc.labels[0] && doc.labels[0].text) || 'Map';
         const jpg = await new Promise((res) => sheet.toBlob(res, 'image/jpeg', 0.95));
         if (!jpg) throw new Error('the browser could not encode the image');
-        download(makePdf(new Uint8Array(await jpg.arrayBuffer()), W, H, w, h, title), name);
+        file = makePdf(new Uint8Array(await jpg.arrayBuffer()), W, H, w, h, title);
       } else {
         const blob = await new Promise((res) => sheet.toBlob(res, 'image/png'));
         if (!blob) throw new Error('the browser could not encode the image');
-        download(withDpi(await blob.arrayBuffer(), dpi), name);
+        file = withDpi(await blob.arrayBuffer(), dpi);
       }
-    } catch (e) { alert('Export failed: ' + e.message); }
+      download(file, name);
+      MM.analytics?.event('export-success', doc, { ...details, size_kb: Math.round(file.size / 1024),
+        render_ms: Math.round(performance.now() - started) });
+    } catch (e) {
+      const reason = /too large/.test(e.message) ? 'too-large' : /memory/.test(e.message) ? 'memory' : 'other';
+      MM.analytics?.event('export-failed', getDoc(), { ...details, reason });
+      alert('Export failed: ' + e.message);
+    }
     // let go of the big canvases now, not whenever the browser gets round to it
     if (map) map.width = map.height = 0;
     if (sheet) sheet.width = sheet.height = 0;
