@@ -18,7 +18,9 @@ if (!process.argv.includes('--browser-only')) {
   run('tools/check-areas.js');
   run('tools/check-path-snap.js');
   run('tools/check-area-terrain.js');
-  run('tools/check-campaign.js');
+  // It reads the local GeoNames tiles, which a fresh clone (and Cloudflare's build) does not have.
+  if (fs.existsSync(path.join(root, 'data/places/_meta.js'))) run('tools/check-campaign.js');
+  else console.log('Skipping tools/check-campaign.js: no data/places/ (run node tools/geonames.js).');
   run('tools/check-coast.js');
 }
 if (process.argv.includes('--node-only')) process.exit(0);
