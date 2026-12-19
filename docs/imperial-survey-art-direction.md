@@ -1,5 +1,7 @@
 # Imperial Survey — Art Direction & Implementation Plan
 
+> **Moved out of the repo (19 Dec 2026):** the reference scans in `docs/references/` and the prototype pages in `experiments/` linked below are no longer in the project. Copies are in the `Hachure V2 archive` folder next to it, and they remain in git history up to commit `e782486`.
+
 **Next pass — 01 Dufour relief.** Build an interlocking oblique-lit Dufour hachure engine from real Hachure hex elevation data (starting on the Rivoli or Staff example) and compare 1:1 against [Dufourkarte_Brienz.jpg](references/imperial-survey/Dufourkarte_Brienz.jpg) and [Waterloo_Alison_1852.jpg](references/imperial-survey/Waterloo_Alison_1852.jpg).
 
 ---

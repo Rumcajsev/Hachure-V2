@@ -3,7 +3,7 @@
      D  Waterloo curls    chains of lobed scallops, loops and open crowns gathered into clumps (Alison 1852)
      E  Siegfried rings   tiny imperfect hollow rings with fine dots and a dotted stand boundary (Siegfried 1890)
    'legacy' (and anything unknown on an old map) is the earlier Pass 02C tree symbols in js/imperial-engrave.js.
-   The approved Pass 02a-DEF designs (docs/references/imperial-survey/pass-02a-def/woods-def.js), ported unchanged
+   The approved Pass 02a-DEF designs (docs/references/imperial-survey/pass-02a-def/woods-def.js, archived; in git history up to e782486), ported unchanged
    in their marks and sizes, with one shared stand model (Pass 02b):
 
    Stand. The wood is the union of the forest hexes' noisy discs (radius (34 ± 12) × hk, as before), with the seams
